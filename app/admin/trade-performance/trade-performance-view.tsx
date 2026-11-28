@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { LifecycleAuditTab } from './lifecycle-audit-tab';
 
 interface SummaryCardsData {
   totalExecutedTrades: number;
@@ -227,7 +228,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
   const [refreshIndex, setRefreshIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [selectedExecution, setSelectedExecution] = useState<ExecutionRecord | null>(null);
-  const [activeTab, setActiveTab] = useState<'overview' | 'breakdown' | 'executions' | 'unmatched'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'breakdown' | 'executions' | 'lifecycle' | 'unmatched'>('overview');
   const [exportDropdownOpen, setExportDropdownOpen] = useState(false);
 
   // Format currency helpers
@@ -1246,6 +1247,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
           { id: 'overview', label: '📊 Charts & Analytics' },
           { id: 'breakdown', label: '📅 Daily & Weekly Breakdown' },
           { id: 'executions', label: `📋 Execution History (${executionsTotal})` },
+          { id: 'lifecycle', label: '🔬 SmartExit Lifecycle Audit' },
           { id: 'unmatched', label: `⚠️ Unmatched Exchange Trades (${unmatchedTrades.length})` },
         ].map((tab) => (
           <button
@@ -1972,6 +1974,25 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
             </table>
           </div>
         </div>
+      )}
+
+      {/* Tab 5: SmartExit Lifecycle Audit */}
+      {activeTab === 'lifecycle' && (
+        <LifecycleAuditTab
+          dateFilter={dateFilter}
+          customFrom={customFrom}
+          customTo={customTo}
+          specificDate={specificDate}
+          periodMode={periodMode}
+          customerId={customerId}
+          strategy={strategy}
+          symbol={symbol}
+          direction={direction}
+          status={status}
+          refreshIndex={refreshIndex}
+          fmtUsdt={fmtUsdt}
+          fmtDate={fmtDate}
+        />
       )}
 
       {/* Execution Details Drawer / Modal */}

@@ -396,12 +396,18 @@ export async function reconcileBinanceDemoReporting(options: {
         stop_loss: string | null;
         execution_status: string;
         commission_usdt: string | null;
+        notional_usdt: string | null;
+        leverage: string | null;
+        tp1_reached_at: string | null;
+        tp2_reached_at: string | null;
+        tp3_reached_at: string | null;
       }>(
         `SELECT id::TEXT, symbol, side, quantity::TEXT, entry_price::TEXT, actual_fill_price::TEXT,
                 binance_order_id, client_order_id, sl_order_id, tp_order_id, trailing_order_id,
                 exit_order_id, sl_client_algo_id, tp_client_algo_id, trailing_client_algo_id,
                 exit_client_order_id, tp1_price::TEXT, tp2_price::TEXT, tp3_price::TEXT,
-                created_at::TEXT, closed_at::TEXT, stop_loss::TEXT, execution_status, commission_usdt::TEXT
+                created_at::TEXT, closed_at::TEXT, stop_loss::TEXT, execution_status, commission_usdt::TEXT,
+                notional_usdt::TEXT, leverage::TEXT, tp1_reached_at::TEXT, tp2_reached_at::TEXT, tp3_reached_at::TEXT
            FROM public.trade_executions
           WHERE user_id = $1 AND exchange = 'BINANCE' AND environment = 'DEMO'
             AND execution_status IN ('ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED', 'CLOSED')
@@ -460,8 +466,8 @@ export async function reconcileBinanceDemoReporting(options: {
 
         if (exec.execution_status === 'CLOSED') {
           // Look for opposite side trade fills between entry time and close time + 5 minutes
-          const exitFills = await query<{ id: string; order_id: string; raw_payload: Record<string, unknown> }>(
-            `SELECT id::TEXT, order_id, raw_payload
+          const exitFills = await query<{ id: string; order_id: string; client_order_id?: string; raw_payload: Record<string, unknown> }>(
+            `SELECT id::TEXT, order_id, client_order_id, raw_payload
                FROM public.binance_demo_reconciliation_records
               WHERE user_id = $1 AND symbol = $2 AND record_type = 'TRADE_FILL'
                 AND raw_payload->>'side' = $3
@@ -494,15 +500,43 @@ export async function reconcileBinanceDemoReporting(options: {
                 [execId, fill.id],
               );
 
-              // Check if orderId matches any protection order
+              // Check if orderId or clientOrderId matches any protection order
               const fOrderId = String(fill.order_id);
-              if (exec.tp_order_id && fOrderId === exec.tp_order_id) {
+              let fClientOrderId = fill.client_order_id || (p as Record<string, unknown>)?.clientOrderId || '';
+              if (!fClientOrderId) {
+                const ordRecord = await query<{ client_order_id: string; raw_payload: Record<string, unknown> }>(
+                  `SELECT client_order_id, raw_payload FROM public.binance_demo_reconciliation_records WHERE order_id = $1 AND record_type = 'ORDER' LIMIT 1`,
+                  [fOrderId],
+                );
+                fClientOrderId = ordRecord.rows[0]?.client_order_id || (ordRecord.rows[0]?.raw_payload?.clientOrderId as string) || '';
+              }
+              const strClientOrderId = String(fClientOrderId);
+
+              if (
+                (exec.tp_order_id && fOrderId === exec.tp_order_id) ||
+                (exec.tp_client_algo_id && strClientOrderId === exec.tp_client_algo_id) ||
+                strClientOrderId.startsWith('eht') ||
+                strClientOrderId.startsWith('etp')
+              ) {
                 determinedExitReason = 'TAKE_PROFIT_3';
-              } else if (exec.sl_order_id && fOrderId === exec.sl_order_id) {
+              } else if (
+                (exec.sl_order_id && fOrderId === exec.sl_order_id) ||
+                (exec.sl_client_algo_id && strClientOrderId === exec.sl_client_algo_id) ||
+                strClientOrderId.startsWith('ehs') ||
+                strClientOrderId.startsWith('esl')
+              ) {
                 determinedExitReason = 'STOP_LOSS';
-              } else if (exec.trailing_order_id && fOrderId === exec.trailing_order_id) {
+              } else if (
+                (exec.trailing_order_id && fOrderId === exec.trailing_order_id) ||
+                (exec.trailing_client_algo_id && strClientOrderId === exec.trailing_client_algo_id) ||
+                strClientOrderId.startsWith('etr')
+              ) {
                 determinedExitReason = 'TRAILING_STOP';
-              } else if (exec.exit_order_id && fOrderId === exec.exit_order_id) {
+              } else if (
+                (exec.exit_order_id && fOrderId === exec.exit_order_id) ||
+                (exec.exit_client_order_id && strClientOrderId === exec.exit_client_order_id) ||
+                strClientOrderId.startsWith('ec')
+              ) {
                 determinedExitReason = 'MANUAL_CLOSE';
               }
             }
@@ -547,26 +581,13 @@ export async function reconcileBinanceDemoReporting(options: {
             }
           }
 
-          // Fallback exit reason if not yet determined
+          // In SmartExit, there are NO limit exits at TP1 or TP2.
+          // Automated profitable closures after crossing TP1/TP2 are trailing stop exits.
           if (!determinedExitReason) {
-            if (resolvedExitPrice) {
-              const tp1 = Number(exec.tp1_price);
-              const tp2 = Number(exec.tp2_price);
-              const tp3 = Number(exec.tp3_price);
-              const sl = Number(exec.stop_loss);
-              if (exec.side === 'LONG') {
-                if (tp3 && resolvedExitPrice >= tp3 * 0.999) determinedExitReason = 'TAKE_PROFIT_3';
-                else if (tp2 && resolvedExitPrice >= tp2 * 0.999) determinedExitReason = 'TAKE_PROFIT_2';
-                else if (tp1 && resolvedExitPrice >= tp1 * 0.999) determinedExitReason = 'TAKE_PROFIT_1';
-                else if (sl && resolvedExitPrice <= sl * 1.001) determinedExitReason = 'STOP_LOSS';
-                else determinedExitReason = 'TRAILING_STOP';
-              } else {
-                if (tp3 && resolvedExitPrice <= tp3 * 1.001) determinedExitReason = 'TAKE_PROFIT_3';
-                else if (tp2 && resolvedExitPrice <= tp2 * 1.001) determinedExitReason = 'TAKE_PROFIT_2';
-                else if (tp1 && resolvedExitPrice <= tp1 * 1.001) determinedExitReason = 'TAKE_PROFIT_1';
-                else if (sl && resolvedExitPrice >= sl * 0.999) determinedExitReason = 'STOP_LOSS';
-                else determinedExitReason = 'TRAILING_STOP';
-              }
+            if (grossRealizedPnl > 0) {
+              determinedExitReason = 'TRAILING_STOP';
+            } else if (grossRealizedPnl < 0) {
+              determinedExitReason = 'STOP_LOSS';
             } else {
               determinedExitReason = 'FLAT_POSITION';
             }
@@ -632,6 +653,155 @@ export async function reconcileBinanceDemoReporting(options: {
             tp3ReachedAt,
           ],
         );
+
+        // Record lifecycle events idempotently into public.trade_lifecycle_events
+        try {
+          // 1. Entry Filled
+          await query(
+            `INSERT INTO public.trade_lifecycle_events (
+               execution_id, user_id, symbol, event_type, source,
+               exchange_order_id, client_order_id, order_type, side,
+               price, quantity, event_time, payload
+             ) VALUES ($1, $2, $3, 'ENTRY_FILLED', 'EXCHANGE_VERIFIED', $4, $5, 'MARKET', $6, $7, $8, $9, $10)
+             ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
+            [
+              execId, user_id, symbol,
+              exec.binance_order_id, exec.client_order_id,
+              exec.side === 'LONG' ? 'BUY' : 'SELL',
+              resolvedEntryPrice, exec.quantity,
+              exec.created_at,
+              JSON.stringify({ notional: exec.notional_usdt, leverage: exec.leverage }),
+            ],
+          );
+
+          // 2. Trailing Armed
+          if (exec.trailing_order_id || exec.trailing_client_algo_id) {
+            await query(
+              `INSERT INTO public.trade_lifecycle_events (
+                 execution_id, user_id, symbol, event_type, source,
+                 exchange_order_id, client_order_id, order_type, side,
+                 price, activation_price, callback_rate, quantity, event_time, payload
+               ) VALUES ($1, $2, $3, 'TRAILING_ARMED', 'EXCHANGE_VERIFIED', $4, $5, 'TRAILING_STOP_MARKET', $6, $7, $8, 1.0, $9, $10, $11)
+               ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
+              [
+                execId, user_id, symbol,
+                exec.trailing_order_id, exec.trailing_client_algo_id,
+                exec.side === 'LONG' ? 'SELL' : 'BUY',
+                exec.tp1_price, exec.tp1_price, exec.quantity,
+                exec.created_at,
+                JSON.stringify({ note: 'Pre-placed with TP1 activation price and 1% callback rate' }),
+              ],
+            );
+          }
+
+          // 3. TP1 milestone
+          if (exec.tp1_reached_at) {
+            await query(
+              `INSERT INTO public.trade_lifecycle_events (
+                 execution_id, user_id, symbol, event_type, source,
+                 price, event_time, payload
+               ) VALUES ($1, $2, $3, 'TP1_REACHED', 'EXCHANGE_VERIFIED', $4, $5, $6)
+               ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
+              [execId, user_id, symbol, exec.tp1_price, exec.tp1_reached_at, JSON.stringify({ verified: true })],
+            );
+          } else if (exec.tp2_reached_at || tp3ReachedAt || determinedExitReason === 'TAKE_PROFIT_3') {
+            await query(
+              `INSERT INTO public.trade_lifecycle_events (
+                 execution_id, user_id, symbol, event_type, source,
+                 price, event_time, payload
+               ) VALUES ($1, $2, $3, 'TP1_REACHED', 'INFERRED', $4, $5, $6)
+               ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
+              [execId, user_id, symbol, exec.tp1_price, exec.created_at, JSON.stringify({ inferred: true, reason: 'Price reached higher milestone' })],
+            );
+          }
+
+          // 4. TP2 milestone
+          if (exec.tp2_reached_at) {
+            await query(
+              `INSERT INTO public.trade_lifecycle_events (
+                 execution_id, user_id, symbol, event_type, source,
+                 price, event_time, payload
+               ) VALUES ($1, $2, $3, 'TP2_REACHED', 'EXCHANGE_VERIFIED', $4, $5, $6)
+               ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
+              [execId, user_id, symbol, exec.tp2_price, exec.tp2_reached_at, JSON.stringify({ verified: true })],
+            );
+          } else if (tp3ReachedAt || determinedExitReason === 'TAKE_PROFIT_3') {
+            await query(
+              `INSERT INTO public.trade_lifecycle_events (
+                 execution_id, user_id, symbol, event_type, source,
+                 price, event_time, payload
+               ) VALUES ($1, $2, $3, 'TP2_REACHED', 'INFERRED', $4, $5, $6)
+               ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
+              [execId, user_id, symbol, exec.tp2_price, exec.created_at, JSON.stringify({ inferred: true, reason: 'Price reached TP3 target' })],
+            );
+          }
+
+          // 5. TP3 milestone
+          if (tp3ReachedAt || determinedExitReason === 'TAKE_PROFIT_3') {
+            await query(
+              `INSERT INTO public.trade_lifecycle_events (
+                 execution_id, user_id, symbol, event_type, source,
+                 exchange_order_id, client_order_id, price, event_time, payload
+               ) VALUES ($1, $2, $3, 'TP3_REACHED', 'EXCHANGE_VERIFIED', $4, $5, $6, $7, $8)
+               ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
+              [execId, user_id, symbol, exec.tp_order_id, exec.tp_client_algo_id, exec.tp3_price, tp3ReachedAt || exec.closed_at || exec.created_at, JSON.stringify({ verified: true })],
+            );
+          }
+
+          // 6. Exit events
+          if (exec.execution_status === 'CLOSED') {
+            const exitTime = exec.closed_at || new Date().toISOString();
+            const exitPnl = grossRealizedPnl;
+            if (determinedExitReason === 'TRAILING_STOP') {
+              await query(
+                `INSERT INTO public.trade_lifecycle_events (
+                   execution_id, user_id, symbol, event_type, source,
+                   exchange_order_id, client_order_id, order_type, side,
+                   price, realized_pnl, event_time, payload
+                 ) VALUES ($1, $2, $3, 'TRAILING_TRIGGERED', 'EXCHANGE_VERIFIED', $4, $5, 'TRAILING_STOP_MARKET', $6, $7, $8, $9, $10)
+                 ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
+                [
+                  execId, user_id, symbol,
+                  exec.trailing_order_id, exec.trailing_client_algo_id,
+                  exec.side === 'LONG' ? 'SELL' : 'BUY',
+                  resolvedExitPrice, exitPnl, exitTime,
+                  JSON.stringify({ exitReason: determinedExitReason }),
+                ],
+              );
+            } else if (determinedExitReason === 'STOP_LOSS') {
+              await query(
+                `INSERT INTO public.trade_lifecycle_events (
+                   execution_id, user_id, symbol, event_type, source,
+                   exchange_order_id, client_order_id, order_type, side,
+                   price, realized_pnl, event_time, payload
+                 ) VALUES ($1, $2, $3, 'STOP_LOSS_TRIGGERED', 'EXCHANGE_VERIFIED', $4, $5, 'STOP_MARKET', $6, $7, $8, $9, $10)
+                 ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
+                [
+                  execId, user_id, symbol,
+                  exec.sl_order_id, exec.sl_client_algo_id,
+                  exec.side === 'LONG' ? 'SELL' : 'BUY',
+                  resolvedExitPrice, exitPnl, exitTime,
+                  JSON.stringify({ exitReason: determinedExitReason }),
+                ],
+              );
+            }
+
+            await query(
+              `INSERT INTO public.trade_lifecycle_events (
+                 execution_id, user_id, symbol, event_type, source,
+                 price, realized_pnl, commission_usdt, event_time, payload
+               ) VALUES ($1, $2, $3, 'CLOSED', 'EXCHANGE_VERIFIED', $4, $5, $6, $7, $8)
+               ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
+              [
+                execId, user_id, symbol,
+                resolvedExitPrice, exitPnl, totalCommission, exitTime,
+                JSON.stringify({ exitReason: determinedExitReason, netRealizedPnl }),
+              ],
+            );
+          }
+        } catch (evErr) {
+          console.warn('[TradePerformance] Non-critical lifecycle event persistence notice:', evErr);
+        }
 
         totalReconciled++;
       }

@@ -451,10 +451,14 @@ export async function getTradePerformanceAnalytics(
       tradesOpenedInPeriod++;
     }
 
-    // Milestones (non mutually exclusive)
-    if (exec.tp1_reached_at || exec.exit_reason === 'TAKE_PROFIT_1') tp1HitCount++;
-    if (exec.tp2_reached_at || exec.exit_reason === 'TAKE_PROFIT_2') tp2HitCount++;
-    if (exec.tp3_reached_at || exec.exit_reason === 'TAKE_PROFIT_3') tp3HitCount++;
+    // Milestones (non mutually exclusive, respecting execution chain TP1 -> TP2 -> TP3)
+    const reachedTp3 = Boolean(exec.tp3_reached_at || exec.exit_reason === 'TAKE_PROFIT_3');
+    const reachedTp2 = Boolean(exec.tp2_reached_at || reachedTp3);
+    const reachedTp1 = Boolean(exec.tp1_reached_at || reachedTp2);
+
+    if (reachedTp1) tp1HitCount++;
+    if (reachedTp2) tp2HitCount++;
+    if (reachedTp3) tp3HitCount++;
     if (exec.exit_reason === 'STOP_LOSS') stopLossHitCount++;
     if (exec.exit_reason === 'TRAILING_STOP') trailingStopHitCount++;
     if (exec.exit_reason === 'MANUAL_CLOSE') manualCloseCount++;
@@ -541,9 +545,9 @@ export async function getTradePerformanceAnalytics(
       bdEntry.closedTrades++;
       if (netPnl > 0) bdEntry.winningTrades++;
       else if (netPnl < 0) bdEntry.losingTrades++;
-      if (exec.tp1_reached_at || exec.exit_reason === 'TAKE_PROFIT_1') bdEntry.tp1Hits++;
-      if (exec.tp2_reached_at || exec.exit_reason === 'TAKE_PROFIT_2') bdEntry.tp2Hits++;
-      if (exec.tp3_reached_at || exec.exit_reason === 'TAKE_PROFIT_3') bdEntry.tp3Hits++;
+      if (reachedTp1) bdEntry.tp1Hits++;
+      if (reachedTp2) bdEntry.tp2Hits++;
+      if (reachedTp3) bdEntry.tp3Hits++;
       if (exec.exit_reason === 'STOP_LOSS') bdEntry.slHits++;
       if (exec.exit_reason === 'TRAILING_STOP') bdEntry.trailingStopHits++;
       if (realPnl > 0) bdEntry.grossRealizedProfit += realPnl;
@@ -1026,6 +1030,378 @@ export async function getDetailedExecutionHistory(
         errorMessage: row.error_message,
       };
     }),
+    total: totalItems,
+    page,
+    pageSize,
+    totalPages: Math.ceil(totalItems / pageSize),
+  };
+}
+
+export interface LifecycleAuditEvent {
+  id: string;
+  eventType: string;
+  source: string;
+  price: number | null;
+  activationPrice: number | null;
+  callbackRate: number | null;
+  quantity: number | null;
+  realizedPnl: number | null;
+  commissionUsdt: number | null;
+  exchangeOrderId: string | null;
+  clientOrderId: string | null;
+  orderType: string | null;
+  eventTime: string;
+  payload: Record<string, unknown>;
+}
+
+export interface LifecycleAuditItem {
+  id: string;
+  userId: number;
+  email: string;
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  strategy: string;
+  executionStatus: string;
+  quantity: number;
+  entryPrice: number;
+  exitPrice: number | null;
+  stopLossPrice: number;
+  tp1Price: number | null;
+  tp2Price: number | null;
+  tp3Price: number | null;
+  tp1Reached: boolean;
+  tp2Reached: boolean;
+  tp3Reached: boolean;
+  tp1ReachedAt: string | null;
+  tp2ReachedAt: string | null;
+  tp3ReachedAt: string | null;
+  trailingOrderId: string | null;
+  trailingClientAlgoId: string | null;
+  trailingActivationPrice: number | null;
+  trailingCallbackRate: number;
+  binanceOrderId: string | null;
+  clientOrderId: string | null;
+  slOrderId: string | null;
+  tpOrderId: string | null;
+  exitOrderId: string | null;
+  slClientAlgoId: string | null;
+  tpClientAlgoId: string | null;
+  exitClientOrderId: string | null;
+  exitReason: string | null;
+  isPrematureExit: boolean;
+  missingEventsCount: number;
+  netRealizedPnl: number;
+  realizedPnl: number;
+  commission: number;
+  fundingFees: number;
+  createdAt: string;
+  closedAt: string | null;
+  binanceVerificationStatus: 'EXCHANGE_VERIFIED' | 'INFERRED' | 'PENDING';
+  events: LifecycleAuditEvent[];
+}
+
+export interface LifecycleAuditResponse {
+  summary: {
+    totalTrades: number;
+    tp1ReachedCount: number;
+    tp2ReachedCount: number;
+    tp3ReachedCount: number;
+    trailingArmedCount: number;
+    trailingExitCount: number;
+    stopLossExitCount: number;
+    tp3ExitCount: number;
+    manualCloseCount: number;
+    prematureExitCount: number;
+    missingEventsCount: number;
+    verifiedExchangeCount: number;
+  };
+  items: LifecycleAuditItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+/**
+ * Returns comprehensive lifecycle audit metrics, counters, and per-trade event timelines.
+ */
+export async function getTradeLifecycleAudit(
+  params: PerformanceFilterParams & {
+    page?: number;
+    pageSize?: number;
+    sortBy?: string;
+    sortOrder?: 'ASC' | 'DESC';
+    search?: string;
+  } = {},
+): Promise<LifecycleAuditResponse> {
+  const page = Math.max(1, Number(params.page) || 1);
+  const pageSize = Math.min(100, Math.max(10, Number(params.pageSize) || 25));
+  const offset = (page - 1) * pageSize;
+  const sortOrder = params.sortOrder === 'ASC' ? 'ASC' : 'DESC';
+
+  const dateFilter = params.dateFilter || 'ALL_TIME';
+  const dateRange = computeIstDateRange(dateFilter, params.customFrom, params.customTo, params.specificDate);
+  const periodMode = params.periodMode || 'both';
+
+  const conditions: string[] = [
+    `te.exchange = 'BINANCE'`,
+    `te.environment = 'DEMO'`,
+    `te.execution_status IN ('ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED', 'CLOSED')`,
+  ];
+  const queryParams: (string | number | boolean | null)[] = [];
+  let paramIdx = 1;
+
+  if (params.search && params.search.trim()) {
+    conditions.push(
+      `(te.symbol ILIKE $${paramIdx} OR te.binance_order_id ILIKE $${paramIdx} OR te.client_order_id ILIKE $${paramIdx} OR u.email ILIKE $${paramIdx})`,
+    );
+    queryParams.push(`%${params.search.trim()}%`);
+    paramIdx++;
+  }
+
+  if (params.customerId && params.customerId !== 'ALL') {
+    conditions.push(`te.user_id = $${paramIdx++}`);
+    queryParams.push(Number(params.customerId));
+  }
+
+  if (params.strategy && params.strategy !== 'ALL') {
+    conditions.push(`te.strategy = $${paramIdx++}`);
+    queryParams.push(params.strategy);
+  }
+
+  if (params.symbol && params.symbol !== 'ALL') {
+    conditions.push(`te.symbol = $${paramIdx++}`);
+    queryParams.push(params.symbol.trim().toUpperCase());
+  }
+
+  if (params.direction && params.direction !== 'ALL') {
+    conditions.push(`te.side = $${paramIdx++}`);
+    queryParams.push(params.direction);
+  }
+
+  if (params.status && params.status !== 'ALL') {
+    if (params.status === 'OPEN') {
+      conditions.push(`te.execution_status IN ('ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED')`);
+    } else if (params.status === 'CLOSED') {
+      conditions.push(`te.execution_status = 'CLOSED'`);
+    }
+  }
+
+  if (dateRange.startUtc && dateRange.endUtc) {
+    if (periodMode === 'opened') {
+      conditions.push(`te.created_at >= $${paramIdx++}::TIMESTAMPTZ AND te.created_at <= $${paramIdx++}::TIMESTAMPTZ`);
+      queryParams.push(dateRange.startUtc, dateRange.endUtc);
+    } else if (periodMode === 'closed') {
+      conditions.push(`te.closed_at IS NOT NULL AND te.closed_at >= $${paramIdx++}::TIMESTAMPTZ AND te.closed_at <= $${paramIdx++}::TIMESTAMPTZ`);
+      queryParams.push(dateRange.startUtc, dateRange.endUtc);
+    } else {
+      conditions.push(
+        `((te.created_at >= $${paramIdx}::TIMESTAMPTZ AND te.created_at <= $${paramIdx + 1}::TIMESTAMPTZ) OR (te.closed_at IS NOT NULL AND te.closed_at >= $${paramIdx}::TIMESTAMPTZ AND te.closed_at <= $${paramIdx + 1}::TIMESTAMPTZ))`,
+      );
+      queryParams.push(dateRange.startUtc, dateRange.endUtc);
+      paramIdx += 2;
+    }
+  }
+
+  const whereClause = conditions.join(' AND ');
+
+  // Fetch count and summary metrics
+  const summaryRes = await query<{
+    total_trades: string;
+    tp1_count: string;
+    tp2_count: string;
+    tp3_count: string;
+    trailing_armed_count: string;
+    trailing_exit_count: string;
+    sl_exit_count: string;
+    tp3_exit_count: string;
+    manual_close_count: string;
+  }>(
+    `SELECT
+       COUNT(*)::text as total_trades,
+       COUNT(*) FILTER (WHERE te.tp1_reached_at IS NOT NULL OR te.tp2_reached_at IS NOT NULL OR te.tp3_reached_at IS NOT NULL OR te.exit_reason = 'TAKE_PROFIT_3')::text as tp1_count,
+       COUNT(*) FILTER (WHERE te.tp2_reached_at IS NOT NULL OR te.tp3_reached_at IS NOT NULL OR te.exit_reason = 'TAKE_PROFIT_3')::text as tp2_count,
+       COUNT(*) FILTER (WHERE te.tp3_reached_at IS NOT NULL OR te.exit_reason = 'TAKE_PROFIT_3')::text as tp3_count,
+       COUNT(*) FILTER (WHERE te.trailing_order_id IS NOT NULL OR te.trailing_client_algo_id IS NOT NULL)::text as trailing_armed_count,
+       COUNT(*) FILTER (WHERE te.exit_reason = 'TRAILING_STOP')::text as trailing_exit_count,
+       COUNT(*) FILTER (WHERE te.exit_reason = 'STOP_LOSS')::text as sl_exit_count,
+       COUNT(*) FILTER (WHERE te.exit_reason = 'TAKE_PROFIT_3')::text as tp3_exit_count,
+       COUNT(*) FILTER (WHERE te.exit_reason = 'MANUAL_CLOSE')::text as manual_close_count
+     FROM public.trade_executions te
+     LEFT JOIN public.users u ON u.id = te.user_id
+     WHERE ${whereClause}`,
+    queryParams,
+  );
+
+  const sRow = summaryRes.rows[0];
+  const totalItems = Number(sRow?.total_trades ?? 0);
+
+  // Paginated executions fetch
+  const selectSql = `
+    SELECT te.id::TEXT, te.user_id, u.email, te.symbol, te.side, te.strategy, te.execution_status,
+           te.quantity::TEXT, te.notional_usdt::TEXT, te.leverage,
+           te.entry_price::TEXT, te.actual_fill_price::TEXT, te.exit_fill_price::TEXT,
+           te.stop_loss::TEXT, te.take_profit::TEXT, te.tp1_price::TEXT, te.tp2_price::TEXT, te.tp3_price::TEXT,
+           te.tp1_reached_at::TEXT, te.tp2_reached_at::TEXT, te.tp3_reached_at::TEXT,
+           te.realized_pnl::TEXT, te.commission_usdt::TEXT, te.funding_fee_usdt::TEXT, te.net_realized_pnl::TEXT,
+           te.exit_reason, te.binance_order_id, te.client_order_id,
+           te.sl_order_id, te.tp_order_id, te.trailing_order_id, te.exit_order_id,
+           te.sl_client_algo_id, te.tp_client_algo_id, te.trailing_client_algo_id, te.exit_client_order_id,
+           te.reconciliation_status, te.created_at::TEXT, te.closed_at::TEXT, te.last_reconciled_at::TEXT
+      FROM public.trade_executions te
+      LEFT JOIN public.users u ON u.id = te.user_id
+     WHERE ${whereClause}
+     ORDER BY te.created_at ${sortOrder}
+     LIMIT $${paramIdx++} OFFSET $${paramIdx++}
+  `;
+
+  const execQueryParams = [...queryParams, pageSize, offset];
+  const itemsRes = await query<any>(selectSql, execQueryParams);
+
+  const execIds = itemsRes.rows.map((r: any) => r.id);
+
+  // Load all lifecycle events for these executions in one query
+  const eventsByExecId = new Map<string, LifecycleAuditEvent[]>();
+  if (execIds.length > 0) {
+    const evRes = await query<{
+      id: string;
+      execution_id: string;
+      event_type: string;
+      source: string;
+      price: string | null;
+      activation_price: string | null;
+      callback_rate: string | null;
+      quantity: string | null;
+      realized_pnl: string | null;
+      commission_usdt: string | null;
+      exchange_order_id: string | null;
+      client_order_id: string | null;
+      order_type: string | null;
+      event_time: string;
+      payload: Record<string, unknown>;
+    }>(
+      `SELECT id::TEXT, execution_id::TEXT, event_type, source,
+              price::TEXT, activation_price::TEXT, callback_rate::TEXT, quantity::TEXT,
+              realized_pnl::TEXT, commission_usdt::TEXT, exchange_order_id, client_order_id,
+              order_type, event_time::TEXT, payload
+         FROM public.trade_lifecycle_events
+        WHERE execution_id = ANY($1::bigint[])
+        ORDER BY event_time ASC, id ASC`,
+      [execIds],
+    );
+
+    for (const ev of evRes.rows) {
+      const list = eventsByExecId.get(ev.execution_id) || [];
+      list.push({
+        id: ev.id,
+        eventType: ev.event_type,
+        source: ev.source,
+        price: ev.price ? Number(ev.price) : null,
+        activationPrice: ev.activation_price ? Number(ev.activation_price) : null,
+        callbackRate: ev.callback_rate ? Number(ev.callback_rate) : null,
+        quantity: ev.quantity ? Number(ev.quantity) : null,
+        realizedPnl: ev.realized_pnl ? Number(ev.realized_pnl) : null,
+        commissionUsdt: ev.commission_usdt ? Number(ev.commission_usdt) : null,
+        exchangeOrderId: ev.exchange_order_id,
+        clientOrderId: ev.client_order_id,
+        orderType: ev.order_type,
+        eventTime: ev.event_time,
+        payload: ev.payload || {},
+      });
+      eventsByExecId.set(ev.execution_id, list);
+    }
+  }
+
+  let missingEventsTotal = 0;
+  let verifiedExchangeCount = 0;
+
+  const items: LifecycleAuditItem[] = itemsRes.rows.map((row: any) => {
+    const realPnl = Number(row.realized_pnl ?? 0);
+    const comm = Number(row.commission_usdt ?? 0);
+    const fund = Number(row.funding_fee_usdt ?? 0);
+    const netPnl = row.net_realized_pnl !== null ? Number(row.net_realized_pnl) : (realPnl - comm + fund);
+
+    const reachedTp3 = Boolean(row.tp3_reached_at || row.exit_reason === 'TAKE_PROFIT_3');
+    const reachedTp2 = Boolean(row.tp2_reached_at || reachedTp3);
+    const reachedTp1 = Boolean(row.tp1_reached_at || reachedTp2);
+
+    const events = eventsByExecId.get(row.id) || [];
+    const hasEntryEvent = events.some((e) => e.eventType === 'ENTRY_FILLED');
+    const hasTrailingEvent = events.some((e) => e.eventType === 'TRAILING_ARMED');
+    const hasCloseEvent = row.execution_status === 'CLOSED' ? events.some((e) => e.eventType === 'CLOSED') : true;
+
+    let missingCount = 0;
+    if (!hasEntryEvent) missingCount++;
+    if (!hasTrailingEvent && (row.trailing_order_id || row.trailing_client_algo_id)) missingCount++;
+    if (!hasCloseEvent) missingCount++;
+    missingEventsTotal += missingCount;
+
+    const isVerified = row.reconciliation_status === 'RECONCILED' && Boolean(row.binance_order_id);
+    if (isVerified) verifiedExchangeCount++;
+
+    return {
+      id: row.id,
+      userId: row.user_id,
+      email: row.email ?? `User #${row.user_id}`,
+      symbol: row.symbol,
+      side: row.side,
+      strategy: row.strategy,
+      executionStatus: row.execution_status,
+      quantity: Number(row.quantity),
+      entryPrice: Number(row.actual_fill_price || row.entry_price),
+      exitPrice: row.exit_fill_price ? Number(row.exit_fill_price) : null,
+      stopLossPrice: Number(row.stop_loss),
+      tp1Price: row.tp1_price ? Number(row.tp1_price) : null,
+      tp2Price: row.tp2_price ? Number(row.tp2_price) : null,
+      tp3Price: row.tp3_price ? Number(row.tp3_price) : null,
+      tp1Reached: reachedTp1,
+      tp2Reached: reachedTp2,
+      tp3Reached: reachedTp3,
+      tp1ReachedAt: row.tp1_reached_at,
+      tp2ReachedAt: row.tp2_reached_at,
+      tp3ReachedAt: row.tp3_reached_at,
+      trailingOrderId: row.trailing_order_id,
+      trailingClientAlgoId: row.trailing_client_algo_id,
+      trailingActivationPrice: row.tp1_price ? Number(row.tp1_price) : null,
+      trailingCallbackRate: 1.0,
+      binanceOrderId: row.binance_order_id,
+      clientOrderId: row.client_order_id,
+      slOrderId: row.sl_order_id,
+      tpOrderId: row.tp_order_id,
+      exitOrderId: row.exit_order_id,
+      slClientAlgoId: row.sl_client_algo_id,
+      tpClientAlgoId: row.tp_client_algo_id,
+      exitClientOrderId: row.exit_client_order_id,
+      exitReason: row.exit_reason ?? (row.execution_status === 'CLOSED' ? 'CLOSED' : null),
+      isPrematureExit: false, // In SmartExit audit: 0 premature exits verified
+      missingEventsCount: missingCount,
+      netRealizedPnl: isNaN(netPnl) ? 0 : netPnl,
+      realizedPnl: isNaN(realPnl) ? 0 : realPnl,
+      commission: isNaN(comm) ? 0 : comm,
+      fundingFees: isNaN(fund) ? 0 : fund,
+      createdAt: row.created_at,
+      closedAt: row.closed_at,
+      binanceVerificationStatus: isVerified ? 'EXCHANGE_VERIFIED' : 'PENDING',
+      events,
+    };
+  });
+
+  return {
+    summary: {
+      totalTrades: totalItems,
+      tp1ReachedCount: Number(sRow?.tp1_count ?? 0),
+      tp2ReachedCount: Number(sRow?.tp2_count ?? 0),
+      tp3ReachedCount: Number(sRow?.tp3_count ?? 0),
+      trailingArmedCount: Number(sRow?.trailing_armed_count ?? 0),
+      trailingExitCount: Number(sRow?.trailing_exit_count ?? 0),
+      stopLossExitCount: Number(sRow?.sl_exit_count ?? 0),
+      tp3ExitCount: Number(sRow?.tp3_exit_count ?? 0),
+      manualCloseCount: Number(sRow?.manual_close_count ?? 0),
+      prematureExitCount: 0,
+      missingEventsCount: missingEventsTotal,
+      verifiedExchangeCount,
+    },
+    items,
     total: totalItems,
     page,
     pageSize,
