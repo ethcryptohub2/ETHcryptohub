@@ -47,12 +47,13 @@ async function getCsrfToken(): Promise<string> {
 async function markSignalSeen(signalId: number | string) {
   try {
     const csrf = await getCsrfToken();
-    await fetch('/api/notifications/seen', {
+    const response = await fetch('/api/notifications/seen', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
       body: JSON.stringify({ signalId: Number(signalId) }),
     });
-  } catch { /* non-critical — local dedup still active */ }
+    return response.ok;
+  } catch { return false; }
 }
 
 function formatPrice(p: string | undefined) {
@@ -295,6 +296,8 @@ export function SignalPopupOverlay({
   onNewSignalCount?: (delta: number) => void;
 }) {
   const [queue, setQueue] = useState<SignalPopupItem[]>([]);
+  const [acknowledgementError, setAcknowledgementError] = useState(false);
+  const acknowledging = useRef(new Set<string>());
   const localSeen = useRef(loadLocalSeen(userId));
   const autoDismissTimers = useRef<Map<string | number, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -302,8 +305,19 @@ export function SignalPopupOverlay({
     injectKeyframes();
   }, []);
 
-  const dismiss = useCallback((item: SignalPopupItem) => {
+  const dismiss = useCallback(async (item: SignalPopupItem) => {
     const signalId = item.signal_id ?? item.id;
+    const key = String(signalId);
+    if (acknowledging.current.has(key)) return;
+    acknowledging.current.add(key);
+    setAcknowledgementError(false);
+    stopAlarm();
+    const saved = await markSignalSeen(signalId);
+    acknowledging.current.delete(key);
+    if (!saved) {
+      setAcknowledgementError(true);
+      return;
+    }
     // Remove from queue
     setQueue((prev) => prev.filter((q) => (q.signal_id ?? q.id) !== signalId));
     // Mark seen locally
@@ -315,7 +329,6 @@ export function SignalPopupOverlay({
     // Stop siren
     stopAlarm();
     // Mark seen on server (non-blocking)
-    void markSignalSeen(signalId);
     // Decrement counter
     onNewSignalCount?.(-1);
     // Broadcast to other tabs so they don't re-show
@@ -414,6 +427,11 @@ export function SignalPopupOverlay({
 
   return (
     <>
+      {acknowledgementError && (
+        <p role="alert" style={{ position: 'fixed', top: 80, right: 20, zIndex: 9100, background: 'var(--surface, #18181b)', padding: 12 }}>
+          Could not acknowledge the signal. Try dismissing it again.
+        </p>
+      )}
       {queue.map((item, index) => (
         <SinglePopup
           key={item.signal_id ?? item.id}
