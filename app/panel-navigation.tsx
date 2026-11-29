@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { LogoutButton } from './logout-button';
 import { PanelNotifications } from './panel-notifications';
 import { ThemeToggle } from './theme-toggle';
@@ -297,12 +297,9 @@ export function PanelNavigation() {
   }, []);
 
   // Track NEW signal count for the scanner badge (driven by SignalPopupOverlay callbacks)
-  const handlePopupSignalCountChange = (delta: number) => {
+  const handlePopupSignalCountChange = useCallback((delta: number) => {
     setNewSignalCount((prev) => Math.max(0, prev + delta));
-  };
-
-  // Reset new signal count when user navigates to scanner
-  
+  }, []);
 
   // Dismiss any open popovers on route or query/tab change
   const currentRouteKey = `${pathname}?tab=${currentTab ?? ''}#${hash}`;
