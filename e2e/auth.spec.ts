@@ -290,6 +290,29 @@ test('admin: authorized account reaches the Admin dashboard and API', async ({ p
   });
 });
 
+test('admin: explicit Render Demo reconciliation acceptance', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_RUN_DEMO_RECONCILIATION !== 'true');
+  test.setTimeout(120_000);
+  await withSignedInPage(page, 'admin', async (origin) => {
+    expect(origin).toBe('https://smartexit-staging.onrender.com');
+    const csrf = await page.request.get(`${origin}/api/csrf`);
+    expect(csrf.ok()).toBe(true);
+    const token = (await csrf.json()).data?.csrfToken;
+    expect(typeof token === 'string').toBe(true);
+    const response = await page.request.post(`${origin}/api/admin/trade-performance/reconcile`, {
+      headers: { Origin: origin, 'X-CSRF-Token': token },
+      data: { fullBackfill: false },
+      timeout: 75_000,
+    });
+    console.log(`Demo reconciliation HTTP ${response.status()}`);
+    expect(response.ok()).toBe(true);
+    const { data } = await response.json();
+    console.log(`Demo reconciliation ok=${data?.ok === true}, stale=${data?.isStale === true}, matched=${Number(data?.reconciledCount ?? 0)}`);
+    expect(data?.ok).toBe(true);
+    expect(data?.isStale).toBe(false);
+  });
+});
+
 test('user: login persists across refresh and logout invalidates the session', async ({ page }) => {
   await withSignedInPage(page, 'user', async (origin) => {
     const sessionCookie = (await page.context().cookies(origin))
