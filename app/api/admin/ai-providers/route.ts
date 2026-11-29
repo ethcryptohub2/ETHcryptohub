@@ -1,0 +1,284 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { AuthError, requireAdmin } from '../../../../lib/auth';
+import { query, pool } from '../../../../lib/db';
+import { validCsrf } from '../../../../lib/http';
+import { encryptApiKey, decryptApiKey, maskApiKey, keyLast4 } from '../../../../lib/ai/key-encryption';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+const noStore = { 'Cache-Control': 'no-store' };
+
+const PROVIDER_TYPES = ['OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER', 'OLLAMA', 'CUSTOM'] as const;
+
+const providerSchema = z.object({
+  providerName:         z.string().trim().min(1).max(60),
+  providerType:         z.enum(PROVIDER_TYPES),
+  apiBaseUrl:           z.string().url().max(500),
+  apiKey:               z.string().max(500).optional(), // empty = keep existing
+  modelName:            z.string().trim().min(1).max(80),
+  apiVersion:           z.string().max(20).optional(),
+  priority:             z.number().int().min(1).max(100),
+  enabled:              z.boolean(),
+  isFreeTier:           z.boolean(),
+  dailyRequestLimit:    z.number().int().min(1).max(10_000),
+  monthlyCostLimitUsd:  z.number().min(0).max(1000),
+  timeoutMs:            z.number().int().min(1000).max(60_000),
+  cooldownMs:           z.number().int().min(100).max(60_000),
+  failuresBeforeOpen:   z.number().int().min(1).max(20),
+}).strict();
+
+type ProviderRow = {
+  id: number;
+  provider_name: string;
+  provider_type: string;
+  api_base_url: string;
+  api_key_encrypted: string;
+  api_key_last4: string;
+  model_name: string;
+  api_version: string;
+  priority: number;
+  enabled: boolean;
+  is_free_tier: boolean;
+  daily_request_limit: number;
+  monthly_cost_limit_usd: string;
+  timeout_ms: number;
+  cooldown_ms: number;
+  failures_before_open: number;
+  created_at: string;
+  updated_at: string;
+};
+
+type UsageRow = {
+  provider_id: number;
+  requests_total: number;
+  requests_ok: number;
+  requests_failed: number;
+  estimated_cost_usd: string;
+  last_error: string | null;
+  last_ok_at: string | null;
+  last_error_at: string | null;
+};
+
+function safeValidateUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    // Block internal/private networks
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' ||
+        host.startsWith('10.') || host.startsWith('192.168.') || host.startsWith('172.')) {
+      return false;
+    }
+    return parsed.protocol === 'https:';
+  } catch { return false; }
+}
+
+function sanitizeProviderForResponse(row: ProviderRow) {
+  return {
+    id: row.id,
+    providerName: row.provider_name,
+    providerType: row.provider_type,
+    apiBaseUrl: row.api_base_url,
+    apiKeyMasked: row.api_key_encrypted ? `••••••••${row.api_key_last4}` : '(not configured)',
+    hasApiKey: Boolean(row.api_key_encrypted),
+    modelName: row.model_name,
+    apiVersion: row.api_version,
+    priority: row.priority,
+    enabled: row.enabled,
+    isFreeTier: row.is_free_tier,
+    dailyRequestLimit: row.daily_request_limit,
+    monthlyCostLimitUsd: parseFloat(row.monthly_cost_limit_usd),
+    timeoutMs: row.timeout_ms,
+    cooldownMs: row.cooldown_ms,
+    failuresBeforeOpen: row.failures_before_open,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/** GET — list all providers with usage stats */
+export async function GET(_request: NextRequest) {
+  try {
+    const admin = await requireAdmin();
+
+    const providers = await query<ProviderRow>(
+      `SELECT * FROM public.ai_provider_configs ORDER BY priority ASC, id ASC`,
+      [],
+    );
+
+    const usage = await query<UsageRow>(
+      `SELECT provider_id,
+              SUM(requests_total)::int AS requests_total,
+              SUM(requests_ok)::int AS requests_ok,
+              SUM(requests_failed)::int AS requests_failed,
+              SUM(estimated_cost_usd) AS estimated_cost_usd,
+              MAX(last_error) AS last_error,
+              MAX(last_ok_at) AS last_ok_at,
+              MAX(last_error_at) AS last_error_at
+         FROM public.ai_provider_usage
+        WHERE period_hour >= NOW() - INTERVAL '30 days'
+        GROUP BY provider_id`,
+      [],
+    );
+
+    const usageMap = new Map(usage.rows.map((u) => [u.provider_id, u]));
+
+    const data = providers.rows.map((row) => {
+      const u = usageMap.get(row.id);
+      return {
+        ...sanitizeProviderForResponse(row),
+        usage: u ? {
+          requestsTotal: u.requests_total,
+          requestsOk: u.requests_ok,
+          requestsFailed: u.requests_failed,
+          estimatedCostUsd: parseFloat(u.estimated_cost_usd),
+          lastError: u.last_error,
+          lastOkAt: u.last_ok_at,
+          lastErrorAt: u.last_error_at,
+        } : null,
+      };
+    });
+
+    return NextResponse.json({ ok: true, providers: data }, { headers: noStore });
+  } catch (err) {
+    if (err instanceof AuthError) return NextResponse.json({ error: 'Admin only' }, { status: 403, headers: noStore });
+    console.error('[ai-providers GET]', err);
+    return NextResponse.json({ error: 'Failed to load providers' }, { status: 500, headers: noStore });
+  }
+}
+
+/** POST — create a new provider config */
+export async function POST(request: NextRequest) {
+  try {
+    const admin = await requireAdmin();
+    if (!await validCsrf(request)) return NextResponse.json({ error: 'Invalid CSRF' }, { status: 403, headers: noStore });
+
+    const body = await request.json() as unknown;
+    const parsed = providerSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Validation failed', issues: parsed.error.flatten() }, { status: 400, headers: noStore });
+    }
+    const data = parsed.data;
+
+    // Validate URL for safety
+    if (!safeValidateUrl(data.apiBaseUrl) && data.providerType !== 'OLLAMA') {
+      return NextResponse.json({ error: 'API Base URL must be a valid HTTPS URL and not point to internal networks' }, { status: 400, headers: noStore });
+    }
+
+    const encKey = data.apiKey ? encryptApiKey(data.apiKey) : '';
+    const last4 = data.apiKey ? keyLast4(data.apiKey) : '';
+
+    const result = await query<{ id: number }>(
+      `INSERT INTO public.ai_provider_configs
+         (provider_name, provider_type, api_base_url, api_key_encrypted, api_key_last4,
+          model_name, api_version, priority, enabled, is_free_tier,
+          daily_request_limit, monthly_cost_limit_usd, timeout_ms, cooldown_ms,
+          failures_before_open, created_by_user_id, updated_by_user_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16)
+       RETURNING id`,
+      [data.providerName, data.providerType, data.apiBaseUrl, encKey, last4,
+       data.modelName, data.apiVersion ?? '', data.priority, data.enabled, data.isFreeTier,
+       data.dailyRequestLimit, data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
+       data.failuresBeforeOpen, admin.id],
+    );
+    const newId = result.rows[0]!.id;
+
+    // Audit log
+    await query(
+      `INSERT INTO public.ai_provider_audit_log (provider_id, admin_user_id, action, new_values)
+       VALUES ($1, $2, 'CREATED', $3)`,
+      [newId, admin.id, JSON.stringify({ ...data, apiKey: undefined, apiKeyConfigured: Boolean(data.apiKey) })],
+    );
+
+    return NextResponse.json({ ok: true, id: newId }, { headers: noStore });
+  } catch (err) {
+    if (err instanceof AuthError) return NextResponse.json({ error: 'Admin only' }, { status: 403, headers: noStore });
+    console.error('[ai-providers POST]', err);
+    return NextResponse.json({ error: 'Failed to create provider' }, { status: 500, headers: noStore });
+  }
+}
+
+/** PATCH — update an existing provider */
+export async function PATCH(request: NextRequest) {
+  try {
+    const admin = await requireAdmin();
+    if (!await validCsrf(request)) return NextResponse.json({ error: 'Invalid CSRF' }, { status: 403, headers: noStore });
+
+    const body = await request.json() as unknown;
+    const updateSchema = providerSchema.extend({ id: z.number().int().positive() });
+    const parsed = updateSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Validation failed', issues: parsed.error.flatten() }, { status: 400, headers: noStore });
+    }
+    const data = parsed.data;
+
+    if (!safeValidateUrl(data.apiBaseUrl) && data.providerType !== 'OLLAMA') {
+      return NextResponse.json({ error: 'API Base URL must be a valid HTTPS URL' }, { status: 400, headers: noStore });
+    }
+
+    // Fetch current for audit log
+    const current = await query<ProviderRow>(`SELECT * FROM public.ai_provider_configs WHERE id=$1`, [data.id]);
+    if (!current.rows.length) return NextResponse.json({ error: 'Provider not found' }, { status: 404, headers: noStore });
+
+    // Only update key if a new key was provided
+    const hasNewKey = Boolean(data.apiKey);
+    const encKey = hasNewKey ? encryptApiKey(data.apiKey!) : current.rows[0]!.api_key_encrypted;
+    const last4 = hasNewKey ? keyLast4(data.apiKey!) : current.rows[0]!.api_key_last4;
+
+    await query(
+      `UPDATE public.ai_provider_configs SET
+         provider_name=$1, provider_type=$2, api_base_url=$3,
+         api_key_encrypted=$4, api_key_last4=$5, model_name=$6,
+         api_version=$7, priority=$8, enabled=$9, is_free_tier=$10,
+         daily_request_limit=$11, monthly_cost_limit_usd=$12,
+         timeout_ms=$13, cooldown_ms=$14, failures_before_open=$15,
+         updated_at=NOW(), updated_by_user_id=$16
+       WHERE id=$17`,
+      [data.providerName, data.providerType, data.apiBaseUrl, encKey, last4,
+       data.modelName, data.apiVersion ?? '', data.priority, data.enabled, data.isFreeTier,
+       data.dailyRequestLimit, data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
+       data.failuresBeforeOpen, admin.id, data.id],
+    );
+
+    await query(
+      `INSERT INTO public.ai_provider_audit_log (provider_id, admin_user_id, action, previous_values, new_values)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [data.id, admin.id, hasNewKey ? 'KEY_REPLACED' : 'UPDATED',
+       JSON.stringify(sanitizeProviderForResponse(current.rows[0]!)),
+       JSON.stringify({ ...data, apiKey: undefined, apiKeyReplaced: hasNewKey })],
+    );
+
+    return NextResponse.json({ ok: true }, { headers: noStore });
+  } catch (err) {
+    if (err instanceof AuthError) return NextResponse.json({ error: 'Admin only' }, { status: 403, headers: noStore });
+    console.error('[ai-providers PATCH]', err);
+    return NextResponse.json({ error: 'Failed to update provider' }, { status: 500, headers: noStore });
+  }
+}
+
+/** DELETE — remove a provider config */
+export async function DELETE(request: NextRequest) {
+  try {
+    const admin = await requireAdmin();
+    if (!await validCsrf(request)) return NextResponse.json({ error: 'Invalid CSRF' }, { status: 403, headers: noStore });
+
+    const id = parseInt(request.nextUrl.searchParams.get('id') ?? '', 10);
+    if (!Number.isInteger(id) || id < 1) return NextResponse.json({ error: 'Provider id required' }, { status: 400, headers: noStore });
+
+    const current = await query<ProviderRow>(`SELECT * FROM public.ai_provider_configs WHERE id=$1`, [id]);
+    if (!current.rows.length) return NextResponse.json({ error: 'Provider not found' }, { status: 404, headers: noStore });
+
+    await query(`DELETE FROM public.ai_provider_configs WHERE id=$1`, [id]);
+    await query(
+      `INSERT INTO public.ai_provider_audit_log (provider_id, admin_user_id, action, previous_values)
+       VALUES ($1, $2, 'DELETED', $3)`,
+      [id, admin.id, JSON.stringify(sanitizeProviderForResponse(current.rows[0]!))],
+    );
+
+    return NextResponse.json({ ok: true }, { headers: noStore });
+  } catch (err) {
+    if (err instanceof AuthError) return NextResponse.json({ error: 'Admin only' }, { status: 403, headers: noStore });
+    console.error('[ai-providers DELETE]', err);
+    return NextResponse.json({ error: 'Failed to delete provider' }, { status: 500, headers: noStore });
+  }
+}

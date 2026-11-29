@@ -12,6 +12,8 @@ import { AdminScalping } from './scalping';
 import { AdminSignalManagement } from './signal-management';
 import { AdminNewsSettings } from './news-settings';
 import { AdminWorkerDashboard } from './worker-dashboard';
+import { AdminLiveTradingAccess } from './live-trading-access';
+import { AdminAiControlCenter } from './ai-control-center';
 
 export const dynamic = 'force-dynamic';
 
@@ -66,6 +68,9 @@ export default async function AdminPage() {
           <a href="#admin-users" className="button-secondary" style={{ padding: '6px 12px', fontSize: 12 }}>
             Users
           </a>
+          <a href="#admin-live-trading-access" className="button-secondary" style={{ padding: '6px 12px', fontSize: 12, border: '1px solid #f59e0b' }}>
+            Live Trading Access
+          </a>
           <a href="#admin-news" className="button-secondary" style={{ padding: '6px 12px', fontSize: 12 }}>
             News Settings
           </a>
@@ -75,6 +80,9 @@ export default async function AdminPage() {
           <a href="#admin-worker-dashboard" className="button-secondary" style={{ padding: '6px 12px', fontSize: 12, border: '1px solid var(--accent)' }}>
             24×7 Worker
           </a>
+          <a href="#ai-control-center" className="button-secondary" style={{ padding: '6px 12px', fontSize: 12, border: '1px solid #3b82f6', color: '#3b82f6', fontWeight: 600 }}>
+            🤖 AI Control Center
+          </a>
         </div>
       </section>
 
@@ -82,6 +90,7 @@ export default async function AdminPage() {
       <div className="stack" style={{ gap: 24 }}>
         <AdminWorkerDashboard />
         <AdminDiagnostics />
+        <AdminAiControlCenter />
         <AdminSubscriptions />
         <AdminNotifications />
         <AdminNewsSettings />
@@ -90,6 +99,7 @@ export default async function AdminPage() {
         <AdminSignalManagement />
         <AdminMarketResearch />
         <AdminMarketData />
+        <AdminLiveTradingAccess />
         <AdminUsers />
       </div>
     </main>
