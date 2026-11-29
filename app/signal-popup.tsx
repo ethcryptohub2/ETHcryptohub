@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { playAlarm, stopAlarm } from './notification-audio';
-import { loadStoredAlarmPreferences } from './use-alarm-preferences';
+import { useAlarmPreferences, loadStoredAlarmPreferences } from './use-alarm-preferences';
 import type { NotificationItem } from './panel-notifications';
 
 const POPUP_STORAGE_KEY = 'smartexit-popup-seen-signals';
@@ -117,7 +117,7 @@ function SinglePopup({
 
   const accentColor = isLong ? '#10b981' : '#ef4444';
   const accentBg = isLong ? 'rgba(16,185,129,0.10)' : 'rgba(239,68,68,0.10)';
-  const popupOffset = index * 12; // stack offset
+  const popupOffset = Math.max(0, total - 1 - index) * 12; // stack offset
 
   return (
     <div
@@ -126,15 +126,18 @@ function SinglePopup({
       aria-label={`New ${item.side ?? 'Signal'} signal for ${item.symbol}`}
       style={{
         position: 'fixed',
-        bottom: `${24 + popupOffset}px`,
-        right: `${20 + popupOffset}px`,
+        top: `calc(50% + ${popupOffset}px)`,
+        left: '50%',
+        translate: '-50% -50%',
         width: 'min(400px, calc(100vw - 32px))',
+        maxHeight: 'calc(100dvh - 32px)',
+        overflowY: 'auto',
         background: 'var(--surface, #18181b)',
         border: `1.5px solid ${accentColor}`,
         borderRadius: 14,
         boxShadow: `0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(0,0,0,0.3), 0 0 20px ${accentColor}20`,
         zIndex: 9000 + index,
-        overflow: 'hidden',
+        overflowX: 'hidden',
         animation: 'smartexit-popup-in 0.25s cubic-bezier(0.34,1.56,0.64,1) forwards',
       }}
     >
@@ -200,7 +203,7 @@ function SinglePopup({
       {/* Symbol and strategy */}
       <div style={{ padding: '10px 14px 0' }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
-          <span style={{ fontSize: 22, fontWeight: 800, color: 'var(--text, #f4f4f5)', letterSpacing: '-0.01em' }}>
+          <span style={{ fontSize: 22, fontWeight: 800, color: 'var(--text-primary, #0f172a)', letterSpacing: '-0.01em' }}>
             {item.symbol}
           </span>
           <span style={{ fontSize: 12, color: 'var(--text-muted, #9ca3af)', fontWeight: 500 }}>
@@ -217,7 +220,7 @@ function SinglePopup({
       {/* Price levels */}
       <div style={{ padding: '12px 14px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px 12px' }}>
         {[
-          { label: 'Entry', value: formatPrice(item.entry_price), color: 'var(--text, #f4f4f5)' },
+          { label: 'Entry', value: formatPrice(item.entry_price), color: 'var(--text-primary, #0f172a)' },
           { label: 'Stop Loss', value: formatPrice(item.initial_stop), color: '#ef4444' },
           { label: 'TP1', value: formatPrice(item.tp1), color: '#10b981' },
           { label: 'TP2', value: formatPrice(item.tp2), color: '#10b981' },
@@ -257,7 +260,7 @@ function SinglePopup({
             padding: '8px 14px',
             background: 'var(--surface-raised, rgba(255,255,255,0.06))',
             border: '1px solid var(--surface-border, rgba(255,255,255,0.1))',
-            color: 'var(--text, #f4f4f5)',
+            color: 'var(--text-primary, #0f172a)',
             fontWeight: 600,
             fontSize: 13,
             borderRadius: 7,
@@ -294,6 +297,7 @@ export function SignalPopupOverlay({
   /** Called whenever unseen new-signal count changes (+1 on arrival, -1 on dismiss) */
   onNewSignalCount?: (delta: number) => void;
 }) {
+  useAlarmPreferences();
   const [queue, setQueue] = useState<SignalPopupItem[]>([]);
   const [acknowledgementError, setAcknowledgementError] = useState(false);
   const acknowledging = useRef(new Set<string>());
@@ -354,7 +358,7 @@ export function SignalPopupOverlay({
 
     // Play siren (checks user preferences)
     const prefs = loadStoredAlarmPreferences();
-    if (prefs.master_enabled && prefs.sound_enabled) {
+    if (prefs.userId === userId && prefs.master_enabled && prefs.sound_enabled) {
       const isHighRisk = item.scanner_type === 'HIGH_RISK';
       const shouldPlay = isHighRisk ? prefs.high_risk_strategy_enabled : prefs.standard_strategy_enabled;
       if (shouldPlay) {
@@ -372,10 +376,11 @@ export function SignalPopupOverlay({
       autoDismissTimers.current.delete(signalId);
     }, POPUP_AUTO_DISMISS_MS);
     autoDismissTimers.current.set(signalId, timer);
-  }, [onNewSignalCount]);
+  }, [onNewSignalCount, userId]);
 
   // Listen for the custom window event emitted by the SSE stream handler
   useEffect(() => {
+
     const handler = (item: SignalPopupItem) => {
       if (item && (item.event_type === 'NEW_SIGNAL' || item.event_type === 'SIGNAL_GENERATED')) {
         addToQueue(item);
@@ -410,6 +415,7 @@ export function SignalPopupOverlay({
 
   // On mount: fetch unseen signals that arrived in the last 24h (recovery after page reload)
   useEffect(() => {
+
     let cancelled = false;
     const since = new Date(Date.now() - 24 * 3600_000).toISOString();
     fetch(`/api/notifications/seen?since=${encodeURIComponent(since)}`, { cache: 'no-store' })
@@ -425,7 +431,7 @@ export function SignalPopupOverlay({
       })
       .catch(() => { /* non-critical */ });
     return () => { cancelled = true; };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [addToQueue]);
 
   if (!queue.length) return null;
 

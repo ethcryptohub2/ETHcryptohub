@@ -571,7 +571,7 @@ async function dispatchSignalEvents(settings: NotificationSystemSettings) {
     const users = await query<NotificationPreferences & { user_id: number }>(
       `SELECT u.id AS user_id,
               COALESCE(p.push_enabled, FALSE) AS push_enabled,
-              COALESCE(p.sound_enabled, FALSE) AS sound_enabled,
+              COALESCE(p.sound_enabled, TRUE) AS sound_enabled,
               COALESCE(p.long_enabled, TRUE) AS long_enabled,
               COALESCE(p.short_enabled, TRUE) AS short_enabled,
               COALESCE(p.high_conviction_enabled, TRUE) AS high_conviction_enabled,
