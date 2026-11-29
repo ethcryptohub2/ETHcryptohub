@@ -505,8 +505,10 @@ export async function reconcileBinanceDemoReporting(options: {
               let fClientOrderId = fill.client_order_id || (p as Record<string, unknown>)?.clientOrderId || '';
               if (!fClientOrderId) {
                 const ordRecord = await query<{ client_order_id: string; raw_payload: Record<string, unknown> }>(
-                  `SELECT client_order_id, raw_payload FROM public.binance_demo_reconciliation_records WHERE order_id = $1 AND record_type = 'ORDER' LIMIT 1`,
-                  [fOrderId],
+                  `SELECT client_order_id, raw_payload FROM public.binance_demo_reconciliation_records
+                    WHERE order_id = $1 AND user_id = $2 AND symbol = $3 AND record_type = 'ORDER'
+                    ORDER BY trade_time DESC LIMIT 1`,
+                  [fOrderId, user_id, symbol],
                 );
                 fClientOrderId = ordRecord.rows[0]?.client_order_id || (ordRecord.rows[0]?.raw_payload?.clientOrderId as string) || '';
               }
@@ -514,28 +516,22 @@ export async function reconcileBinanceDemoReporting(options: {
 
               if (
                 (exec.tp_order_id && fOrderId === exec.tp_order_id) ||
-                (exec.tp_client_algo_id && strClientOrderId === exec.tp_client_algo_id) ||
-                strClientOrderId.startsWith('eht') ||
-                strClientOrderId.startsWith('etp')
+                (exec.tp_client_algo_id && strClientOrderId === exec.tp_client_algo_id)
               ) {
                 determinedExitReason = 'TAKE_PROFIT_3';
               } else if (
                 (exec.sl_order_id && fOrderId === exec.sl_order_id) ||
-                (exec.sl_client_algo_id && strClientOrderId === exec.sl_client_algo_id) ||
-                strClientOrderId.startsWith('ehs') ||
-                strClientOrderId.startsWith('esl')
+                (exec.sl_client_algo_id && strClientOrderId === exec.sl_client_algo_id)
               ) {
                 determinedExitReason = 'STOP_LOSS';
               } else if (
                 (exec.trailing_order_id && fOrderId === exec.trailing_order_id) ||
-                (exec.trailing_client_algo_id && strClientOrderId === exec.trailing_client_algo_id) ||
-                strClientOrderId.startsWith('etr')
+                (exec.trailing_client_algo_id && strClientOrderId === exec.trailing_client_algo_id)
               ) {
                 determinedExitReason = 'TRAILING_STOP';
               } else if (
                 (exec.exit_order_id && fOrderId === exec.exit_order_id) ||
-                (exec.exit_client_order_id && strClientOrderId === exec.exit_client_order_id) ||
-                strClientOrderId.startsWith('ec')
+                (exec.exit_client_order_id && strClientOrderId === exec.exit_client_order_id)
               ) {
                 determinedExitReason = 'MANUAL_CLOSE';
               }
@@ -571,27 +567,6 @@ export async function reconcileBinanceDemoReporting(options: {
             }
           }
 
-          // If exit fill price still not found, compute from realized P&L and entry price
-          if (!resolvedExitPrice && grossRealizedPnl !== 0) {
-            const qty = Number(exec.quantity);
-            if (qty > 0) {
-              resolvedExitPrice = exec.side === 'LONG'
-                ? resolvedEntryPrice + (grossRealizedPnl / qty)
-                : resolvedEntryPrice - (grossRealizedPnl / qty);
-            }
-          }
-
-          // In SmartExit, there are NO limit exits at TP1 or TP2.
-          // Automated profitable closures after crossing TP1/TP2 are trailing stop exits.
-          if (!determinedExitReason) {
-            if (grossRealizedPnl > 0) {
-              determinedExitReason = 'TRAILING_STOP';
-            } else if (grossRealizedPnl < 0) {
-              determinedExitReason = 'STOP_LOSS';
-            } else {
-              determinedExitReason = 'FLAT_POSITION';
-            }
-          }
         }
 
         // C. Match funding fees during the trade's active lifetime
@@ -623,7 +598,7 @@ export async function reconcileBinanceDemoReporting(options: {
 
         // Check if trade hit TP3 milestone
         let tp3ReachedAt = null;
-        if (determinedExitReason === 'TAKE_PROFIT_3' || (exec.tp3_price && resolvedExitPrice && (exec.side === 'LONG' ? resolvedExitPrice >= Number(exec.tp3_price) : resolvedExitPrice <= Number(exec.tp3_price)))) {
+        if (determinedExitReason === 'TAKE_PROFIT_3' && resolvedExitPrice !== null) {
           tp3ReachedAt = exec.closed_at ?? new Date().toISOString();
         }
 
@@ -737,19 +712,19 @@ export async function reconcileBinanceDemoReporting(options: {
           }
 
           // 5. TP3 milestone
-          if (tp3ReachedAt || determinedExitReason === 'TAKE_PROFIT_3') {
+          if (tp3ReachedAt && resolvedExitPrice !== null) {
             await query(
               `INSERT INTO public.trade_lifecycle_events (
                  execution_id, user_id, symbol, event_type, source,
                  exchange_order_id, client_order_id, price, event_time, payload
                ) VALUES ($1, $2, $3, 'TP3_REACHED', 'EXCHANGE_VERIFIED', $4, $5, $6, $7, $8)
                ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
-              [execId, user_id, symbol, exec.tp_order_id, exec.tp_client_algo_id, exec.tp3_price, tp3ReachedAt || exec.closed_at || exec.created_at, JSON.stringify({ verified: true })],
+              [execId, user_id, symbol, exec.tp_order_id, exec.tp_client_algo_id, resolvedExitPrice, tp3ReachedAt, JSON.stringify({ verified: true })],
             );
           }
 
           // 6. Exit events
-          if (exec.execution_status === 'CLOSED') {
+          if (exec.execution_status === 'CLOSED' && resolvedExitPrice !== null) {
             const exitTime = exec.closed_at || new Date().toISOString();
             const exitPnl = grossRealizedPnl;
             if (determinedExitReason === 'TRAILING_STOP') {

@@ -13,7 +13,9 @@ export const dynamic = 'force-dynamic';
 
 function escapeCsvField(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const str = String(value);
+  const raw = String(value);
+  const numeric = /^-?\d+(?:\.\d+)?$/.test(raw);
+  const str = !numeric && /^(?:[\t\r\n]|\s*[=+@-])/.test(raw) ? `'${raw}` : raw;
   if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -29,10 +31,15 @@ export async function GET(request: NextRequest) {
     await requireAdmin();
 
     const searchParams = request.nextUrl.searchParams;
+    const environment = searchParams.get('environment') ?? 'DEMO';
+    if (environment !== 'DEMO' && environment !== 'LIVE') {
+      return NextResponse.json({ error: 'Invalid report environment.' }, { status: 422 });
+    }
     const reportType = searchParams.get('reportType') || 'daily';
 
     const filterParams: PerformanceFilterParams = {
       dateFilter: (searchParams.get('dateFilter') as DateFilterType) || 'ALL_TIME',
+      environment,
       customFrom: searchParams.get('customFrom') || undefined,
       customTo: searchParams.get('customTo') || undefined,
       specificDate: searchParams.get('specificDate') || undefined,
@@ -46,17 +53,15 @@ export async function GET(request: NextRequest) {
 
     const nowIso = new Date().toISOString().replace(/[:.]/g, '-');
     let csvContent = '';
-    const filename = `trade-performance-${reportType}-${nowIso}.csv`;
+    const filename = `trade-performance-${environment.toLowerCase()}-${reportType}-${nowIso}.csv`;
 
     if (reportType === 'executions') {
       const history = await getDetailedExecutionHistory({
         ...filterParams,
-        page: 1,
-        pageSize: 5000,
         search: searchParams.get('search') || '',
         sortBy: 'created_at',
         sortOrder: 'DESC',
-      });
+      }, true);
 
       const headers = [
         'Execution ID',
@@ -71,12 +76,12 @@ export async function GET(request: NextRequest) {
         'Closed At (UTC)',
         'Entry Fill Price (USDT)',
         'Exit Fill Price (USDT)',
-        'Executed Qty',
-        'Remaining Qty',
+        'Stored Execution Qty',
+        'Verified Remaining Qty',
         'Leverage',
-        'TP1 Reached',
-        'TP2 Reached',
-        'TP3 Reached',
+        'TP1 Milestone Recorded',
+        'TP2 Milestone Recorded',
+        'TP3 Milestone Recorded',
         'SL Hit',
         'Trailing Hit',
         'Gross Realized PnL (USDT)',
@@ -99,21 +104,21 @@ export async function GET(request: NextRequest) {
         e.exitReason ?? '',
         e.createdAt,
         e.closedAt ?? '',
-        e.entryPrice,
+        e.actualFillPrice ?? '',
         e.exitFillPrice ?? '',
         e.quantity,
-        e.remainingQuantity,
+        e.executionStatus === 'CLOSED' && e.reconciliationStatus === 'RECONCILED' ? 0 : '',
         e.leverage,
         e.tp1Reached ? 'YES' : 'NO',
         e.tp2Reached ? 'YES' : 'NO',
         e.tp3Reached ? 'YES' : 'NO',
         e.stopLossStatus === 'TRIGGERED' ? 'YES' : 'NO',
         e.trailingStopStatus === 'TRIGGERED' ? 'YES' : 'NO',
-        e.grossRealizedPnl.toFixed(4),
-        e.commission.toFixed(4),
-        e.fundingFees.toFixed(4),
-        e.netRealizedPnl.toFixed(4),
-        e.unrealizedPnl !== null ? e.unrealizedPnl.toFixed(4) : '',
+        e.exportEvidence?.grossRealizedPnl,
+        e.exportEvidence?.commission,
+        e.exportEvidence?.fundingFees,
+        e.exportEvidence?.netRealizedPnl,
+        '',
         e.binanceOrderId ?? '',
         e.reconciliationStatus,
       ]);

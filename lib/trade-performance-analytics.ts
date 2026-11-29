@@ -14,6 +14,7 @@ export type DateFilterType =
   | 'ALL_TIME';
 
 export interface PerformanceFilterParams {
+  environment?: 'DEMO' | 'LIVE';
   dateFilter?: DateFilterType;
   customFrom?: string; // YYYY-MM-DD
   customTo?: string;   // YYYY-MM-DD
@@ -276,12 +277,12 @@ export async function getTradePerformanceAnalytics(
   // Build SQL filters
   const conditions: string[] = [
     `te.exchange = 'BINANCE'`,
-    `te.environment = 'DEMO'`,
+    'te.environment = $1',
     // Exclude rejected, failed entry orders, unfilled paper signals
     `te.execution_status IN ('ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED', 'CLOSED')`,
   ];
-  const queryParams: (string | number | boolean | null)[] = [];
-  let paramIdx = 1;
+  const queryParams: (string | number | boolean | null)[] = [params.environment ?? 'DEMO'];
+  let paramIdx = 2;
 
   if (params.customerId && params.customerId !== 'ALL') {
     conditions.push(`te.user_id = $${paramIdx++}`);
@@ -764,7 +765,7 @@ export async function getTradePerformanceAnalytics(
     isStale: false,
     staleReason: undefined as string | undefined,
   };
-  try {
+  if (params.environment !== 'LIVE') try {
     const cp = await query<{ value_json: { syncedAt?: string; status?: 'OK' | 'STALE' | 'ERROR'; error?: string } }>(
       `SELECT value_json FROM public.app_settings WHERE key = 'binance_demo_trade_performance_sync'`,
     );
@@ -818,6 +819,7 @@ export async function getDetailedExecutionHistory(
     sortOrder?: 'ASC' | 'DESC';
     search?: string;
   } = {},
+  exportAll = false,
 ) {
   const page = Math.max(1, Number(params.page) || 1);
   const pageSize = Math.min(100, Math.max(10, Number(params.pageSize) || 25));
@@ -830,11 +832,11 @@ export async function getDetailedExecutionHistory(
 
   const conditions: string[] = [
     `te.exchange = 'BINANCE'`,
-    `te.environment = 'DEMO'`,
+    'te.environment = $1',
     `te.execution_status IN ('ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED', 'CLOSED')`,
   ];
-  const queryParams: (string | number | boolean | null)[] = [];
-  let paramIdx = 1;
+  const queryParams: (string | number | boolean | null)[] = [params.environment ?? 'DEMO'];
+  let paramIdx = 2;
 
   if (params.search && params.search.trim()) {
     conditions.push(
@@ -891,14 +893,13 @@ export async function getDetailedExecutionHistory(
   const whereClause = conditions.join(' AND ');
 
   // Count total matching items
-  const countRes = await query<{ count: string }>(
+  const countRes = exportAll ? null : await query<{ count: string }>(
     `SELECT COUNT(*)::text as count
        FROM public.trade_executions te
        LEFT JOIN public.users u ON u.id = te.user_id
       WHERE ${whereClause}`,
     queryParams,
   );
-  const totalItems = Number(countRes.rows[0]?.count ?? 0);
 
   // Determine sort column safely
   let sortCol = 'te.created_at';
@@ -918,15 +919,15 @@ export async function getDetailedExecutionHistory(
            te.sl_order_id, te.tp_order_id, te.trailing_order_id, te.exit_order_id,
            te.sl_client_algo_id, te.tp_client_algo_id, te.trailing_client_algo_id, te.exit_client_order_id,
            te.reconciliation_status, te.created_at::TEXT, te.closed_at::TEXT, te.last_reconciled_at::TEXT,
-           te.error_message
+           te.error_message${exportAll ? ', COUNT(*) OVER ()::text AS export_count' : ''}
       FROM public.trade_executions te
       LEFT JOIN public.users u ON u.id = te.user_id
      WHERE ${whereClause}
-     ORDER BY ${sortCol} ${sortOrder}
-     LIMIT $${paramIdx++} OFFSET $${paramIdx++}
+     ORDER BY ${sortCol} ${sortOrder}, te.id ${sortOrder}
+     ${exportAll ? '' : `LIMIT $${paramIdx++} OFFSET $${paramIdx++}`}
   `;
 
-  queryParams.push(pageSize, offset);
+  if (!exportAll) queryParams.push(pageSize, offset);
 
   const itemsRes = await query<{
     id: string;
@@ -970,8 +971,11 @@ export async function getDetailedExecutionHistory(
     closed_at: string | null;
     last_reconciled_at: string | null;
     error_message: string | null;
+    export_count?: string;
   }>(selectSql, queryParams);
 
+  const totalItems = Number(exportAll ? itemsRes.rows[0]?.export_count ?? 0 : countRes?.rows[0]?.count ?? 0);
+  if (exportAll && totalItems !== itemsRes.rows.length) throw new Error('Execution export count did not match the selected records.');
   return {
     items: itemsRes.rows.map((row) => {
       const realPnl = Number(row.realized_pnl ?? 0);
@@ -1012,6 +1016,12 @@ export async function getDetailedExecutionHistory(
         fundingFees: isNaN(fund) ? 0 : fund,
         netRealizedPnl: isNaN(netPnl) ? 0 : netPnl,
         unrealizedPnl: isOpen ? 0 : null,
+        exportEvidence: exportAll ? {
+          grossRealizedPnl: row.realized_pnl,
+          commission: row.commission_usdt,
+          fundingFees: row.funding_fee_usdt,
+          netRealizedPnl: row.net_realized_pnl,
+        } : undefined,
         exitReason: row.exit_reason ?? (row.execution_status === 'CLOSED' ? 'CLOSED' : null),
         createdAt: row.created_at,
         closedAt: row.closed_at,
@@ -1145,11 +1155,11 @@ export async function getTradeLifecycleAudit(
 
   const conditions: string[] = [
     `te.exchange = 'BINANCE'`,
-    `te.environment = 'DEMO'`,
+    'te.environment = $1',
     `te.execution_status IN ('ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED', 'CLOSED')`,
   ];
-  const queryParams: (string | number | boolean | null)[] = [];
-  let paramIdx = 1;
+  const queryParams: (string | number | boolean | null)[] = [params.environment ?? 'DEMO'];
+  let paramIdx = 2;
 
   if (params.search && params.search.trim()) {
     conditions.push(
@@ -1256,9 +1266,29 @@ export async function getTradeLifecycleAudit(
   `;
 
   const execQueryParams = [...queryParams, pageSize, offset];
-  const itemsRes = await query<any>(selectSql, execQueryParams);
+  type AuditRow = {
+    id: string;
+    user_id: number;
+    symbol: string;
+    side: LifecycleAuditItem['side'];
+    strategy: LifecycleAuditItem['strategy'];
+    execution_status: string;
+    quantity: string;
+    entry_price: string;
+    stop_loss: string;
+    client_order_id: string;
+    created_at: string;
+  } & Record<
+    'email' | 'actual_fill_price' | 'exit_fill_price' | 'tp1_price' | 'tp2_price' | 'tp3_price'
+    | 'tp1_reached_at' | 'tp2_reached_at' | 'tp3_reached_at' | 'realized_pnl' | 'commission_usdt'
+    | 'funding_fee_usdt' | 'net_realized_pnl' | 'exit_reason' | 'binance_order_id' | 'sl_order_id'
+    | 'tp_order_id' | 'trailing_order_id' | 'exit_order_id' | 'sl_client_algo_id'
+    | 'tp_client_algo_id' | 'trailing_client_algo_id' | 'exit_client_order_id'
+    | 'reconciliation_status' | 'closed_at', string | null
+  >;
+  const itemsRes = await query<AuditRow>(selectSql, execQueryParams);
 
-  const execIds = itemsRes.rows.map((r: any) => r.id);
+  const execIds = itemsRes.rows.map((row) => row.id);
 
   // Load all lifecycle events for these executions in one query
   const eventsByExecId = new Map<string, LifecycleAuditEvent[]>();
@@ -1315,7 +1345,7 @@ export async function getTradeLifecycleAudit(
   let missingEventsTotal = 0;
   let verifiedExchangeCount = 0;
 
-  const items: LifecycleAuditItem[] = itemsRes.rows.map((row: any) => {
+  const items: LifecycleAuditItem[] = itemsRes.rows.map((row) => {
     const realPnl = Number(row.realized_pnl ?? 0);
     const comm = Number(row.commission_usdt ?? 0);
     const fund = Number(row.funding_fee_usdt ?? 0);
