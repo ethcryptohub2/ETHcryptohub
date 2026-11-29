@@ -1,0 +1,41 @@
+import { pool } from '../db';
+
+export async function reserveProviderTest(providerId: number) {
+  const raw = process.env.SMARTEXIT_AI_TEST_MAX_COST_USD ?? '';
+  if (!/^\d{1,4}\.\d{4}$/.test(raw) || Number(raw) <= 0) return null;
+  const db = await pool().connect();
+  try {
+    await db.query('BEGIN');
+    const config = await db.query('SELECT id FROM public.ai_provider_configs WHERE id = $1 AND enabled FOR UPDATE', [providerId]);
+    if (!config.rowCount) {
+      await db.query('ROLLBACK');
+      return null;
+    }
+    const result = await db.query<{ period_hour: Date }>(
+      `INSERT INTO public.ai_provider_usage (provider_id, period_hour, requests_total, estimated_cost_usd)
+       SELECT c.id, date_trunc('hour', NOW(), 'UTC'), 1, $2::numeric
+       FROM public.ai_provider_configs c
+       WHERE c.id = $1 AND c.enabled
+         AND c.daily_request_limit > (
+           SELECT COALESCE(SUM(requests_total), 0) FROM public.ai_provider_usage
+           WHERE provider_id = c.id AND period_hour >= date_trunc('day', NOW(), 'UTC')
+         )
+         AND c.monthly_cost_limit_usd >= $2::numeric + (
+           SELECT COALESCE(SUM(estimated_cost_usd), 0) FROM public.ai_provider_usage
+           WHERE provider_id = c.id AND period_hour >= date_trunc('month', NOW(), 'UTC')
+         )
+       ON CONFLICT (provider_id, period_hour) DO UPDATE SET
+         requests_total = ai_provider_usage.requests_total + 1,
+         estimated_cost_usd = ai_provider_usage.estimated_cost_usd + EXCLUDED.estimated_cost_usd
+       RETURNING period_hour`,
+      [providerId, raw],
+    );
+    await db.query('COMMIT');
+    return result.rows[0]?.period_hour ?? null;
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  } finally {
+    db.release();
+  }
+}

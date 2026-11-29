@@ -4,6 +4,7 @@ import { AuthError, requireAdmin } from '../../../../../lib/auth';
 import { query } from '../../../../../lib/db';
 import { validCsrf } from '../../../../../lib/http';
 import { decryptApiKey } from '../../../../../lib/ai/key-encryption';
+import { reserveProviderTest } from '../../../../../lib/ai/test-budget';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -47,6 +48,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Provider not found' }, { status: 404, headers: noStore });
     }
     const provider = result.rows[0]!;
+    const providerOrigins: Record<string, string> = {
+      OPENAI: 'https://api.openai.com',
+      GROQ: 'https://api.groq.com',
+      OPENROUTER: 'https://openrouter.ai',
+      DEEPSEEK: 'https://api.deepseek.com',
+      GEMINI: 'https://generativelanguage.googleapis.com',
+    };
+    const base = new URL(provider.api_base_url);
+    const configuredOrigins = (process.env.SMARTEXIT_AI_ALLOWED_ORIGINS ?? '').split(',').map((value) => value.trim());
+    const fixedOrigin = providerOrigins[provider.provider_type];
+    const allowed = fixedOrigin ? base.origin === fixedOrigin : configuredOrigins.includes(base.origin);
+    if (!allowed || base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
+      return NextResponse.json({ ok: false, status: 'ORIGIN_NOT_ALLOWED', message: 'Provider URL is not approved.' }, { status: 422, headers: noStore });
+    }
 
     if (!provider.api_key_encrypted) {
       return NextResponse.json({ ok: false, status: 'NO_KEY', message: 'No API key configured for this provider. Set a key first.' }, { headers: noStore });
@@ -79,8 +94,8 @@ export async function POST(request: NextRequest) {
           testBody = JSON.stringify({ model: provider.model_name, messages: [{ role: 'user', content: 'Reply with one word: OK' }], max_tokens: 5 });
           break;
         case 'GEMINI':
-          testUrl = `${provider.api_base_url.replace(/\/$/, '')}/models/${provider.model_name}:generateContent?key=${apiKey}`;
-          testHeaders = { 'Content-Type': 'application/json' };
+          testUrl = `${provider.api_base_url.replace(/\/$/, '')}/models/${encodeURIComponent(provider.model_name)}:generateContent`;
+          testHeaders = { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey };
           testBody = JSON.stringify({ contents: [{ parts: [{ text: 'Reply with one word: OK' }] }], generationConfig: { maxOutputTokens: 5 } });
           break;
         case 'OLLAMA':
@@ -92,48 +107,36 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ ok: false, status: 'UNSUPPORTED_TYPE', message: `Provider type ${provider.provider_type} test not implemented` }, { headers: noStore });
       }
 
-      const resp = await fetch(testUrl, { method: 'POST', headers: testHeaders, body: testBody, signal });
+      const reservedHour = await reserveProviderTest(provider.id);
+      if (!reservedHour) {
+        return NextResponse.json({ ok: false, status: 'BUDGET_UNAVAILABLE', message: 'Provider is disabled or its test spending allowance is unavailable.' }, { status: 429, headers: noStore });
+      }
+      const resp = await fetch(testUrl, { method: 'POST', headers: testHeaders, body: testBody, signal, redirect: 'error' })
+        .catch(() => null);
       const latencyMs = Date.now() - startMs;
 
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => resp.statusText);
-        // Update last_error in usage
+      if (!resp?.ok) {
+        await resp?.body?.cancel().catch(() => {});
+        const reason = resp ? `HTTP ${resp.status}` : 'Provider connection failed';
         await query(
-          `INSERT INTO public.ai_provider_usage (provider_id, period_hour, requests_total, requests_failed, last_error, last_error_at)
-           VALUES ($1, date_trunc('hour', NOW()), 1, 1, $2, NOW())
-           ON CONFLICT (provider_id, period_hour) DO UPDATE SET
-             requests_total = public.ai_provider_usage.requests_total + 1,
-             requests_failed = public.ai_provider_usage.requests_failed + 1,
-             last_error = $2, last_error_at = NOW()`,
-          [provider.id, `HTTP ${resp.status}: ${errText.slice(0, 200)}`],
+          `UPDATE public.ai_provider_usage SET requests_failed = requests_failed + 1,
+             last_error = $3, last_error_at = NOW() WHERE provider_id = $1 AND period_hour = $2`,
+          [provider.id, reservedHour, reason],
         );
-        return NextResponse.json({ ok: false, status: 'HTTP_ERROR', httpStatus: resp.status, message: `Provider returned HTTP ${resp.status}`, latencyMs }, { headers: noStore });
+        return NextResponse.json({ ok: false, status: resp ? 'HTTP_ERROR' : 'CONNECTION_FAILED', message: reason, latencyMs }, { headers: noStore });
       }
 
-      // Record success
+      await resp.body?.cancel().catch(() => {});
       await query(
-        `INSERT INTO public.ai_provider_usage (provider_id, period_hour, requests_total, requests_ok, last_ok_at)
-         VALUES ($1, date_trunc('hour', NOW()), 1, 1, NOW())
-         ON CONFLICT (provider_id, period_hour) DO UPDATE SET
-           requests_total = public.ai_provider_usage.requests_total + 1,
-           requests_ok = public.ai_provider_usage.requests_ok + 1,
-           last_ok_at = NOW()`,
-        [provider.id],
+        `UPDATE public.ai_provider_usage SET requests_ok = requests_ok + 1, last_ok_at = NOW()
+         WHERE provider_id = $1 AND period_hour = $2`,
+        [provider.id, reservedHour],
       );
 
       return NextResponse.json({ ok: true, status: 'CONNECTED', message: `Connected to ${provider.provider_name} in ${latencyMs}ms`, latencyMs }, { headers: noStore });
-    } catch (fetchErr) {
+    } catch {
       const latencyMs = Date.now() - startMs;
-      const errMsg = fetchErr instanceof Error ? fetchErr.message : 'Connection failed';
-      await query(
-        `INSERT INTO public.ai_provider_usage (provider_id, period_hour, requests_total, requests_failed, last_error, last_error_at)
-         VALUES ($1, date_trunc('hour', NOW()), 1, 1, $2, NOW())
-         ON CONFLICT (provider_id, period_hour) DO UPDATE SET
-           requests_total = public.ai_provider_usage.requests_total + 1,
-           requests_failed = public.ai_provider_usage.requests_failed + 1,
-           last_error = $2, last_error_at = NOW()`,
-        [provider.id, errMsg.slice(0, 200)],
-      ).catch(() => {});
+      const errMsg = 'Provider connection failed';
       return NextResponse.json({ ok: false, status: 'CONNECTION_FAILED', message: errMsg, latencyMs }, { headers: noStore });
     }
   } catch (err) {
