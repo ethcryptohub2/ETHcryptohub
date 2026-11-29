@@ -6,8 +6,7 @@
  * Shows on any authenticated page within 1 second of signal delivery
  * via the SSE stream. Plays the configured siren immediately.
  *
- * Usage: mounted once inside PanelNavigation; receives signal items
- * via the global window event 'smartexit:new-signal'.
+ * Mounted once inside PanelNavigation and listens independently of the notification drawer.
  *
  * Closing a popup marks the signal as seen only for this user and
  * decrements that user's NEW counter. Other sessions are unaffected.
@@ -69,7 +68,7 @@ function formatTimeAgo(iso: string) {
   return new Date(iso).toLocaleTimeString();
 }
 
-function formatExpiry(expiresAt: string | null | undefined, generatedAt: string) {
+function formatExpiry(expiresAt: string | null | undefined) {
   if (!expiresAt) return null;
   const remaining = Date.parse(expiresAt) - Date.now();
   if (remaining <= 0) return 'Expired';
@@ -105,12 +104,12 @@ function SinglePopup({
   const isLong = item.side === 'LONG';
   const isHighRisk = item.scanner_type === 'HIGH_RISK';
   const signalId = item.signal_id ?? item.id;
-  const [expiry, setExpiry] = useState(() => formatExpiry(item.expires_at ?? null, item.generated_at ?? item.created_at));
+  const [expiry, setExpiry] = useState(() => formatExpiry(item.expires_at));
   const [timeAgo, setTimeAgo] = useState(() => formatTimeAgo(item.generated_at ?? item.created_at));
 
   useEffect(() => {
     const interval = setInterval(() => {
-      setExpiry(formatExpiry(item.expires_at ?? null, item.generated_at ?? item.created_at));
+      setExpiry(formatExpiry(item.expires_at));
       setTimeAgo(formatTimeAgo(item.generated_at ?? item.created_at));
     }, 1000);
     return () => clearInterval(interval);
@@ -377,13 +376,18 @@ export function SignalPopupOverlay({
 
   // Listen for the custom window event emitted by the SSE stream handler
   useEffect(() => {
-    const handler = (e: Event) => {
-      const item = (e as CustomEvent<SignalPopupItem>).detail;
+    const handler = (item: SignalPopupItem) => {
       if (item && (item.event_type === 'NEW_SIGNAL' || item.event_type === 'SIGNAL_GENERATED')) {
         addToQueue(item);
       }
     };
-    window.addEventListener('smartexit:new-signal', handler);
+    const stream = typeof EventSource !== 'undefined' ? new EventSource('/api/notifications/stream') : null;
+    const receive = (event: MessageEvent<string>) => {
+      try {
+        handler(JSON.parse(event.data) as SignalPopupItem);
+      } catch { /* ignore malformed stream frames */ }
+    };
+    stream?.addEventListener('notification', receive);
 
     // Also listen for cross-tab "seen" broadcasts
     let bc: BroadcastChannel | null = null;
@@ -399,7 +403,7 @@ export function SignalPopupOverlay({
     } catch { /* no BroadcastChannel */ }
 
     return () => {
-      window.removeEventListener('smartexit:new-signal', handler);
+      stream?.close();
       bc?.close();
     };
   }, [addToQueue, userId]);

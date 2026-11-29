@@ -191,9 +191,7 @@ export function PanelNotifications({
             return next;
           });
 
-          // Dispatch global event for the SignalPopupOverlay (new signals only)
           if (item.event_type === 'NEW_SIGNAL' || item.event_type === 'SIGNAL_GENERATED') {
-            window.dispatchEvent(new CustomEvent('smartexit:new-signal', { detail: item }));
             // The popup owns new-signal audio and count updates.
             return;
           }
