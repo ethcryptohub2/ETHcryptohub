@@ -696,6 +696,50 @@ export function StrategyManagement() {
           );
         })}
       </div>
+
+      {/* Adaptive Profit Protection Reference Card */}
+      <section style={{
+        marginTop: 28,
+        padding: '16px 20px',
+        background: 'var(--surface-raised)',
+        border: '1px solid rgba(99, 102, 241, 0.3)',
+        borderRadius: 10,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span style={{ fontSize: 20 }}>🛡️</span>
+          <div>
+            <h4 style={{ margin: 0, fontSize: 14, fontWeight: 700 }}>Adaptive Profit Protection (Progressive Stop Loss)</h4>
+            <p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--text-secondary)' }}>
+              Automatically tightens your stop loss as the trade progresses toward TP1, locking in profit before the trailing stop activates.
+            </p>
+          </div>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8, fontSize: 12 }}>
+          <div style={{ padding: '8px 10px', background: 'rgba(0,0,0,0.2)', borderRadius: 6 }}>
+            <div style={{ color: 'var(--text-muted)', fontSize: 10 }}>25% toward TP1</div>
+            <div style={{ fontWeight: 700, color: '#a855f7' }}>Risk Reduced 50%</div>
+          </div>
+          <div style={{ padding: '8px 10px', background: 'rgba(0,0,0,0.2)', borderRadius: 6 }}>
+            <div style={{ color: 'var(--text-muted)', fontSize: 10 }}>50% toward TP1</div>
+            <div style={{ fontWeight: 700, color: '#f59e0b' }}>Fee-Adj. Break-Even</div>
+          </div>
+          <div style={{ padding: '8px 10px', background: 'rgba(0,0,0,0.2)', borderRadius: 6 }}>
+            <div style={{ color: 'var(--text-muted)', fontSize: 10 }}>75% toward TP1</div>
+            <div style={{ fontWeight: 700, color: '#38bdf8' }}>10% Profit Lock</div>
+          </div>
+          <div style={{ padding: '8px 10px', background: 'rgba(0,0,0,0.2)', borderRadius: 6 }}>
+            <div style={{ color: 'var(--text-muted)', fontSize: 10 }}>90% toward TP1</div>
+            <div style={{ fontWeight: 700, color: '#22c55e' }}>40% Profit Lock</div>
+          </div>
+        </div>
+        <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0 }}>
+          ⚙️ Full configuration, master enable/disable, shadow monitoring, emergency kill switch, and per-trade lifecycle timelines are available in{' '}
+          <strong>Admin → Trade Performance → 🛡️ Adaptive Profit Protection</strong>.
+        </p>
+      </section>
     </section>
   );
 }

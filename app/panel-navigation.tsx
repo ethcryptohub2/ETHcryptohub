@@ -7,8 +7,9 @@ import { LogoutButton } from './logout-button';
 import { PanelNotifications } from './panel-notifications';
 import { ThemeToggle } from './theme-toggle';
 import { Breadcrumbs } from './breadcrumbs';
+import { SignalPopupOverlay } from './signal-popup';
 
-type PanelUser = { role: 'user' | 'admin'; email: string } | null;
+type PanelUser = { id: number; role: 'user' | 'admin'; email: string } | null;
 type Subscription = {
   status: 'FREE_TRIAL' | 'PREMIUM_ACTIVE' | 'TRIAL_EXPIRED' | 'PREMIUM_EXPIRED';
   hasPremiumAccess: boolean;
@@ -143,6 +144,7 @@ export function PanelNavigation() {
   const [user, setUser] = useState<PanelUser>(null);
   const [newsUnread, setNewsUnread] = useState(0);
   const [signalUnread, setSignalUnread] = useState(0);
+  const [newSignalCount, setNewSignalCount] = useState(0);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [subscriptionUnavailable, setSubscriptionUnavailable] = useState(false);
   const [openPanel, setOpenPanel] = useState<HeaderPanel | null>(null);
@@ -294,6 +296,14 @@ export function PanelNavigation() {
     return () => window.removeEventListener('news-unread-count', updateUnread);
   }, []);
 
+  // Track NEW signal count for the scanner badge (driven by SignalPopupOverlay callbacks)
+  const handlePopupSignalCountChange = (delta: number) => {
+    setNewSignalCount((prev) => Math.max(0, prev + delta));
+  };
+
+  // Reset new signal count when user navigates to scanner
+  
+
   // Dismiss any open popovers on route or query/tab change
   const currentRouteKey = `${pathname}?tab=${currentTab ?? ''}#${hash}`;
   const [prevRouteKey, setPrevRouteKey] = useState(currentRouteKey);
@@ -392,7 +402,7 @@ export function PanelNavigation() {
       icon: 'scanner',
       items: [
         { href: '/dashboard', label: 'Dashboard', icon: 'overview' },
-        { href: '/scanner', label: 'Market Scanner', icon: 'scanner' },
+        { href: '/scanner', label: 'Market Scanner', icon: 'scanner', badge: newSignalCount > 0 ? (newSignalCount > 99 ? '99+' : newSignalCount) : undefined },
         { href: '/positions', label: 'Active Trades', icon: 'positions' },
         { href: '/trades', label: 'Trade History', icon: 'history' },
         { href: '/binance', label: 'Exchange Connections', icon: 'exchange' },
@@ -496,6 +506,10 @@ export function PanelNavigation() {
 
   return (
     <>
+      {/* Instant Signal Popup Overlay — appears on any panel page for new signals */}
+      {user && (
+        <SignalPopupOverlay key={user.id} userId={user.id} onNewSignalCount={handlePopupSignalCountChange} />
+      )}
       {menuOpen && (
         <button
           className="panel-navigation-backdrop"
