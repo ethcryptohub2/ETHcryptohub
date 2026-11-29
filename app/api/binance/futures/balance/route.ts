@@ -10,7 +10,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const noStore = { 'Cache-Control': 'no-store' };
 
-export async function GET(request?: NextRequest) {
+export async function GET(request: NextRequest) {
   try {
     const user = await requireUser();
     const requested = request && 'nextUrl' in request ? request.nextUrl.searchParams.get('environment') : null;

@@ -47,7 +47,7 @@ async function fetchDbActiveExecutions(userId: number, environment: string) {
   }
 }
 
-export async function GET(request?: NextRequest) {
+export async function GET(request: NextRequest) {
   try {
     const user = await requireUser();
     if (request && 'headers' in request && shouldForwardToBackend()) {
