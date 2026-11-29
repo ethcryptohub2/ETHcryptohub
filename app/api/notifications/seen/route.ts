@@ -37,9 +37,9 @@ export async function POST(request: NextRequest) {
     // Upsert — idempotent, safe to call multiple times and from multiple tabs
     await query(
       `INSERT INTO public.user_signal_seen (user_id, signal_id, seen_at)
-       SELECT DISTINCT $1, n.signal_id, NOW()
+       SELECT DISTINCT n.user_id, n.signal_id, NOW()
          FROM public.user_signal_notifications n
-        WHERE n.user_id = $1 AND n.signal_id = ANY($2::bigint[])
+        WHERE n.user_id = $1::integer AND n.signal_id = ANY($2::bigint[])
        ON CONFLICT (user_id, signal_id) DO NOTHING`,
       [user.id, signalIds],
     );
