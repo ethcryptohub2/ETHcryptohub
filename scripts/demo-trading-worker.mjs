@@ -280,14 +280,17 @@ export async function executeBusinessTick(environment, options = {}) {
       }
     }
 
-    // Reconcile Trade Performance reporting data directly from Binance API
-    try {
-      const reportingMod = await import('../lib/trade-performance-reconciliation.ts');
-      if (typeof reportingMod.reconcileBinanceDemoReporting === 'function') {
-        await reportingMod.reconcileBinanceDemoReporting({ force: false });
+    // Reporting reconciliation requires explicit write approval.
+    if (!safeMode &&
+        process.env.SMARTEXIT_DEMO_REPORTING_WRITES_APPROVED === 'true') {
+      try {
+        const reportingMod = await import('../lib/trade-performance-reconciliation.ts');
+        if (typeof reportingMod.reconcileBinanceDemoReporting === 'function') {
+          await reportingMod.reconcileBinanceDemoReporting({ force: false });
+        }
+      } catch (recErr) {
+        console.warn('[Worker] Trade performance reporting reconciliation notice:', recErr instanceof Error ? recErr.message : recErr);
       }
-    } catch (recErr) {
-      console.warn('[Worker] Trade performance reporting reconciliation notice:', recErr instanceof Error ? recErr.message : recErr);
     }
 
     const durationMs = typeof scanResult.durationMs === 'number' ? scanResult.durationMs : Date.now() - startedMs;
