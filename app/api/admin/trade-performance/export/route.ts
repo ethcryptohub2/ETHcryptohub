@@ -143,6 +143,7 @@ export async function GET(request: NextRequest) {
         'Trading Commissions (USDT)',
         'Net Funding Fees (USDT)',
         'Net Realized PnL (USDT)',
+        'Closed Trades Missing Verified Financial Evidence',
         'Win Rate (%)',
       ];
 
@@ -160,9 +161,10 @@ export async function GET(request: NextRequest) {
         d.grossRealizedProfit.toFixed(4),
         d.grossRealizedLoss.toFixed(4),
         d.commissions.toFixed(4),
-        d.fundingFees.toFixed(4),
-        d.netRealizedPnl.toFixed(4),
-        d.closedTrades > 0 ? ((d.winningTrades / d.closedTrades) * 100).toFixed(1) : '0.0',
+        d.unverifiedClosedTrades > 0 ? '' : d.fundingFees.toFixed(4),
+        d.unverifiedClosedTrades > 0 ? '' : d.netRealizedPnl.toFixed(4),
+        d.unverifiedClosedTrades,
+        d.unverifiedClosedTrades > 0 ? '' : d.closedTrades > 0 ? ((d.winningTrades / d.closedTrades) * 100).toFixed(1) : '0.0',
       ]);
 
       csvContent = [toCsvRow(headers), ...rows.map(toCsvRow)].join('\r\n');

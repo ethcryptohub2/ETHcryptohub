@@ -41,6 +41,7 @@ export interface SummaryCardsData {
   winningTrades: number;
   losingTrades: number;
   breakevenTrades: number;
+  unverifiedClosedTrades: number;
   tp1HitCount: number;
   tp2HitCount: number;
   tp3HitCount: number;
@@ -63,6 +64,7 @@ export interface DailyBreakdownRow {
   dateIst: string; // YYYY-MM-DD
   totalTrades: number;
   closedTrades: number;
+  unverifiedClosedTrades: number;
   winningTrades: number;
   losingTrades: number;
   tp1Hits: number;
@@ -426,6 +428,7 @@ export async function getTradePerformanceAnalytics(
   };
 
   const activePositionsList: PerformanceAnalyticsResult['activePositions'] = [];
+  let unverifiedClosedTrades = 0;
 
   for (const exec of executions) {
     totalExecutedTrades++;
@@ -435,7 +438,10 @@ export async function getTradePerformanceAnalytics(
     const comm = Number(exec.commission_usdt ?? 0);
     const fund = Number(exec.funding_fee_usdt ?? 0);
     const realPnl = Number(exec.realized_pnl ?? 0);
-    const netPnl = exec.net_realized_pnl !== null ? Number(exec.net_realized_pnl) : (realPnl - comm + fund);
+    const verifiedNet = exec.reconciliation_status === 'RECONCILED' &&
+      [exec.net_realized_pnl, exec.realized_pnl, exec.commission_usdt, exec.funding_fee_usdt]
+        .every((value) => value !== null && Number.isFinite(Number(value)));
+    const netPnl = verifiedNet ? Number(exec.net_realized_pnl) : 0;
 
     const istCreatedDate = utcToIstDateString(exec.created_at);
     const istClosedDate = exec.closed_at ? utcToIstDateString(exec.closed_at) : null;
@@ -452,10 +458,10 @@ export async function getTradePerformanceAnalytics(
       tradesOpenedInPeriod++;
     }
 
-    // Milestones (non mutually exclusive, respecting execution chain TP1 -> TP2 -> TP3)
-    const reachedTp3 = Boolean(exec.tp3_reached_at || exec.exit_reason === 'TAKE_PROFIT_3');
-    const reachedTp2 = Boolean(exec.tp2_reached_at || reachedTp3);
-    const reachedTp1 = Boolean(exec.tp1_reached_at || reachedTp2);
+    // Count stored milestones independently. A later exit cannot supply missing earlier evidence.
+    const reachedTp3 = Boolean(exec.tp3_reached_at);
+    const reachedTp2 = Boolean(exec.tp2_reached_at);
+    const reachedTp1 = Boolean(exec.tp1_reached_at);
 
     if (reachedTp1) tp1HitCount++;
     if (reachedTp2) tp2HitCount++;
@@ -499,6 +505,7 @@ export async function getTradePerformanceAnalytics(
     // Closed trade accounting
     if (isClosed) {
       closedTrades++;
+      if (!verifiedNet) unverifiedClosedTrades++;
       netRealizedPnl += netPnl;
 
       if (realPnl > 0) {
@@ -511,7 +518,7 @@ export async function getTradePerformanceAnalytics(
         winningTrades++;
       } else if (netPnl < -0.00000001) {
         losingTrades++;
-      } else {
+      } else if (verifiedNet) {
         breakevenTrades++;
       }
 
@@ -529,6 +536,7 @@ export async function getTradePerformanceAnalytics(
         dateIst: eventDateIst,
         totalTrades: 0,
         closedTrades: 0,
+        unverifiedClosedTrades: 0,
         winningTrades: 0,
         losingTrades: 0,
         tp1Hits: 0,
@@ -544,6 +552,7 @@ export async function getTradePerformanceAnalytics(
       };
       bdEntry.totalTrades++;
       bdEntry.closedTrades++;
+      if (!verifiedNet) bdEntry.unverifiedClosedTrades++;
       if (netPnl > 0) bdEntry.winningTrades++;
       else if (netPnl < 0) bdEntry.losingTrades++;
       if (reachedTp1) bdEntry.tp1Hits++;
@@ -599,6 +608,7 @@ export async function getTradePerformanceAnalytics(
         dateIst: istCreatedDate,
         totalTrades: 0,
         closedTrades: 0,
+        unverifiedClosedTrades: 0,
         winningTrades: 0,
         losingTrades: 0,
         tp1Hits: 0,
@@ -625,7 +635,8 @@ export async function getTradePerformanceAnalytics(
   }
 
   // Summary Metrics Final Calculations
-  const winRate = closedTrades > 0 ? (winningTrades / closedTrades) * 100 : 0;
+  const verifiedClosedTrades = closedTrades - unverifiedClosedTrades;
+  const winRate = verifiedClosedTrades > 0 ? (winningTrades / verifiedClosedTrades) * 100 : 0;
   const profitFactor = grossRealizedLoss > 0
     ? grossRealizedProfit / grossRealizedLoss
     : grossRealizedProfit > 0
@@ -642,6 +653,7 @@ export async function getTradePerformanceAnalytics(
     winningTrades,
     losingTrades,
     breakevenTrades,
+    unverifiedClosedTrades,
     tp1HitCount,
     tp2HitCount,
     tp3HitCount,
@@ -1229,9 +1241,9 @@ export async function getTradeLifecycleAudit(
   }>(
     `SELECT
        COUNT(*)::text as total_trades,
-       COUNT(*) FILTER (WHERE te.tp1_reached_at IS NOT NULL OR te.tp2_reached_at IS NOT NULL OR te.tp3_reached_at IS NOT NULL OR te.exit_reason = 'TAKE_PROFIT_3')::text as tp1_count,
-       COUNT(*) FILTER (WHERE te.tp2_reached_at IS NOT NULL OR te.tp3_reached_at IS NOT NULL OR te.exit_reason = 'TAKE_PROFIT_3')::text as tp2_count,
-       COUNT(*) FILTER (WHERE te.tp3_reached_at IS NOT NULL OR te.exit_reason = 'TAKE_PROFIT_3')::text as tp3_count,
+       COUNT(*) FILTER (WHERE te.tp1_reached_at IS NOT NULL)::text as tp1_count,
+       COUNT(*) FILTER (WHERE te.tp2_reached_at IS NOT NULL)::text as tp2_count,
+       COUNT(*) FILTER (WHERE te.tp3_reached_at IS NOT NULL)::text as tp3_count,
        COUNT(*) FILTER (WHERE te.trailing_order_id IS NOT NULL OR te.trailing_client_algo_id IS NOT NULL)::text as trailing_armed_count,
        COUNT(*) FILTER (WHERE te.exit_reason = 'TRAILING_STOP')::text as trailing_exit_count,
        COUNT(*) FILTER (WHERE te.exit_reason = 'STOP_LOSS')::text as sl_exit_count,
@@ -1351,9 +1363,9 @@ export async function getTradeLifecycleAudit(
     const fund = Number(row.funding_fee_usdt ?? 0);
     const netPnl = row.net_realized_pnl !== null ? Number(row.net_realized_pnl) : (realPnl - comm + fund);
 
-    const reachedTp3 = Boolean(row.tp3_reached_at || row.exit_reason === 'TAKE_PROFIT_3');
-    const reachedTp2 = Boolean(row.tp2_reached_at || reachedTp3);
-    const reachedTp1 = Boolean(row.tp1_reached_at || reachedTp2);
+    const reachedTp3 = Boolean(row.tp3_reached_at);
+    const reachedTp2 = Boolean(row.tp2_reached_at);
+    const reachedTp1 = Boolean(row.tp1_reached_at);
 
     const events = eventsByExecId.get(row.id) || [];
     const hasEntryEvent = events.some((e) => e.eventType === 'ENTRY_FILLED');

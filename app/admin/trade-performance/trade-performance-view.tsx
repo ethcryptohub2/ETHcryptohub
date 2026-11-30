@@ -11,6 +11,7 @@ interface SummaryCardsData {
   winningTrades: number;
   losingTrades: number;
   breakevenTrades: number;
+  unverifiedClosedTrades: number;
   tp1HitCount: number;
   tp2HitCount: number;
   tp3HitCount: number;
@@ -978,6 +979,12 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
           </span>
         </div>
 
+        {Boolean(s?.unverifiedClosedTrades) && (
+          <p role="status" style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+            {s?.unverifiedClosedTrades} closed trades lack complete verified financial evidence.
+            Net P&amp;L and win rate cover only verified trades. Other financial totals can be partial.
+          </p>
+        )}
         {/* 4 Groups of Summary Cards */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {/* Group 1: Financial Bottom Line & PnL */}
