@@ -6,7 +6,7 @@
  * failover status, usage tracking, encrypted storage.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 const PROVIDER_TYPES = ['OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER', 'OLLAMA', 'CUSTOM'] as const;
 type ProviderType = typeof PROVIDER_TYPES[number];
@@ -321,6 +321,7 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
 
 export function AdminAiControlCenter() {
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [advisory, setAdvisory] = useState<{ sampled: number; findings: { role: string; code: string }[] } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showForm, setShowForm] = useState(false);
@@ -338,8 +339,9 @@ export function AdminAiControlCenter() {
     try {
       const r = await fetch('/api/admin/ai-providers', { cache: 'no-store' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const data = await r.json() as { providers: Provider[] };
+      const data = await r.json() as { providers: Provider[]; advisory?: typeof advisory };
       setProviders(data.providers ?? []);
+      setAdvisory(data.advisory ?? null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load');
     } finally {
@@ -419,6 +421,20 @@ export function AdminAiControlCenter() {
   return (
     <div id="ai-control-center" style={{ maxWidth: 900, margin: '0 auto' }}>
       <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>🤖 AI Control Center</h2>
+      <section aria-label="Offline advisory supervisor">
+        <h3>Offline advisory supervisor</h3>
+        {advisory ? (
+          <>
+            <p>Demo evidence from up to 100 recent closed trades and the worker heartbeat. No provider calls.</p>
+            <p>{advisory.sampled} closed trades sampled.</p>
+            {advisory.findings.length ? (
+              <ul>{advisory.findings.map(({ role, code }) => (
+                <li key={code}>{role.replaceAll('_', ' ')} · {code.replaceAll('_', ' ')}</li>
+              ))}</ul>
+            ) : <p>No findings in the sample.</p>}
+          </>
+        ) : <p>Advisory evidence unavailable.</p>}
+      </section>
       <p style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 20 }}>
         AI Provider & Failover Management — configure, test and monitor all AI provider integrations.
         API keys are encrypted at rest with AES-256-GCM and never returned to the browser.
@@ -499,7 +515,7 @@ export function AdminAiControlCenter() {
             <div key={p.id}>
               {confirmDeleteId === p.id && (
                 <div style={{ padding: '10px 14px', background: 'rgba(239,68,68,0.1)', border: '1px solid #ef4444', borderRadius: 7, marginBottom: 6, fontSize: 13, display: 'flex', gap: 10, alignItems: 'center' }}>
-                  <span style={{ color: '#ef4444', flex: 1 }}>Delete "{p.providerName}"? This cannot be undone.</span>
+                  <span style={{ color: '#ef4444', flex: 1 }}>Delete &quot;{p.providerName}&quot;? This cannot be undone.</span>
                   <button type="button" onClick={() => handleDelete(p.id)} style={{ padding: '4px 12px', background: '#ef4444', color: '#fff', border: 'none', borderRadius: 5, cursor: 'pointer', fontWeight: 700, fontSize: 12 }}>Confirm Delete</button>
                   <button type="button" onClick={() => setConfirmDeleteId(null)} style={{ padding: '4px 10px', background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', borderRadius: 5, cursor: 'pointer', fontSize: 12 }}>Cancel</button>
                 </div>

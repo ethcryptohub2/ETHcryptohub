@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
-import { query, pool } from '../../../../lib/db';
+import { query } from '../../../../lib/db';
 import { validCsrf } from '../../../../lib/http';
-import { encryptApiKey, decryptApiKey, maskApiKey, keyLast4 } from '../../../../lib/ai/key-encryption';
+import { encryptApiKey, keyLast4 } from '../../../../lib/ai/key-encryption';
+import { createAdvisorySupervisor } from '../../../../lib/ai/supervisor';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -97,9 +98,9 @@ function sanitizeProviderForResponse(row: ProviderRow) {
 }
 
 /** GET — list all providers with usage stats */
-export async function GET(_request: NextRequest) {
+export async function GET() {
   try {
-    const admin = await requireAdmin();
+    await requireAdmin();
 
     const providers = await query<ProviderRow>(
       `SELECT * FROM public.ai_provider_configs ORDER BY priority ASC, id ASC`,
@@ -140,12 +141,47 @@ export async function GET(_request: NextRequest) {
       };
     });
 
-    return NextResponse.json({ ok: true, providers: data }, { headers: noStore });
+    const advisory = await loadOfflineAdvisory().catch(() => null);
+    return NextResponse.json({ ok: true, providers: data, advisory }, { headers: noStore });
   } catch (err) {
     if (err instanceof AuthError) return NextResponse.json({ error: 'Admin only' }, { status: 403, headers: noStore });
     console.error('[ai-providers GET]', err);
     return NextResponse.json({ error: 'Failed to load providers' }, { status: 500, headers: noStore });
   }
+}
+
+async function loadOfflineAdvisory() {
+  const result = await query<{
+    closed: number; verified: number; missing_fill: boolean; trailing_without_tp1: boolean; heartbeat: string | null;
+  }>(`WITH recent AS (
+      SELECT exit_fill_price, exit_reason, tp1_reached_at, reconciliation_status,
+             realized_pnl, commission_usdt, funding_fee_usdt, net_realized_pnl
+      FROM public.trade_executions WHERE environment = 'DEMO' AND exchange = 'BINANCE'
+        AND execution_status = 'CLOSED' ORDER BY id DESC LIMIT 100
+    ), coverage AS (
+      SELECT COUNT(*)::int AS closed,
+             COUNT(*) FILTER (WHERE reconciliation_status = 'RECONCILED' AND exit_fill_price IS NOT NULL
+                AND realized_pnl IS NOT NULL AND commission_usdt IS NOT NULL AND funding_fee_usdt IS NOT NULL
+                AND net_realized_pnl IS NOT NULL)::int AS verified,
+             COALESCE(BOOL_OR(exit_fill_price IS NULL), false) AS missing_fill,
+             COALESCE(BOOL_OR(reconciliation_status = 'RECONCILED' AND exit_reason = 'TRAILING_STOP'
+                AND tp1_reached_at IS NULL), false) AS trailing_without_tp1
+      FROM recent
+    )
+    SELECT coverage.*, (SELECT value_json->>'heartbeatAt' FROM public.app_settings WHERE key = 'demo_worker_lease') AS heartbeat
+    FROM coverage`);
+  const row = result.rows[0];
+  if (!row) return null;
+  const inspect = createAdvisorySupervisor();
+  const results = await Promise.all([
+    inspect({ kind: 'TRADE', environment: 'DEMO', position: row.closed ? 'CLOSED' : 'UNKNOWN',
+      verifiedStop: false, trailingExit: row.trailing_without_tp1, recordedTp1: false,
+      verifiedFill: !row.missing_fill, verifiedFinancials: row.closed === row.verified }),
+    inspect({ kind: 'STRATEGY_REVIEW', environment: 'DEMO', verifiedTrades: row.verified, minimumSample: 20 }),
+    inspect({ kind: 'WORKER_HEALTH', environment: 'DEMO', heartbeatMs: row.heartbeat ? Date.parse(row.heartbeat) : null,
+      nowMs: Date.now(), maxAgeMs: 90_000 }),
+  ]);
+  return { mode: 'OFFLINE' as const, sampled: row.closed, findings: results.flatMap(({ findings }) => findings) };
 }
 
 /** POST — create a new provider config */
