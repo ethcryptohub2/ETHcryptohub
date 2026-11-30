@@ -296,14 +296,17 @@ async function fetchBoundedHistory(
   return result;
 }
 
+function isReportingMigrationLocked(): boolean {
+  return true;
+}
+
 export async function reconcileBinanceDemoReporting(options: {
   force?: boolean;
   maxExecutionLimit?: number;
 } = {}): Promise<SyncResult> {
 
   if (
-    process.env.SMARTEXIT_REPORTING_RECONCILIATION_PAUSED
-      !== 'false'
+    isReportingMigrationLocked()
   ) {
     const checkpoint = await getSyncCheckpoint();
 
