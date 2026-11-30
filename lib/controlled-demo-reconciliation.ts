@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 export interface ControlledDemoScope {
   userId: number;
   maxExecutions: number;
@@ -182,6 +184,47 @@ type ReconciliationEvidence = Parameters<typeof validateControlledDemoFills>[0] 
   algos: readonly AlgoEvidence[];
   funding: readonly FundingEvidence[] | null;
 };
+
+/** The approval digest binds the reviewed payload, project, customer, and exact execution IDs. */
+export function prepareControlledDemoWriteReview(userId: number, evidence: readonly ReconciliationEvidence[]) {
+  validateControlledDemoScope({ userId, maxExecutions: evidence.length });
+  if (evidence.length !== 5 || new Set(evidence.map(({ executionId }) => executionId)).size !== 5 ||
+      evidence.some((item) => !/^[1-9]\d{0,18}$/.test(item.executionId) || !validateControlledDemoFills(item))) {
+    throw new Error('Approval requires five distinct executions with complete verified fills');
+  }
+  const orderKeys = new Set<string>();
+  const fundingIds = new Set<string>();
+  for (const item of evidence) {
+    for (const orderId of [item.entryOrderId, item.exitOrderId]) {
+      const key = `${item.symbol}:${orderId}`;
+      if (orderKeys.has(key)) throw new Error('Approval cannot reuse an exchange order');
+      orderKeys.add(key);
+    }
+    controlledFunding({ executionId: item.executionId, userId, symbol: item.symbol,
+      opened: Math.min(...item.entry.map(({ time }) => time)),
+      closed: Math.max(...item.exit.map(({ time }) => time)) }, item.funding);
+    for (const record of item.funding ?? []) {
+      if (fundingIds.has(record.transactionId)) throw new Error('Approval cannot reuse a funding transaction');
+      fundingIds.add(record.transactionId);
+    }
+  }
+  const orderBy = <T>(rows: readonly T[], key: (row: T) => string) =>
+    [...rows].sort((left, right) => key(left).localeCompare(key(right), 'en'));
+  const normalized = orderBy(evidence, (row) => row.executionId).map((item) => ({
+    executionId: item.executionId, symbol: item.symbol, entrySide: item.entrySide,
+    entryOrderId: item.entryOrderId, exitOrderId: item.exitOrderId,
+    entry: orderBy(item.entry, (row) => row.id), exit: orderBy(item.exit, (row) => row.id),
+    algos: orderBy(item.algos, (row) => row.algoId),
+    funding: item.funding ? orderBy(item.funding, (row) => row.transactionId) : null,
+  }));
+  const project = 'ghecpkpaxbrvehquhzkr';
+  return {
+    project, executionIds: normalized.map(({ executionId }) => executionId),
+    fundingUnknown: normalized.filter(({ funding }) => !funding?.length).length,
+    digest: createHash('sha256').update(JSON.stringify({ project, userId, normalized })).digest('hex'),
+    persisted: false,
+  };
+}
 
 type LockedExecution = {
   id: string; symbol: string; side: string; entry: string; exit: string | null;
