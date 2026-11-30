@@ -13,7 +13,7 @@ export async function GET(request: NextRequest) {
 
     // If specific execution requested, return execution plus full lifecycle timeline
     if (executionId) {
-      const execRes = await query<any>(
+      const execRes = await query<Record<string, unknown>>(
         `SELECT id, user_id, symbol, side, strategy,
                 entry_price, actual_fill_price, quantity,
                 stop_loss, tp1_price, tp2_price, tp3_price,
@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: 'Trade execution not found' }, { status: 404 });
       }
 
-      const eventsRes = await query<any>(
+      const eventsRes = await query<Record<string, unknown>>(
         `SELECT id, execution_id, user_id, symbol, event_type, source,
                 exchange_order_id, client_order_id, order_type, side,
                 price, activation_price, callback_rate, quantity,
@@ -56,7 +56,7 @@ export async function GET(request: NextRequest) {
     }
 
     // Default list: recent executions with progressive protection tracking
-    const listRes = await query<any>(`
+    const listRes = await query<Record<string, unknown>>(`
       SELECT id, user_id, symbol, side, strategy,
              entry_price, actual_fill_price, quantity,
              stop_loss, tp1_price, tp2_price, tp3_price,

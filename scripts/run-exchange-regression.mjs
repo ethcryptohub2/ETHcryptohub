@@ -35,7 +35,8 @@ for (const [index, file] of files.entries()) {
   console.log(`[${index + 1}/${files.length}] ${file}`);
 
   const needsTsx =
-    /ai-.*batch\d+\.test\.mjs$/.test(file);
+    /ai-.*batch\d+\.test\.mjs$/.test(file) ||
+    file.endsWith('binance-credential-route.test.mjs');
 
   const args = [
     ...(needsTsx ? ['--import', 'tsx'] : []),

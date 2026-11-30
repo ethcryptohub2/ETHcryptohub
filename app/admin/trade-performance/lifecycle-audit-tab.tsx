@@ -76,7 +76,10 @@ export function LifecycleAuditTab({
   }, [dateFilter, customFrom, customTo, specificDate, periodMode, customerId, strategy, symbol, direction, status, page, pageSize, search, refreshIndex]);
 
   useEffect(() => {
-    fetchAuditData();
+    const timer = setTimeout(() => {
+      void fetchAuditData();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchAuditData]);
 
   const summary = data?.summary;

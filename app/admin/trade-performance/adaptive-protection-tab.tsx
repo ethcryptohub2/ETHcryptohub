@@ -55,7 +55,7 @@ interface LifecycleEvent {
   order_type?: string | null;
   side?: string | null;
   event_time: string;
-  payload?: any;
+  payload?: unknown;
 }
 
 export function AdaptiveProtectionTab({
@@ -154,8 +154,11 @@ export function AdaptiveProtectionTab({
   };
 
   useEffect(() => {
-    fetchSettings();
-    fetchExecutions();
+    const timer = setTimeout(() => {
+      void fetchSettings();
+      void fetchExecutions();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchSettings, fetchExecutions]);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -824,7 +827,7 @@ export function AdaptiveProtectionTab({
                       )}
                     </div>
 
-                    {ev.payload && typeof ev.payload === 'object' && (
+                    {ev.payload != null && typeof ev.payload === 'object' && (
                       <div
                         style={{
                           marginTop: 4,

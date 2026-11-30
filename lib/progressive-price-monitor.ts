@@ -36,7 +36,7 @@ const BINANCE_WS_URL = 'wss://fstream.binance.com/ws';
 const BINANCE_REST_URL = 'https://fapi.binance.com/fapi/v1/premiumIndex';
 
 export class ProgressivePriceMonitor {
-  private ws: any = null;
+  private ws: WebSocket | null = null;
   private state: 'CONNECTED' | 'CONNECTING' | 'RECONNECTING' | 'DISCONNECTED' | 'STOPPED' = 'STOPPED';
   private symbols: Set<string> = new Set();
   private markPrices: Map<string, MarkPriceEntry> = new Map();
@@ -98,7 +98,7 @@ export class ProgressivePriceMonitor {
    */
   public async refreshPositions(): Promise<void> {
     try {
-      const res = await query<any>(`
+      const res = await query<ProtectedExecutionRecord>(`
         SELECT id, user_id, symbol, side, strategy,
                entry_price, actual_fill_price, quantity,
                stop_loss, tp1_price, tp2_price, tp3_price,
@@ -224,7 +224,7 @@ export class ProgressivePriceMonitor {
         }
       };
 
-      ws.onmessage = (event: any) => {
+      ws.onmessage = (event) => {
         this.lastMessageAt = Date.now();
         try {
           const data = JSON.parse(typeof event.data === 'string' ? event.data : event.data.toString());
@@ -234,8 +234,8 @@ export class ProgressivePriceMonitor {
         }
       };
 
-      ws.onerror = (err: any) => {
-        console.warn('[ProgressiveMonitor] WebSocket error:', err?.message || err);
+      ws.onerror = (err) => {
+        console.warn('[ProgressiveMonitor] WebSocket error:', err instanceof ErrorEvent ? err.message : err);
       };
 
       ws.onclose = () => {
@@ -288,9 +288,12 @@ export class ProgressivePriceMonitor {
   /**
    * Processes incoming mark price message from WebSocket.
    */
-  private handleWsMessage(payload: any): void {
-    if (!payload) return;
-    const item = payload.data ?? payload;
+  private handleWsMessage(payload: unknown): void {
+    if (!payload || typeof payload !== 'object') return;
+    const envelope = payload as Record<string, unknown>;
+    const candidate = envelope.data ?? envelope;
+    if (!candidate || typeof candidate !== 'object') return;
+    const item = candidate as Record<string, unknown>;
     if (item.e === 'markPriceUpdate' && item.s && item.p) {
       const symbol = String(item.s).toUpperCase();
       const markPrice = Number(item.p);
@@ -415,10 +418,12 @@ export class ProgressivePriceMonitor {
         return;
       }
 
-      const rows: any = await resp.json();
+      const rows: unknown = await resp.json();
       if (!Array.isArray(rows)) return;
 
-      for (const row of rows) {
+      for (const candidate of rows) {
+        if (!candidate || typeof candidate !== 'object') continue;
+        const row = candidate as Record<string, unknown>;
         const symbol = String(row.symbol).toUpperCase();
         if (this.symbols.has(symbol)) {
           const markPrice = Number(row.markPrice);

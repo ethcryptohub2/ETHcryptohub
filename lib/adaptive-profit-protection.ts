@@ -426,7 +426,7 @@ export function evaluateAdaptiveProtection(
  */
 export async function getAdaptiveProtectionSettings(): Promise<AdaptiveProtectionConfig> {
   try {
-    const res = await query<any>('SELECT * FROM public.adaptive_protection_settings WHERE id = 1');
+    const res = await query<Record<string, unknown>>('SELECT * FROM public.adaptive_protection_settings WHERE id = 1');
     if (res.rows[0]) {
       const r = res.rows[0];
       return {
@@ -444,7 +444,7 @@ export async function getAdaptiveProtectionSettings(): Promise<AdaptiveProtectio
         minSlAdjustmentIntervalSeconds: Number(r.min_sl_adjustment_interval_seconds ?? 15),
         minPriceMovementPct: Number(r.min_price_movement_pct ?? 0.10),
         trailingCallbackRate: Number(r.trailing_callback_rate ?? 1.0),
-        updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : undefined,
+        updatedAt: r.updated_at ? new Date(String(r.updated_at)).toISOString() : undefined,
       };
     }
   } catch (err) {
