@@ -34,6 +34,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid CSRF' }, { status: 403, headers: noStore });
     }
 
+    if (process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED !== 'true') {
+      return NextResponse.json({
+        ok: false,
+        status: 'EXTERNAL_AI_DISABLED',
+        message: 'External AI calls are disabled.'
+      }, { status: 403, headers: noStore });
+    }
+
     const body = await request.json() as unknown;
     const parsed = testSchema.safeParse(body);
     if (!parsed.success) {

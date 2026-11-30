@@ -118,3 +118,15 @@ test('Offline Hybrid V2: halts unstarted batches immediately when HTTP 418 coold
   assert.ok(batchesStarted < 5);
   binanceRateLimiter.reset();
 });
+
+test('scanner concurrency configuration rejects unsupported values', async () => {
+  const { resolveScannerConcurrency } = await import('../lib/scanner-scheduler.ts');
+
+  for (const value of [undefined, '', '0', '-1', '99', 'NaN', '2.5', '04']) {
+    assert.equal(resolveScannerConcurrency(value), 2);
+  }
+
+  for (const value of ['2', '4', '6']) {
+    assert.equal(resolveScannerConcurrency(value), Number(value));
+  }
+});

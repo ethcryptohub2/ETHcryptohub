@@ -35,16 +35,26 @@ export async function POST(request: NextRequest) {
       : [singleParsed!.data!.signalId];
 
     // Upsert — idempotent, safe to call multiple times and from multiple tabs
-    await query(
-      `INSERT INTO public.user_signal_seen (user_id, signal_id, seen_at)
-       SELECT DISTINCT n.user_id, n.signal_id, NOW()
+    const result = await query<{ marked_count: number }>(
+      `WITH eligible AS (
+         SELECT DISTINCT n.user_id, n.signal_id
          FROM public.user_signal_notifications n
-        WHERE n.user_id = $1::integer AND n.signal_id = ANY($2::bigint[])
-       ON CONFLICT (user_id, signal_id) DO NOTHING`,
+         WHERE n.user_id = $1::integer
+           AND n.signal_id = ANY($2::bigint[])
+       ), inserted AS (
+         INSERT INTO public.user_signal_seen (user_id, signal_id, seen_at)
+         SELECT user_id, signal_id, NOW() FROM eligible
+         ON CONFLICT (user_id, signal_id) DO NOTHING
+         RETURNING signal_id
+       )
+       SELECT COUNT(*)::int AS marked_count FROM eligible`,
       [user.id, signalIds],
     );
 
-    return NextResponse.json({ ok: true, markedCount: signalIds.length }, { headers: noStore });
+    return NextResponse.json({
+      ok: true,
+      markedCount: Number(result.rows[0]?.marked_count ?? 0),
+    }, { headers: noStore });
   } catch (err) {
     if (err instanceof AuthError) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: noStore });

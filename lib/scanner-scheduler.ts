@@ -36,7 +36,16 @@ import { BinanceMarketScannerService, recommendedMaxAgeSeconds } from '../smarte
 
 export const FULL_SCAN_INTERVAL_MS = 300_000; // 5 minutes
 export const DEFAULT_V2_BATCH_SIZE = 32;
-export const DEFAULT_V2_CONCURRENCY = 2; // Bounded concurrency for 0.2 vCPU Northflank runtime
+export function resolveScannerConcurrency(value: string | undefined): number {
+  if (value === '2' || value === '4' || value === '6') {
+    return Number(value);
+  }
+  return 2;
+}
+
+export const DEFAULT_V2_CONCURRENCY = resolveScannerConcurrency(
+  process.env.SMARTEXIT_SCANNER_CONCURRENCY,
+);
 
 export function isBackgroundScannerEnabled(): boolean {
   return process.env.VERCEL !== '1' && process.env.DISABLE_BACKGROUND_SCANNER !== 'true';
