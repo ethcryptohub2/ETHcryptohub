@@ -462,6 +462,7 @@ async function executeCoordinatedV2Cycle(options: {
       successfulCount: 0,
       failedCount: 0,
       skippedCount: 0,
+      coveragePercent: 0,
       startedAt,
       cooldownUntil: null,
       cooldownReason: null,
@@ -528,9 +529,9 @@ async function executeCoordinatedV2Cycle(options: {
           }
         }
 
-        const batchMarketsProvider: FuturesMarketsProvider = useFailoverMode
-          ? { list: async () => marketSnapshot }
-          : markets;
+        const batchMarketsProvider: FuturesMarketsProvider = {
+          list: async () => marketSnapshot,
+        };
         const batchScanner = new BinanceMarketScannerService(
           batchMarketsProvider,
           globalThis.fetch,
