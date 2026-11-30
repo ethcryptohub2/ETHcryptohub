@@ -42,13 +42,53 @@ function validateExplanation(raw: unknown) {
 export function createAdvisorySupervisor(options: {
   gateway?: Pick<ReturnType<typeof createAiGateway>, 'analyze'>;
   allowProviderCalls?: () => boolean;
+  gatewayForRole?: (
+    role: Finding['role'],
+  ) => Pick<ReturnType<typeof createAiGateway>, 'analyze'> | undefined;
 } = {}) {
   return async function inspect(event: SupervisorEvent) {
     const findings = determineFindings(event);
-    if (!findings.length || event.environment !== 'DEMO' || !options.gateway || !options.allowProviderCalls?.()) {
+    if (!findings.length || event.environment !== 'DEMO' || (!options.gateway && !options.gatewayForRole) || !options.allowProviderCalls?.()) {
       return { findings, explanation: null };
     }
+    if (options.gatewayForRole) {
+      const explanations: string[] = [];
+      const roles = [...new Set(findings.map(finding => finding.role))];
+
+      for (const role of roles) {
+        if (!options.allowProviderCalls?.()) {
+          return { findings, explanation: null };
+        }
+
+        try {
+          const gateway = options.gatewayForRole(role);
+          if (!gateway) continue;
+
+          const scoped = findings.filter(finding => finding.role === role);
+
+          const result = await gateway.analyze(
+            JSON.stringify({ kind: event.kind, findings: scoped }),
+            validateExplanation,
+          );
+
+          if (result.status === 'OK' && options.allowProviderCalls?.()) {
+            explanations.push(`${role}: ${result.value}`);
+          }
+        } catch {
+          // Rule-based findings remain available.
+        }
+      }
+
+      return {
+        findings,
+        explanation: options.allowProviderCalls?.()
+          ? explanations.join('\n').slice(0, 1200) || null
+          : null,
+      };
+    }
+
     // Construct a fresh allow-listed payload. Never send event objects, credentials, or order IDs.
+    if (!options.gateway) return { findings, explanation: null };
     try {
       const result = await options.gateway.analyze(JSON.stringify({ kind: event.kind, findings }), validateExplanation);
       return {
