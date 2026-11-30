@@ -6,7 +6,7 @@
  * failover status, usage tracking, encrypted storage.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AiAgentManagement } from './ai-agent-management';
 
 const PROVIDER_TYPES = ['OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER', 'OLLAMA', 'CUSTOM'] as const;
@@ -322,7 +322,16 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
 
 export function AdminAiControlCenter() {
   const [providers, setProviders] = useState<Provider[]>([]);
-  const [advisory, setAdvisory] = useState<{ sampled: number; findings: { role: string; code: string }[] } | null>(null);
+  const [advisory, setAdvisory] = useState<{
+    sampled: number;
+    mode?: string;
+    explanations?: string[];
+    findings: { role: string; code: string }[];
+  } | null>(null);
+
+  const [runningAdvisory, setRunningAdvisory] = useState(false);
+  const [advisoryMessage, setAdvisoryMessage] = useState('');
+  const advisoryLock = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showForm, setShowForm] = useState(false);
@@ -379,6 +388,60 @@ export function AdminAiControlCenter() {
     }
   }
 
+  async function runAdvisory() {
+    if (advisoryLock.current) return;
+
+    advisoryLock.current = true;
+    setRunningAdvisory(true);
+    setAdvisoryMessage('');
+
+    try {
+      const csrf = await getCsrf();
+
+      const response = await fetch('/api/admin/ai-providers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+        },
+        body: JSON.stringify({ action: 'RUN_ADVISORY' }),
+      });
+
+      if (!response.ok) {
+        throw new Error('Advisory request failed');
+      }
+
+      const data = await response.json() as {
+        ok: boolean;
+        advisory?: typeof advisory;
+        externalEnabled?: boolean;
+      };
+
+      if (!data.ok || !data.advisory ||
+          !Array.isArray(data.advisory.findings)) {
+        throw new Error('Advisory evidence unavailable');
+      }
+
+      setAdvisory(data.advisory);
+
+      setAdvisoryMessage(
+        data.advisory.mode === 'AI_ASSISTED'
+          ? 'AI-assisted advisory completed.'
+          : data.externalEnabled
+            ? 'Offline findings available. No AI explanation returned.'
+            : 'Offline advisory completed. External AI is disabled.',
+      );
+
+    } catch {
+      setAdvisoryMessage(
+        'Advisory failed. Previous findings may be outdated.',
+      );
+    } finally {
+      advisoryLock.current = false;
+      setRunningAdvisory(false);
+    }
+  }
+
   async function handleTest(id: number) {
     setTestingId(id);
     setTestResult((prev) => ({ ...prev, [id]: { ok: false, message: 'Testing…' } }));
@@ -423,17 +486,71 @@ export function AdminAiControlCenter() {
     <div id="ai-control-center" style={{ maxWidth: 900, margin: '0 auto' }}>
       <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>🤖 AI Control Center</h2>
       <AiAgentManagement providers={providers} />
-      <section aria-label="Offline advisory supervisor">
-        <h3>Offline advisory supervisor</h3>
+      <section aria-label="Advisory supervisor">
+        <h3>Advisory supervisor</h3>
+
+        <button
+          type="button"
+          disabled={runningAdvisory || loading}
+          onClick={() => void runAdvisory()}
+          style={{
+            padding: '9px 18px',
+            background: '#3b82f6',
+            color: '#fff',
+            border: 'none',
+            borderRadius: 7,
+            fontWeight: 700,
+            cursor: runningAdvisory ? 'not-allowed' : 'pointer',
+          }}
+        >
+          {runningAdvisory ? 'Analyzing...' : 'Run AI Advisory'}
+        </button>
+
+        {advisoryMessage && (
+          <p role="status" aria-live="polite">
+            {advisoryMessage}
+          </p>
+        )}
+
+        <p>
+          Manual analysis only. External AI requires server approval
+          and an available estimated-cost budget.
+          AI cannot execute trades or change financial records.
+        </p>
         {advisory ? (
           <>
-            <p>Demo evidence from up to 100 recent closed trades and the worker heartbeat. No provider calls.</p>
+            <p>
+              Demo evidence from up to 100 recent closed trades
+              and the worker heartbeat.
+            </p>
+
+            <p>
+              Mode: <b>{advisory.mode === 'AI_ASSISTED'
+                ? 'AI-assisted'
+                : 'Offline'}</b>
+            </p>
+
+            <h4>Rule-based findings</h4>
             <p>{advisory.sampled} closed trades sampled.</p>
             {advisory.findings.length ? (
               <ul>{advisory.findings.map(({ role, code }) => (
                 <li key={code}>{role.replaceAll('_', ' ')} · {code.replaceAll('_', ' ')}</li>
               ))}</ul>
             ) : <p>No findings in the sample.</p>}
+
+            {advisory.mode === 'AI_ASSISTED' &&
+              advisory.explanations?.length ? (
+                <div>
+                  <h4>AI explanations</h4>
+                  <p>
+                    Advisory only. These explanations are not
+                    verified financial evidence.
+                  </p>
+                  {advisory.explanations.map((explanation, index) => (
+                    <p key={index}>{explanation}</p>
+                  ))}
+                </div>
+              ) : null}
           </>
         ) : <p>Advisory evidence unavailable.</p>}
       </section>
