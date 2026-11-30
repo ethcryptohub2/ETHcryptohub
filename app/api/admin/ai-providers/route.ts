@@ -112,7 +112,8 @@ export async function GET(_request: NextRequest) {
               SUM(requests_ok)::int AS requests_ok,
               SUM(requests_failed)::int AS requests_failed,
               SUM(estimated_cost_usd) AS estimated_cost_usd,
-              MAX(last_error) AS last_error,
+              (ARRAY_AGG(last_error ORDER BY last_error_at DESC, period_hour DESC)
+                 FILTER (WHERE last_error_at IS NOT NULL))[1] AS last_error,
               MAX(last_ok_at) AS last_ok_at,
               MAX(last_error_at) AS last_error_at
          FROM public.ai_provider_usage
