@@ -76,6 +76,10 @@ export function createAiGateway(
       if (!options.enabled()) return { status: 'DISABLED' as const, attempts };
       const state = states.get(provider.id)!;
       const timestamp = now();
+      if (!Number.isSafeInteger(timestamp) ||
+          timestamp < 0 || timestamp > 8640000000000000) {
+        return { status: 'UNAVAILABLE' as const, attempts };
+      }
       if (!provider.enabled || state.inFlight || timestamp < Math.max(state.blockedUntil, state.rateLimitedUntil) ||
           !reserve(provider, state, timestamp)) continue;
       state.inFlight = true;
@@ -83,7 +87,12 @@ export function createAiGateway(
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const response = await Promise.race([
-          Promise.resolve().then(() => provider.request(input, provider.model, controller.signal)),
+          Promise.resolve().then(() => {
+            if (!options.enabled() || controller.signal.aborted) {
+              throw new ProviderFailure('PROVIDER');
+            }
+            return provider.request(input, provider.model, controller.signal);
+          }),
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
               reject(new ProviderFailure('TIMEOUT'));
@@ -91,6 +100,10 @@ export function createAiGateway(
             }, provider.timeoutMs);
           }),
         ]);
+        if (!options.enabled()) {
+          controller.abort();
+          return { status: 'DISABLED' as const, attempts };
+        }
         let value: T;
         try { value = validate(response); }
         catch { throw new ProviderFailure('INVALID_OUTPUT'); }
