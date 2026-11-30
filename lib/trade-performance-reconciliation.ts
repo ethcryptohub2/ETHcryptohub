@@ -1,7 +1,8 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { query } from './db';
+import { queryBinanceAlgoOrder } from './binance-algo-orders';
+import { query, pool } from './db';
 import { createBinanceEnvironmentAdapter } from './binance-futures';
 
 export interface SyncResult {
@@ -40,9 +41,17 @@ export interface UnmatchedExchangeTrade {
   time: string;
 }
 
+const exchangeIdSchema = z.union([
+  z.number().refine(
+    value => Number.isSafeInteger(value) && value > 0,
+    'Unsafe numeric exchange identifier'
+  ),
+  z.string().regex(/^[1-9]\d*$/),
+]);
+
 const userTradeSchema = z.object({
-  id: z.union([z.number(), z.string()]),
-  orderId: z.union([z.number(), z.string()]),
+  id: exchangeIdSchema,
+  orderId: exchangeIdSchema,
   symbol: z.string(),
   side: z.enum(['BUY', 'SELL']),
   price: z.string(),
@@ -64,7 +73,7 @@ const incomeRowSchema = z.object({
   asset: z.string(),
   info: z.string().optional(),
   time: z.number(),
-  tranId: z.union([z.number(), z.string()]),
+  tranId: exchangeIdSchema,
   tradeId: z.union([z.number(), z.string()]).nullish(),
 });
 
@@ -80,7 +89,7 @@ const positionRiskSchema = z.object({
 });
 
 const orderSchema = z.object({
-  orderId: z.union([z.number(), z.string()]),
+  orderId: exchangeIdSchema,
   symbol: z.string(),
   status: z.string(),
   clientOrderId: z.string().optional(),
@@ -133,7 +142,7 @@ export async function getSyncCheckpoint(): Promise<{
   let dbOpenPositions = 0;
   try {
     const dbCounts = await query<{ reconciled: string; open_pos: string }>(
-      `SELECT 
+      `SELECT
          COUNT(*) FILTER (WHERE reconciliation_status = 'RECONCILED')::text as reconciled,
          COUNT(*) FILTER (WHERE execution_status IN ('ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED'))::text as open_pos
        FROM public.trade_executions
@@ -181,6 +190,112 @@ export async function getSyncCheckpoint(): Promise<{
  * Reconciles Binance USDⓈ-M Futures Demo records for all users with confirmed credentials.
  * Reads user trade fills, order history, position information, realized P&L, commissions, and funding fees.
  */
+function validateFinancialFill(
+  payload: Record<string, unknown>,
+): void {
+  const price = Number(payload.price);
+  const qty = Number(payload.qty);
+  const commission = Number(payload.commission);
+  const time = Number(payload.time);
+
+  if (
+    !Number.isFinite(price) || price <= 0 ||
+    !Number.isFinite(qty) || qty <= 0 ||
+    !Number.isFinite(commission) ||
+    payload.commission === null ||
+    payload.commission === undefined ||
+    String(payload.commission).trim() === '' ||
+    !Number.isFinite(Number(payload.realizedPnl)) ||
+    payload.realizedPnl === null ||
+    payload.realizedPnl === undefined ||
+    String(payload.realizedPnl).trim() === '' ||
+    payload.commissionAsset !== 'USDT' ||
+    !Number.isSafeInteger(time) || time <= 0 || time > 8640000000000000
+  ) {
+    throw new Error('Incomplete or unsupported financial fill evidence');
+  }
+}
+
+async function claimReconciliationRecord(
+  executionId: string,
+  recordId: string,
+  queryRecord: typeof query,
+): Promise<void> {
+  const result = await queryRecord<{ id: string }>(
+    `UPDATE public.binance_demo_reconciliation_records
+        SET matched_execution_id = $1::BIGINT
+      WHERE id = $2
+        AND (
+          matched_execution_id IS NULL
+          OR matched_execution_id = $1::BIGINT
+        )
+      RETURNING id::TEXT`,
+    [executionId, recordId],
+  );
+
+  if (result.rows.length !== 1) {
+    throw new Error('Reconciliation record ownership conflict');
+  }
+}
+
+async function fetchBoundedHistory(
+  request: (params: Record<string, string>) => Promise<unknown>,
+  symbol: string,
+  startTime: number,
+  endTime: number,
+  limit: number,
+): Promise<unknown[]> {
+  if (
+    !Number.isSafeInteger(startTime) ||
+    !Number.isSafeInteger(endTime) ||
+    startTime > endTime
+  ) {
+    throw new Error('Invalid historical synchronization range');
+  }
+
+  const result: unknown[] = [];
+  const windowMs = 24 * 60 * 60 * 1000;
+  let requests = 0;
+
+  async function fetchWindow(start: number, end: number): Promise<void> {
+    if (++requests > 200) {
+      throw new Error('Historical synchronization request budget exceeded');
+    }
+
+    const raw = await request({
+      symbol,
+      startTime: String(start),
+      endTime: String(end),
+      limit: String(limit),
+    });
+
+    if (!Array.isArray(raw)) {
+      throw new Error('Invalid historical exchange response');
+    }
+
+    if (raw.length >= limit) {
+      if (start >= end) {
+        throw new Error('Historical records exceed timestamp capacity');
+      }
+
+      const midpoint = start + Math.floor((end - start) / 2);
+      await fetchWindow(start, midpoint);
+      await fetchWindow(midpoint + 1, end);
+      return;
+    }
+
+    result.push(...raw);
+  }
+
+  for (let start = startTime; start <= endTime;) {
+    const end = Math.min(start + windowMs - 1, endTime);
+    await fetchWindow(start, end);
+    start = end + 1;
+  }
+
+  return result;
+}
+
 export async function reconcileBinanceDemoReporting(options: {
   force?: boolean;
   maxExecutionLimit?: number;
@@ -248,6 +363,9 @@ export async function reconcileBinanceDemoReporting(options: {
       }
 
       const parsedPositions = z.array(positionRiskSchema).safeParse(rawPositions);
+      if (!parsedPositions.success) {
+        throw new Error('Invalid Binance Demo position response');
+      }
       const activePositions: ReconciledPosition[] = [];
       if (parsedPositions.success) {
         for (const p of parsedPositions.data) {
@@ -285,21 +403,46 @@ export async function reconcileBinanceDemoReporting(options: {
 
       // Also include active position symbols
       const symbolsToPoll = new Set<string>();
+      const synchronizedSymbols = new Set<string>();
       for (const row of symbolsRes.rows) symbolsToPoll.add(row.symbol);
       for (const pos of activePositions) symbolsToPoll.add(pos.symbol);
 
       // 3. For each symbol, incrementally fetch userTrades, allOrders, and income
       for (const symbol of symbolsToPoll) {
         try {
+          const historyRange = symbolsRes.rows.find(
+            (row) => row.symbol === symbol
+          );
+
+          const historyEnd = Math.min(
+            Date.now(),
+            historyRange ? Date.parse(historyRange.max_time) : Date.now()
+          );
+
+          const historyStart = historyRange
+            ? Date.parse(historyRange.min_time) - 120000
+            : historyEnd - 86400000;
+
           // Fetch trade fills (max 1000)
-          const tradesRaw: unknown = await adapter.request('GET', '/fapi/v1/userTrades', {
-            symbol,
-            limit: '1000',
-          });
+          const tradesRaw: unknown = await fetchBoundedHistory(
+              (params) => adapter.request('GET', '/fapi/v1/userTrades', params),
+              symbol,
+              historyStart,
+              historyEnd,
+              1000,
+            );
           const parsedTrades = z.array(userTradeSchema).safeParse(tradesRaw);
+          if (!parsedTrades.success) {
+            throw new Error('Invalid historical response: parsedTrades');
+          }
 
           if (parsedTrades.success && parsedTrades.data.length > 0) {
             for (const trade of parsedTrades.data) {
+              if (trade.symbol !== symbol) {
+                throw new Error('Trade history symbol mismatch');
+              }
+
+              validateFinancialFill(trade);
               const tradeIdStr = String(trade.id);
               const orderIdStr = String(trade.orderId);
               const priceNum = Number(trade.price);
@@ -313,7 +456,7 @@ export async function reconcileBinanceDemoReporting(options: {
                 `INSERT INTO public.binance_demo_reconciliation_records (
                    user_id, symbol, record_type, exchange_id, order_id, trade_time, amount, asset, raw_payload
                  ) VALUES ($1, $2, 'TRADE_FILL', $3, $4, $5, $6, $7, $8)
-                 ON CONFLICT (user_id, record_type, exchange_id) DO UPDATE
+                 ON CONFLICT (user_id, symbol, record_type, exchange_id) DO UPDATE
                    SET amount = EXCLUDED.amount, raw_payload = EXCLUDED.raw_payload`,
                 [
                   user_id, symbol, tradeIdStr, orderIdStr, tradeTime, pnlNum,
@@ -322,7 +465,7 @@ export async function reconcileBinanceDemoReporting(options: {
                     price: priceNum,
                     qty: qtyNum,
                     realizedPnl: pnlNum,
-                    commission: commNum,
+                    commission: trade.commission === undefined ? null : commNum,
                   }),
                 ],
               );
@@ -330,14 +473,29 @@ export async function reconcileBinanceDemoReporting(options: {
           }
 
           // Fetch income records for this symbol: REALIZED_PNL, COMMISSION, FUNDING_FEE
-          const incomeRaw: unknown = await adapter.request('GET', '/fapi/v1/income', {
-            symbol,
-            limit: '1000',
-          });
+          const incomeRaw: unknown = await fetchBoundedHistory(
+              (params) => adapter.request('GET', '/fapi/v1/income', params),
+              symbol,
+              historyStart,
+              historyEnd,
+              1000,
+            );
           const parsedIncome = z.array(incomeRowSchema).safeParse(incomeRaw);
+          if (!parsedIncome.success) {
+            throw new Error('Invalid historical response: parsedIncome');
+          }
 
           if (parsedIncome.success && parsedIncome.data.length > 0) {
             for (const inc of parsedIncome.data) {
+              if (
+                inc.symbol !== symbol ||
+                inc.income.trim() === '' ||
+                !Number.isFinite(Number(inc.income)) ||
+                !Number.isSafeInteger(inc.time) ||
+                inc.time <= 0
+              ) {
+                throw new Error('Invalid exchange income evidence');
+              }
               const tranIdStr = String(inc.tranId);
               const incType = inc.incomeType; // e.g. REALIZED_PNL, COMMISSION, FUNDING_FEE
               const incAmount = Number(inc.income);
@@ -347,7 +505,7 @@ export async function reconcileBinanceDemoReporting(options: {
                 `INSERT INTO public.binance_demo_reconciliation_records (
                    user_id, symbol, record_type, exchange_id, order_id, trade_time, amount, asset, raw_payload
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                 ON CONFLICT (user_id, record_type, exchange_id) DO UPDATE
+                 ON CONFLICT (user_id, symbol, record_type, exchange_id) DO UPDATE
                    SET amount = EXCLUDED.amount, raw_payload = EXCLUDED.raw_payload`,
                 [
                   user_id, symbol, `INCOME_${incType}`, tranIdStr,
@@ -360,30 +518,53 @@ export async function reconcileBinanceDemoReporting(options: {
 
           // Fetch orders history to discover closing orders
           try {
-            const ordersRaw: unknown = await adapter.request('GET', '/fapi/v1/allOrders', {
+            const ordersRaw: unknown = await fetchBoundedHistory(
+              (params) => adapter.request('GET', '/fapi/v1/allOrders', params),
               symbol,
-              limit: '500',
-            });
+              historyStart,
+              historyEnd,
+              500,
+            );
             const parsedOrders = z.array(orderSchema).safeParse(ordersRaw);
+          if (!parsedOrders.success) {
+            throw new Error('Invalid historical response: parsedOrders');
+          }
             if (parsedOrders.success) {
               for (const ord of parsedOrders.data) {
+                if (ord.symbol !== symbol) {
+                  throw new Error('Order history symbol mismatch');
+                }
                 if (ord.status === 'FILLED' || ord.status === 'CANCELED' || ord.status === 'EXPIRED') {
                   const ordIdStr = String(ord.orderId);
-                  const ordTime = new Date(ord.time ?? ord.updateTime ?? Date.now()).toISOString();
+                  const evidenceTime = ord.time ?? ord.updateTime;
+
+                  if (
+                    evidenceTime === undefined ||
+                    !Number.isSafeInteger(evidenceTime) ||
+                    evidenceTime <= 0
+                  ) {
+                    throw new Error('Missing exchange order timestamp');
+                  }
+
+                  const ordTime = new Date(evidenceTime).toISOString();
                   await query(
                     `INSERT INTO public.binance_demo_reconciliation_records (
                        user_id, symbol, record_type, exchange_id, order_id, client_order_id, trade_time, raw_payload
                      ) VALUES ($1, $2, 'ORDER', $3, $4, $5, $6, $7)
-                     ON CONFLICT (user_id, record_type, exchange_id) DO UPDATE
+                     ON CONFLICT (user_id, symbol, record_type, exchange_id) DO UPDATE
                        SET client_order_id = EXCLUDED.client_order_id, raw_payload = EXCLUDED.raw_payload`,
                     [user_id, symbol, ordIdStr, ordIdStr, ord.clientOrderId ?? null, ordTime, JSON.stringify(ord)],
                   );
                 }
               }
             }
-          } catch {}
+          } catch {
+            throw new Error('Order history synchronization failed.');
+          }
 
+          synchronizedSymbols.add(symbol);
         } catch (symErr) {
+          syncError = 'One or more Binance Demo symbols failed to synchronize.';
           console.warn(`Symbol ${symbol} sync warning:`, symErr instanceof Error ? symErr.message : String(symErr));
         }
       }
@@ -434,6 +615,137 @@ export async function reconcileBinanceDemoReporting(options: {
       );
 
       for (const exec of execsToMatch.rows) {
+        if (!synchronizedSymbols.has(exec.symbol)) {
+          syncError = 'Incomplete exchange history for one or more executions.';
+          continue;
+        }
+
+        const symbol = exec.symbol;
+        const exitSide = exec.side === 'LONG' ? 'SELL' : 'BUY';
+        let verifiedExitOrders: Map<string, string>;
+
+        try {
+          verifiedExitOrders = new Map<string, string>();
+
+          if (exec.exit_order_id) {
+            verifiedExitOrders.set(String(exec.exit_order_id), 'MANUAL_CLOSE');
+          }
+
+          if (exec.execution_status === 'CLOSED') {
+            const protections = [
+              { id: exec.sl_order_id, clientId: exec.sl_client_algo_id, reason: 'STOP_LOSS' },
+              { id: exec.tp_order_id, clientId: exec.tp_client_algo_id, reason: 'TAKE_PROFIT_3' },
+              { id: exec.trailing_order_id, clientId: exec.trailing_client_algo_id, reason: 'TRAILING_STOP' },
+            ];
+
+            for (const protection of protections) {
+              if (!protection.id && !protection.clientId) continue;
+
+              try {
+                const identifier = protection.id
+                  ? { algoId: String(protection.id) }
+                  : { clientAlgoId: String(protection.clientId) };
+
+                const raw = await queryBinanceAlgoOrder(adapter, symbol, identifier);
+
+                const parsed = z.object({
+                  algoId: z.union([z.string(), z.number()]),
+                  clientAlgoId: z.string(),
+                  symbol: z.string(),
+                  side: z.enum(['BUY', 'SELL']),
+                  actualOrderId: z.union([z.string(), z.number()]).nullish(),
+                }).safeParse(raw);
+
+                if (!parsed.success) {
+                  throw new Error('Invalid Algo response');
+                }
+
+                const order = parsed.data;
+
+                if (order.symbol !== symbol || order.side !== exitSide) {
+                  throw new Error('Algo symbol or side mismatch');
+                }
+
+                if (protection.id && String(order.algoId) !== String(protection.id)) {
+                  throw new Error('Algo ID mismatch');
+                }
+
+                if (protection.clientId && order.clientAlgoId !== protection.clientId) {
+                  throw new Error('Client Algo ID mismatch');
+                }
+
+                for (const id of [order.algoId, order.actualOrderId]) {
+                  if (
+                    typeof id === 'number' &&
+                    !Number.isSafeInteger(id)
+                  ) {
+                    throw new Error('Unsafe exchange order identifier');
+                  }
+                }
+
+                const actualId = String(order.actualOrderId ?? '');
+
+                if (/^[1-9]\d*$/.test(actualId)) {
+                  const existingReason = verifiedExitOrders.get(actualId);
+
+                  if (
+                    existingReason &&
+                    existingReason !== 'MANUAL_CLOSE' &&
+                    existingReason !== protection.reason
+                  ) {
+                    throw new Error('Conflicting Algo order identity');
+                  }
+
+                  verifiedExitOrders.set(actualId, protection.reason);
+                }
+              } catch {
+                throw new Error('One or more Algo orders could not be verified.');
+              }
+            }
+          }
+
+
+        } catch {
+          syncError = 'Exchange exit evidence verification failed.';
+          continue;
+        }
+
+        const client = await pool().connect();
+        let committed = false;
+        let discardClient = false;
+
+        try {
+          await client.query('BEGIN');
+          await client.query("SET LOCAL lock_timeout = '5s'");
+          await client.query("SET LOCAL statement_timeout = '15s'");
+
+          const query: typeof import('./db').query =
+            (sql, values = []) => client.query(sql, [...values]);
+
+          const locked = await query<typeof exec>(
+            `SELECT id::TEXT, symbol, side, quantity::TEXT, entry_price::TEXT, actual_fill_price::TEXT,
+                binance_order_id, client_order_id, sl_order_id, tp_order_id, trailing_order_id,
+                exit_order_id, sl_client_algo_id, tp_client_algo_id, trailing_client_algo_id,
+                exit_client_order_id, tp1_price::TEXT, tp2_price::TEXT, tp3_price::TEXT,
+                created_at::TEXT, closed_at::TEXT, stop_loss::TEXT, execution_status, commission_usdt::TEXT,
+                notional_usdt::TEXT, leverage::TEXT, tp1_reached_at::TEXT, tp2_reached_at::TEXT, tp3_reached_at::TEXT
+               FROM public.trade_executions
+              WHERE id = $1
+                AND user_id = $2
+                AND environment = 'DEMO'
+                AND exchange = 'BINANCE'
+                AND execution_status = $3
+              FOR UPDATE`,
+            [exec.id, user_id, exec.execution_status],
+          );
+
+          if (
+            locked.rows.length !== 1 ||
+            JSON.stringify(locked.rows[0]) !== JSON.stringify(exec)
+          ) {
+            throw new Error('Execution changed during reconciliation');
+          }
+
         const execId = exec.id;
         const symbol = exec.symbol;
         const entrySide = exec.side === 'LONG' ? 'BUY' : 'SELL';
@@ -444,32 +756,38 @@ export async function reconcileBinanceDemoReporting(options: {
           `SELECT id::TEXT, amount::TEXT, raw_payload
              FROM public.binance_demo_reconciliation_records
             WHERE user_id = $1 AND symbol = $2 AND record_type = 'TRADE_FILL'
-              AND (order_id = $3 OR (raw_payload->>'side' = $4 AND trade_time >= $5::TIMESTAMPTZ - INTERVAL '2 minutes' AND trade_time <= $5::TIMESTAMPTZ + INTERVAL '2 minutes'))
+              AND order_id = $3
+              AND raw_payload->>'side' = $4
+              AND (matched_execution_id IS NULL OR matched_execution_id::TEXT = $5::TEXT)
             ORDER BY trade_time ASC`,
-          [user_id, symbol, exec.binance_order_id, entrySide, exec.created_at],
+          [user_id, symbol, exec.binance_order_id, entrySide, execId],
         );
 
         let entryCommission = 0;
+        let verifiedEntryQty = 0;
+        let verifiedEntryTime = Number.POSITIVE_INFINITY;
+        let verifiedExitQty = 0;
+        let verifiedExitTime = 0;
         let resolvedEntryPrice = Number(exec.actual_fill_price) || Number(exec.entry_price);
         if (entryFills.rows.length > 0) {
           let sumQuote = 0;
           let sumQty = 0;
           for (const fill of entryFills.rows) {
             const p = fill.raw_payload;
+              validateFinancialFill(p);
             const price = Number(p.price);
             const qty = Number(p.qty);
             if (price > 0 && qty > 0) {
               sumQuote += price * qty;
               sumQty += qty;
+              verifiedEntryQty += qty;
+              verifiedEntryTime = Math.min(verifiedEntryTime, Number(p.time));
             }
             if (p.commission) {
-              entryCommission += Math.abs(Number(p.commission));
+              entryCommission += Number(p.commission);
             }
             // Mark record as matched
-            await query(
-              `UPDATE public.binance_demo_reconciliation_records SET matched_execution_id = $1 WHERE id = $2`,
-              [execId, fill.id],
-            );
+            await claimReconciliationRecord(execId, fill.id, query);
           }
           if (sumQty > 0 && sumQuote > 0) {
             resolvedEntryPrice = sumQuote / sumQty;
@@ -489,10 +807,10 @@ export async function reconcileBinanceDemoReporting(options: {
                FROM public.binance_demo_reconciliation_records
               WHERE user_id = $1 AND symbol = $2 AND record_type = 'TRADE_FILL'
                 AND raw_payload->>'side' = $3
-                AND trade_time >= $4::TIMESTAMPTZ
-                AND trade_time <= $5::TIMESTAMPTZ + INTERVAL '5 minutes'
+                AND (matched_execution_id IS NULL OR matched_execution_id::TEXT = $4::TEXT)
+                AND order_id = ANY($5::TEXT[])
               ORDER BY trade_time ASC`,
-            [user_id, symbol, exitSide, exec.created_at, exec.closed_at ?? exec.created_at],
+            [user_id, symbol, exitSide, execId, Array.from(verifiedExitOrders.keys())],
           );
 
           if (exitFills.rows.length > 0) {
@@ -500,114 +818,146 @@ export async function reconcileBinanceDemoReporting(options: {
             let sumExitQty = 0;
             for (const fill of exitFills.rows) {
               const p = fill.raw_payload;
+              validateFinancialFill(p);
               const price = Number(p.price);
               const qty = Number(p.qty);
               if (price > 0 && qty > 0) {
                 sumExitQuote += price * qty;
                 sumExitQty += qty;
+                verifiedExitQty += qty;
+                verifiedExitTime = Math.max(verifiedExitTime, Number(p.time));
               }
               if (p.commission) {
-                exitCommission += Math.abs(Number(p.commission));
+                exitCommission += Number(p.commission);
               }
               if (p.realizedPnl) {
                 grossRealizedPnl += Number(p.realizedPnl);
               }
               // Mark record as matched
-              await query(
-                `UPDATE public.binance_demo_reconciliation_records SET matched_execution_id = $1 WHERE id = $2`,
-                [execId, fill.id],
-              );
+              await claimReconciliationRecord(execId, fill.id, query);
 
               // Check if orderId or clientOrderId matches any protection order
               const fOrderId = String(fill.order_id);
-              let fClientOrderId = fill.client_order_id || (p as Record<string, unknown>)?.clientOrderId || '';
-              if (!fClientOrderId) {
-                const ordRecord = await query<{ client_order_id: string; raw_payload: Record<string, unknown> }>(
-                  `SELECT client_order_id, raw_payload FROM public.binance_demo_reconciliation_records
-                    WHERE order_id = $1 AND user_id = $2 AND symbol = $3 AND record_type = 'ORDER'
-                    ORDER BY trade_time DESC LIMIT 1`,
-                  [fOrderId, user_id, symbol],
-                );
-                fClientOrderId = ordRecord.rows[0]?.client_order_id || (ordRecord.rows[0]?.raw_payload?.clientOrderId as string) || '';
+              const verifiedReason = verifiedExitOrders.get(fOrderId);
+              if (!verifiedReason) {
+                throw new Error('Exit fill lacks verified order identity');
               }
-              const strClientOrderId = String(fClientOrderId);
 
               if (
-                (exec.tp_order_id && fOrderId === exec.tp_order_id) ||
-                (exec.tp_client_algo_id && strClientOrderId === exec.tp_client_algo_id)
+                determinedExitReason !== null &&
+                determinedExitReason !== verifiedReason
               ) {
-                determinedExitReason = 'TAKE_PROFIT_3';
-              } else if (
-                (exec.sl_order_id && fOrderId === exec.sl_order_id) ||
-                (exec.sl_client_algo_id && strClientOrderId === exec.sl_client_algo_id)
-              ) {
-                determinedExitReason = 'STOP_LOSS';
-              } else if (
-                (exec.trailing_order_id && fOrderId === exec.trailing_order_id) ||
-                (exec.trailing_client_algo_id && strClientOrderId === exec.trailing_client_algo_id)
-              ) {
-                determinedExitReason = 'TRAILING_STOP';
-              } else if (
-                (exec.exit_order_id && fOrderId === exec.exit_order_id) ||
-                (exec.exit_client_order_id && strClientOrderId === exec.exit_client_order_id)
-              ) {
-                determinedExitReason = 'MANUAL_CLOSE';
+                throw new Error('Conflicting exit reason evidence');
               }
+
+              determinedExitReason = verifiedReason;
             }
             if (sumExitQty > 0 && sumExitQuote > 0) {
               resolvedExitPrice = sumExitQuote / sumExitQty;
             }
           }
 
-          // Also check matching income records (REALIZED_PNL, COMMISSION)
-          const incomeRows = await query<{ id: string; record_type: string; amount: string; raw_payload: Record<string, unknown> }>(
-            `SELECT id::TEXT, record_type, amount::TEXT, raw_payload
-               FROM public.binance_demo_reconciliation_records
-              WHERE user_id = $1 AND symbol = $2
-                AND record_type IN ('INCOME_REALIZED_PNL', 'INCOME_COMMISSION')
-                AND trade_time >= $3::TIMESTAMPTZ
-                AND trade_time <= $4::TIMESTAMPTZ + INTERVAL '5 minutes'`,
-            [user_id, symbol, exec.created_at, exec.closed_at ?? exec.created_at],
+          // Income must not substitute for exact exchange fills.
+        }
+
+        // Do not overwrite financials without attributable fills.
+        if (
+          entryFills.rows.length === 0 ||
+          (exec.execution_status === 'CLOSED' && resolvedExitPrice === null)
+        ) {
+          syncError = 'One or more executions lack attributable exchange fills.';
+          continue;
+        }
+
+        if (verifiedEntryQty <= 0 || !Number.isFinite(verifiedEntryTime)) {
+          throw new Error('Verified entry quantity is missing');
+        }
+
+        if (exec.execution_status === 'CLOSED') {
+          const tolerance = Math.max(
+            verifiedEntryQty * 1e-9,
+            1e-12,
           );
 
-          if (exitFills.rows.length === 0 && incomeRows.rows.length > 0) {
-            // Use income table if trade fills were not found directly
-            for (const inc of incomeRows.rows) {
-              if (inc.record_type === 'INCOME_REALIZED_PNL') {
-                grossRealizedPnl += Number(inc.amount);
-              } else if (inc.record_type === 'INCOME_COMMISSION') {
-                exitCommission += Math.abs(Number(inc.amount));
-              }
-              await query(
-                `UPDATE public.binance_demo_reconciliation_records SET matched_execution_id = $1 WHERE id = $2`,
-                [execId, inc.id],
-              );
-            }
+          if (
+            Math.abs(verifiedEntryQty - verifiedExitQty) > tolerance ||
+            verifiedExitTime <= 0 || verifiedExitTime < verifiedEntryTime
+          ) {
+            throw new Error('Closed execution has incomplete exit fills');
           }
-
         }
 
         // C. Match funding fees during the trade's active lifetime
-        const fundingRows = await query<{ id: string; amount: string }>(
-          `SELECT id::TEXT, amount::TEXT
-             FROM public.binance_demo_reconciliation_records
-            WHERE user_id = $1 AND symbol = $2 AND record_type = 'INCOME_FUNDING_FEE'
-              AND trade_time >= $3::TIMESTAMPTZ
-              AND trade_time <= $4::TIMESTAMPTZ + INTERVAL '5 minutes'`,
-          [user_id, symbol, exec.created_at, exec.closed_at ?? new Date().toISOString()],
+        const fundingRows = await query<{
+          id: string;
+          amount: string | null;
+          asset: string | null;
+          matched_execution_id: string | null;
+          competing_execution: boolean;
+        }>(
+          `SELECT r.id::TEXT, r.amount::TEXT,
+                  r.asset, r.matched_execution_id::TEXT,
+                  EXISTS (
+                    SELECT 1
+                      FROM public.trade_executions other
+                     WHERE other.user_id = r.user_id
+                       AND other.symbol = r.symbol
+                       AND other.exchange = 'BINANCE'
+                       AND other.environment = 'DEMO'
+                       AND other.id::TEXT <> $5::TEXT
+                       AND other.execution_status IN (
+                         'ENTRY_FILLED', 'PROTECTED',
+                         'PROTECTION_FAILED', 'CLOSED'
+                       )
+                       AND other.created_at <= r.trade_time
+                       AND (
+                         other.closed_at IS NULL OR
+                         other.closed_at >= r.trade_time
+                       )
+                  ) AS competing_execution
+             FROM public.binance_demo_reconciliation_records r
+            WHERE r.user_id = $1
+              AND r.symbol = $2
+              AND r.record_type = 'INCOME_FUNDING_FEE'
+              AND r.trade_time >= $3::TIMESTAMPTZ
+              AND r.trade_time <= $4::TIMESTAMPTZ
+            ORDER BY r.id
+            FOR UPDATE OF r`,
+          [user_id, symbol,
+            new Date(verifiedEntryTime).toISOString(),
+            exec.execution_status === 'CLOSED'
+              ? new Date(verifiedExitTime).toISOString()
+              : new Date().toISOString(),
+            execId],
         );
 
         let signedFundingFee = 0;
         for (const f of fundingRows.rows) {
+          if (
+            f.competing_execution ||
+            (
+              f.matched_execution_id !== null &&
+              f.matched_execution_id !== execId
+            )
+          ) {
+            throw new Error('Ambiguous funding ownership');
+          }
+
+          if (
+            f.asset !== 'USDT' ||
+            f.amount === null ||
+            String(f.amount).trim() === '' ||
+            !Number.isFinite(Number(f.amount))
+          ) {
+            throw new Error('Invalid funding financial evidence');
+          }
+
           signedFundingFee += Number(f.amount);
-          await query(
-            `UPDATE public.binance_demo_reconciliation_records SET matched_execution_id = $1 WHERE id = $2`,
-            [execId, f.id],
-          );
+          await claimReconciliationRecord(execId, f.id, query);
         }
 
         // Total commission: entry + exit commissions
-        const totalCommission = (Number(exec.commission_usdt) || entryCommission) + exitCommission;
+        const totalCommission = entryCommission + exitCommission;
 
         // Net Realized P&L = Realized Trading P&L - Commissions + Signed Funding Income
         const netRealizedPnl = exec.execution_status === 'CLOSED'
@@ -617,13 +967,13 @@ export async function reconcileBinanceDemoReporting(options: {
         // Check if trade hit TP3 milestone
         let tp3ReachedAt = null;
         if (determinedExitReason === 'TAKE_PROFIT_3' && resolvedExitPrice !== null) {
-          tp3ReachedAt = exec.closed_at ?? new Date().toISOString();
+          tp3ReachedAt = new Date(verifiedExitTime).toISOString();
         }
 
         // Persist reconciled financials to public.trade_executions
         await query(
           `UPDATE public.trade_executions
-              SET actual_fill_price = COALESCE(actual_fill_price, $2::NUMERIC),
+              SET actual_fill_price = $2::NUMERIC,
                   exit_fill_price = CASE WHEN $3::NUMERIC IS NOT NULL THEN $3::NUMERIC ELSE exit_fill_price END,
                   realized_pnl = CASE WHEN $4::NUMERIC IS NOT NULL THEN $4::NUMERIC ELSE realized_pnl END,
                   commission_usdt = $5::NUMERIC,
@@ -661,8 +1011,8 @@ export async function reconcileBinanceDemoReporting(options: {
               execId, user_id, symbol,
               exec.binance_order_id, exec.client_order_id,
               exec.side === 'LONG' ? 'BUY' : 'SELL',
-              resolvedEntryPrice, exec.quantity,
-              exec.created_at,
+              resolvedEntryPrice, verifiedEntryQty,
+              new Date(verifiedEntryTime).toISOString(),
               JSON.stringify({ notional: exec.notional_usdt, leverage: exec.leverage }),
             ],
           );
@@ -674,7 +1024,7 @@ export async function reconcileBinanceDemoReporting(options: {
                  execution_id, user_id, symbol, event_type, source,
                  exchange_order_id, client_order_id, order_type, side,
                  price, activation_price, callback_rate, quantity, event_time, payload
-               ) VALUES ($1, $2, $3, 'TRAILING_ARMED', 'EXCHANGE_VERIFIED', $4, $5, 'TRAILING_STOP_MARKET', $6, $7, $8, 1.0, $9, $10, $11)
+               ) VALUES ($1, $2, $3, 'TRAILING_ARMED', 'INFERRED', $4, $5, 'TRAILING_STOP_MARKET', $6, $7, $8, 1.0, $9, $10, $11)
                ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
               [
                 execId, user_id, symbol,
@@ -693,19 +1043,11 @@ export async function reconcileBinanceDemoReporting(options: {
               `INSERT INTO public.trade_lifecycle_events (
                  execution_id, user_id, symbol, event_type, source,
                  price, event_time, payload
-               ) VALUES ($1, $2, $3, 'TP1_REACHED', 'EXCHANGE_VERIFIED', $4, $5, $6)
-               ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
-              [execId, user_id, symbol, exec.tp1_price, exec.tp1_reached_at, JSON.stringify({ verified: true })],
-            );
-          } else if (exec.tp2_reached_at || tp3ReachedAt || determinedExitReason === 'TAKE_PROFIT_3') {
-            await query(
-              `INSERT INTO public.trade_lifecycle_events (
-                 execution_id, user_id, symbol, event_type, source,
-                 price, event_time, payload
                ) VALUES ($1, $2, $3, 'TP1_REACHED', 'INFERRED', $4, $5, $6)
                ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
-              [execId, user_id, symbol, exec.tp1_price, exec.created_at, JSON.stringify({ inferred: true, reason: 'Price reached higher milestone' })],
+              [execId, user_id, symbol, exec.tp1_price, exec.tp1_reached_at, JSON.stringify({ verified: false, source: 'stored_milestone' })],
             );
+
           }
 
           // 4. TP2 milestone
@@ -714,19 +1056,11 @@ export async function reconcileBinanceDemoReporting(options: {
               `INSERT INTO public.trade_lifecycle_events (
                  execution_id, user_id, symbol, event_type, source,
                  price, event_time, payload
-               ) VALUES ($1, $2, $3, 'TP2_REACHED', 'EXCHANGE_VERIFIED', $4, $5, $6)
-               ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
-              [execId, user_id, symbol, exec.tp2_price, exec.tp2_reached_at, JSON.stringify({ verified: true })],
-            );
-          } else if (tp3ReachedAt || determinedExitReason === 'TAKE_PROFIT_3') {
-            await query(
-              `INSERT INTO public.trade_lifecycle_events (
-                 execution_id, user_id, symbol, event_type, source,
-                 price, event_time, payload
                ) VALUES ($1, $2, $3, 'TP2_REACHED', 'INFERRED', $4, $5, $6)
                ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
-              [execId, user_id, symbol, exec.tp2_price, exec.created_at, JSON.stringify({ inferred: true, reason: 'Price reached TP3 target' })],
+              [execId, user_id, symbol, exec.tp2_price, exec.tp2_reached_at, JSON.stringify({ verified: false, source: 'stored_milestone' })],
             );
+
           }
 
           // 5. TP3 milestone
@@ -737,13 +1071,13 @@ export async function reconcileBinanceDemoReporting(options: {
                  exchange_order_id, client_order_id, price, event_time, payload
                ) VALUES ($1, $2, $3, 'TP3_REACHED', 'EXCHANGE_VERIFIED', $4, $5, $6, $7, $8)
                ON CONFLICT (execution_id, event_type, source, event_time) DO NOTHING`,
-              [execId, user_id, symbol, exec.tp_order_id, exec.tp_client_algo_id, resolvedExitPrice, tp3ReachedAt, JSON.stringify({ verified: true })],
+              [execId, user_id, symbol, exec.tp_order_id, exec.tp_client_algo_id, resolvedExitPrice, tp3ReachedAt, JSON.stringify({ verified: false, source: 'stored_milestone' })],
             );
           }
 
           // 6. Exit events
           if (exec.execution_status === 'CLOSED' && resolvedExitPrice !== null) {
-            const exitTime = exec.closed_at || new Date().toISOString();
+            const exitTime = new Date(verifiedExitTime).toISOString();
             const exitPnl = grossRealizedPnl;
             if (determinedExitReason === 'TRAILING_STOP') {
               await query(
@@ -792,11 +1126,28 @@ export async function reconcileBinanceDemoReporting(options: {
               ],
             );
           }
-        } catch (evErr) {
-          console.warn('[TradePerformance] Non-critical lifecycle event persistence notice:', evErr);
-        }
+        } catch (evErr) { throw evErr; }
 
-        totalReconciled++;
+          await client.query('COMMIT');
+          committed = true;
+          totalReconciled++;
+
+        } catch (executionError) {
+          syncError = 'One or more execution transactions failed.';
+          console.warn('[TradePerformance] Execution reconciliation failed');
+
+        } finally {
+          if (!committed) {
+            try {
+              await client.query('ROLLBACK');
+            } catch {
+              discardClient = true;
+              syncError = 'Reconciliation rollback failed.';
+            }
+          }
+
+          client.release(discardClient);
+        }
       }
 
       // Count unmatched trade fills
@@ -817,13 +1168,13 @@ export async function reconcileBinanceDemoReporting(options: {
   }
 
   // Update synchronization checkpoint
-  const isStale = !anyUserSucceeded;
+  const isStale = !anyUserSucceeded || Boolean(syncError);
   const prevCheckpoint = await getSyncCheckpoint();
-  const effectiveReconciled = anyUserSucceeded ? totalReconciled : prevCheckpoint.reconciledCount;
-  const effectiveOpenPositions = anyUserSucceeded ? totalOpenPositions : prevCheckpoint.openPositionsCount;
+  const effectiveReconciled = !isStale ? totalReconciled : prevCheckpoint.reconciledCount;
+  const effectiveOpenPositions = !isStale ? totalOpenPositions : prevCheckpoint.openPositionsCount;
 
   await saveSyncCheckpoint({
-    syncedAt: anyUserSucceeded ? startedAt : (prevCheckpoint.syncedAt ?? startedAt),
+    syncedAt: !isStale ? startedAt : (prevCheckpoint.syncedAt ?? startedAt),
     status: isStale ? 'STALE' : 'OK',
     reconciledCount: effectiveReconciled,
     openPositionsCount: effectiveOpenPositions,
@@ -831,8 +1182,8 @@ export async function reconcileBinanceDemoReporting(options: {
   });
 
   return {
-    ok: anyUserSucceeded,
-    syncedAt: anyUserSucceeded ? startedAt : (prevCheckpoint.syncedAt ?? startedAt),
+    ok: anyUserSucceeded && !isStale,
+    syncedAt: !isStale ? startedAt : (prevCheckpoint.syncedAt ?? startedAt),
     reconciledCount: effectiveReconciled,
     openPositionsCount: effectiveOpenPositions,
     unmatchedCount: totalUnmatched,
