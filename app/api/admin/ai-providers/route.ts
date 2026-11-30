@@ -1,10 +1,15 @@
+import { createDatabaseAdvisorySupervisor } from '../../../../lib/ai/database-supervisor';
+import { externalAiEnabled } from '../../../../lib/ai/database-runtime';
+import { buildRuntimeProvider } from '../../../../lib/ai/provider-runtime-factory';
+import type { Provider } from '../../../../lib/ai/gateway';
+
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { normalizeProviderId } from '../../../../lib/ai/provider-id';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
 import { pool, query } from '../../../../lib/db';
 import { validCsrf } from '../../../../lib/http';
-import { encryptApiKey, keyLast4 } from '../../../../lib/ai/key-encryption';
+import { encryptApiKey, decryptApiKey, keyLast4 } from '../../../../lib/ai/key-encryption';
 import { createAdvisorySupervisor } from '../../../../lib/ai/supervisor';
 import { isAllowedProviderEndpoint, requiresNewProviderKey } from '../../../../lib/ai/provider-security';
 
@@ -139,7 +144,7 @@ export async function GET() {
   }
 }
 
-async function loadOfflineAdvisory() {
+async function loadOfflineAdvisory(inspect = createAdvisorySupervisor()) {
   const result = await query<{
     closed: number; verified: number; missing_fill: boolean; trailing_without_tp1: boolean; heartbeat: string | null; active_unverified: number;
   }>(`WITH recent AS (
@@ -176,7 +181,7 @@ async function loadOfflineAdvisory() {
     FROM coverage`);
   const row = result.rows[0];
   if (!row) return null;
-  const inspect = createAdvisorySupervisor();
+
   const results = await Promise.all([
     inspect({
       kind: 'TRADE',
@@ -195,7 +200,16 @@ async function loadOfflineAdvisory() {
     inspect({ kind: 'WORKER_HEALTH', environment: 'DEMO', heartbeatMs: row.heartbeat ? Date.parse(row.heartbeat) : null,
       nowMs: Date.now(), maxAgeMs: 90_000 }),
   ]);
-  return { mode: 'OFFLINE' as const, sampled: row.closed, findings: results.flatMap(({ findings }) => findings) };
+  const explanations = results.flatMap(
+    result => result.explanation ? [result.explanation] : [],
+  );
+
+  return {
+    mode: explanations.length ? 'AI_ASSISTED' : 'OFFLINE',
+    sampled: row.closed,
+    findings: results.flatMap(({ findings }) => findings),
+    explanations,
+  };
 }
 
 /** POST — create a new provider config */
@@ -205,6 +219,57 @@ export async function POST(request: NextRequest) {
     if (!await validCsrf(request)) return NextResponse.json({ error: 'Invalid CSRF' }, { status: 403, headers: noStore });
 
     const body = await request.json() as unknown;
+    if (body && typeof body === 'object' &&
+        Object.keys(body).length === 1 &&
+        'action' in body &&
+        body.action === 'RUN_ADVISORY') {
+
+      if (!externalAiEnabled()) {
+        const advisory = await loadOfflineAdvisory();
+        return NextResponse.json(
+          { ok: true, advisory, externalEnabled: false },
+          { headers: noStore },
+        );
+      }
+
+      const rawCost =
+        process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD ?? '';
+
+      const providers: Provider[] = [];
+
+      const rows = await query<ProviderRow>(
+        `SELECT * FROM public.ai_provider_configs
+         WHERE enabled = true
+         ORDER BY priority ASC, id ASC LIMIT 10`,
+        [],
+      );
+
+      for (const row of rows.rows) {
+        if (!externalAiEnabled()) break;
+
+        try {
+          const provider = buildRuntimeProvider(
+            row,
+            decryptApiKey(row.api_key_encrypted),
+            rawCost,
+            { enabled: externalAiEnabled },
+          );
+
+          if (provider) providers.push(provider);
+        } catch {
+          // Invalid provider configuration remains unavailable.
+        }
+      }
+
+      const inspect = createDatabaseAdvisorySupervisor(providers);
+      const advisory = await loadOfflineAdvisory(inspect);
+
+      return NextResponse.json(
+        { ok: true, advisory, externalEnabled: externalAiEnabled() },
+        { headers: noStore },
+      );
+    }
+
     const parsed = providerSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: 'Validation failed', issues: parsed.error.flatten() }, { status: 400, headers: noStore });

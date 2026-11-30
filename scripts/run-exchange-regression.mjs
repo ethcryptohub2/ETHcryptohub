@@ -35,7 +35,7 @@ for (const [index, file] of files.entries()) {
   console.log(`[${index + 1}/${files.length}] ${file}`);
 
   const needsTsx =
-    file.endsWith('ai-runtime-batch13.test.mjs');
+    /ai-.*batch\d+\.test\.mjs$/.test(file);
 
   const args = [
     ...(needsTsx ? ['--import', 'tsx'] : []),
