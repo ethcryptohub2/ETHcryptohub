@@ -51,7 +51,12 @@ export function createAdvisorySupervisor(options: {
     // Construct a fresh allow-listed payload. Never send event objects, credentials, or order IDs.
     try {
       const result = await options.gateway.analyze(JSON.stringify({ kind: event.kind, findings }), validateExplanation);
-      return { findings, explanation: result.status === 'OK' ? result.value : null };
+      return {
+        findings,
+        explanation: result.status === 'OK' &&
+          options.allowProviderCalls?.()
+          ? result.value : null,
+      };
     } catch {
       return { findings, explanation: null };
     }

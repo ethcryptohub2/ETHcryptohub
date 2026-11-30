@@ -177,7 +177,7 @@ function ProviderCard({ provider, onEdit, onDelete, onTest, testingId }: {
         <button
           type="button"
           onClick={() => onTest(provider.id)}
-          disabled={isTesting || !provider.hasApiKey}
+          disabled={isTesting || !provider.enabled || !provider.hasApiKey}
           style={{
             padding: '5px 12px', fontSize: 12, borderRadius: 6,
             background: isTesting ? 'var(--surface-raised)' : '#3b82f6', color: '#fff',
@@ -190,9 +190,9 @@ function ProviderCard({ provider, onEdit, onDelete, onTest, testingId }: {
           style={{ padding: '5px 12px', fontSize: 12, borderRadius: 6, background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', cursor: 'pointer', fontWeight: 600 }}>
           Edit
         </button>
-        <button type="button" onClick={() => onDelete(provider.id)}
+        <button type="button" disabled={!provider.enabled} onClick={() => onDelete(provider.id)}
           style={{ padding: '5px 12px', fontSize: 12, borderRadius: 6, background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#ef4444', cursor: 'pointer', fontWeight: 600 }}>
-          Delete
+          Disable
         </button>
       </div>
     </div>
@@ -411,7 +411,7 @@ export function AdminAiControlCenter() {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       await load();
     } catch (e) {
-      setSaveError(e instanceof Error ? e.message : 'Delete failed');
+      setSaveError(e instanceof Error ? e.message : 'Disable failed');
     }
   }
 
@@ -445,9 +445,9 @@ export function AdminAiControlCenter() {
       {/* Status Summary */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 12, marginBottom: 20 }}>
         {[
-          { label: 'Active / Primary', count: activePrimary ? 1 : 0, color: '#10b981' },
-          { label: 'Standby (Enabled)', count: standby.length, color: '#3b82f6' },
-          { label: 'Offline / Disabled', count: offline.length, color: '#6b7280' },
+          { label: 'Preferred tested provider', count: activePrimary ? 1 : 0, color: '#10b981' },
+          { label: 'Other enabled providers', count: standby.length, color: '#3b82f6' },
+          { label: 'Disabled providers', count: offline.length, color: '#6b7280' },
         ].map(({ label, count, color }) => (
           <div key={label} style={{ background: 'var(--surface)', border: '1px solid var(--surface-border)', borderRadius: 8, padding: '12px 16px', textAlign: 'center' }}>
             <div style={{ fontSize: 24, fontWeight: 800, color }}>{count}</div>
@@ -517,8 +517,8 @@ export function AdminAiControlCenter() {
             <div key={p.id}>
               {confirmDeleteId === p.id && (
                 <div style={{ padding: '10px 14px', background: 'rgba(239,68,68,0.1)', border: '1px solid #ef4444', borderRadius: 7, marginBottom: 6, fontSize: 13, display: 'flex', gap: 10, alignItems: 'center' }}>
-                  <span style={{ color: '#ef4444', flex: 1 }}>Delete &quot;{p.providerName}&quot;? This cannot be undone.</span>
-                  <button type="button" onClick={() => handleDelete(p.id)} style={{ padding: '4px 12px', background: '#ef4444', color: '#fff', border: 'none', borderRadius: 5, cursor: 'pointer', fontWeight: 700, fontSize: 12 }}>Confirm Delete</button>
+                  <span style={{ color: '#ef4444', flex: 1 }}>Disable &quot;{p.providerName}&quot;? Configuration and usage history will be preserved.</span>
+                  <button type="button" onClick={() => handleDelete(p.id)} style={{ padding: '4px 12px', background: '#ef4444', color: '#fff', border: 'none', borderRadius: 5, cursor: 'pointer', fontWeight: 700, fontSize: 12 }}>Confirm Disable</button>
                   <button type="button" onClick={() => setConfirmDeleteId(null)} style={{ padding: '4px 10px', background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', borderRadius: 5, cursor: 'pointer', fontSize: 12 }}>Cancel</button>
                 </div>
               )}
