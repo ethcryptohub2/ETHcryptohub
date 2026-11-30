@@ -185,6 +185,24 @@ export async function reconcileBinanceDemoReporting(options: {
   force?: boolean;
   maxExecutionLimit?: number;
 } = {}): Promise<SyncResult> {
+
+  if (
+    process.env.SMARTEXIT_REPORTING_RECONCILIATION_PAUSED
+      !== 'false'
+  ) {
+    const checkpoint = await getSyncCheckpoint();
+
+    return {
+      ok: false,
+      syncedAt: checkpoint.syncedAt ?? '',
+      reconciledCount: checkpoint.reconciledCount,
+      openPositionsCount: checkpoint.openPositionsCount,
+      unmatchedCount: 0,
+      isStale: true,
+      staleReason: 'Financial reconciliation is paused for maintenance.',
+    };
+  }
+
   const _force = options.force;
   void _force;
   const startedAt = new Date().toISOString();
