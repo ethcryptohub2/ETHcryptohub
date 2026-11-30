@@ -9,6 +9,7 @@ import { BinanceFuturesError, isTradingEnvironment, testBinanceEnvironment } fro
 import { encryptCredential, isCredentialEncryptionConfigured } from '../../../lib/binance-credentials';
 import { query } from '../../../lib/db';
 import { validCsrf } from '../../../lib/http';
+import { requireLiveEligibility, LiveAccessError } from '../../../lib/live-trading-access';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -55,6 +56,9 @@ function blockedResponse(code: BlockedCode) {
 }
 
 function errorResponse(reason: unknown) {
+  if (reason instanceof LiveAccessError) {
+    return NextResponse.json({ code: reason.code, error: reason.message }, { status: reason.status, headers: noStore });
+  }
   if (reason instanceof AuthError) {
     return NextResponse.json({ error: reason.message }, { status: reason.status, headers: noStore });
   }
@@ -76,6 +80,7 @@ export async function GET(request: NextRequest) {
     const user = await requireUser();
     const requested = request.nextUrl.searchParams.get('environment') ?? 'DEMO';
     if (!isTradingEnvironment(requested)) return NextResponse.json({ error: 'Invalid Binance environment.' }, { status: 422 });
+    if (requested === 'LIVE') await requireLiveEligibility(user.id);
     if ('headers' in request && process.env.SMARTEXIT_BACKEND_URL?.trim()) {
       const { forwardRequestToBackend, shouldForwardToBackend } = await import('../../../lib/backend-proxy');
       if (shouldForwardToBackend()) {
@@ -120,6 +125,8 @@ export async function POST(request: NextRequest) {
   try {
     const user = await requireUser();
     if ('headers' in request && process.env.SMARTEXIT_BACKEND_URL?.trim()) {
+      const preview = await request.clone().json().catch(() => null);
+      if (preview?.environment === 'LIVE') await requireLiveEligibility(user.id);
       const { forwardRequestToBackend, shouldForwardToBackend } = await import('../../../lib/backend-proxy');
       if (shouldForwardToBackend()) {
         const rawBody = await request.text();
@@ -138,6 +145,7 @@ export async function POST(request: NextRequest) {
       });
     }
     const { action, environment } = parsed.data;
+    if (environment === 'LIVE') await requireLiveEligibility(user.id);
     const reason = await storageBlock(environment);
     if (reason) return blockedResponse(reason);
     if (action === 'test' && !isBinanceSignedReadAllowed(environment)) {

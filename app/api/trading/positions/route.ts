@@ -47,7 +47,7 @@ async function fetchDbActiveExecutions(userId: number, environment: string) {
   }
 }
 
-export async function GET(request: NextRequest) {
+export async function GET(request?: NextRequest) {
   try {
     const user = await requireUser();
     if (request && 'headers' in request && shouldForwardToBackend()) {
@@ -55,6 +55,11 @@ export async function GET(request: NextRequest) {
       if (forwarded) return forwarded;
     }
     const settings = await getTradingSettings(user.id);
+    if (settings.active_environment === 'LIVE') {
+      return Response.json({ error: 'Use the Binance Live account view for Live positions.' }, {
+        status: 403, headers: { 'Cache-Control': 'no-store' },
+      });
+    }
     const adapter = await createBinanceEnvironmentAdapter(user.id, settings.active_environment);
 
     const raw: unknown = await adapter.request('GET', '/fapi/v3/positionRisk');

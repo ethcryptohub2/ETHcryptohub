@@ -199,7 +199,13 @@ export async function createBinanceEnvironmentAdapter(userId: number, environmen
       method: 'GET' | 'POST' | 'DELETE',
       path: string,
       parameters: Record<string, string> = {},
-    ) => signedRequest<T>(baseUrl, method, path, parameters, credentials.apiKey, credentials.apiSecret),
+    ) => {
+      if (environment === 'LIVE' && method !== 'GET' && (
+        !tradingExecutionGate('LIVE') || process.env.BINANCE_FUTURES_LIVE_TRADING_ENABLED !== 'true'
+      )) throw new BinanceFuturesError('Binance Live mutations are disabled.', 403);
+      const transport: typeof fetch = (input, init) => fetch(input, { ...init, redirect: 'error' });
+      return signedRequest<T>(baseUrl, method, path, parameters, credentials.apiKey, credentials.apiSecret, transport);
+    },
     publicRequest: <T>(path: string) => publicRequest<T>(baseUrl, path),
   };
 }
@@ -233,6 +239,13 @@ export async function getFuturesBalance(userId: number, environment: TradingEnvi
 export async function testBinanceEnvironment(userId: number, environment: TradingEnvironment) {
   const adapter = await createBinanceEnvironmentAdapter(userId, environment);
   await adapter.request('GET', '/fapi/v3/account');
+  if (environment === 'LIVE') {
+    const config = z.object({ canTrade: z.boolean(), dualSidePosition: z.boolean() })
+      .safeParse(await adapter.request('GET', '/fapi/v1/accountConfig'));
+    if (!config.success || !config.data.canTrade || config.data.dualSidePosition) {
+      throw new BinanceFuturesError('Live Futures requires an eligible one-way account.', 422);
+    }
+  }
   return { connected: true, environment, ordersPlaced: false };
 }
 

@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { AuthError, requireUser } from '../../../../lib/auth';
 import { listUserExecutions } from '../../../../lib/trading-execution';
 import { EXCHANGE_IDS } from '../../../../lib/exchanges/types';
+import { LiveAccessError, requireLiveEligibility } from '../../../../lib/live-trading-access';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -27,10 +28,16 @@ export async function GET(request: NextRequest) {
     if (parsed.data.from && parsed.data.to && parsed.data.from > parsed.data.to) {
       return Response.json({ error: 'The start date must be on or before the end date.' }, { status: 422 });
     }
-    const data = await listUserExecutions(user.id, parsed.data);
+    let environment = parsed.data.environment;
+    if (environment === 'LIVE') await requireLiveEligibility(user.id);
+    if (environment === 'ALL') {
+      const access = await requireLiveEligibility(user.id).catch(() => null);
+      if (!access) environment = 'DEMO';
+    }
+    const data = await listUserExecutions(user.id, { ...parsed.data, environment });
     return Response.json({ data }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
-    const status = error instanceof AuthError ? error.status : 503;
+    const status = error instanceof AuthError || error instanceof LiveAccessError ? error.status : 503;
     return Response.json({ error: error instanceof Error ? error.message : 'Execution history is unavailable.' }, { status });
   }
 }

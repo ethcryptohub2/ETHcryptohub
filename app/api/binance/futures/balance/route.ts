@@ -5,15 +5,17 @@ import { BinanceFuturesError, getFuturesBalance, isTradingEnvironment } from '..
 import { isCredentialEncryptionConfigured } from '../../../../../lib/binance-credentials';
 import { assertExchangeFoundationReady, ExchangeFoundationBlockedError } from '../../../../../lib/exchanges/schema';
 import { query } from '../../../../../lib/db';
+import { requireLiveEligibility, LiveAccessError } from '../../../../../lib/live-trading-access';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const noStore = { 'Cache-Control': 'no-store' };
 
-export async function GET(request: NextRequest) {
+export async function GET(request?: NextRequest) {
   try {
     const user = await requireUser();
     const requested = request && 'nextUrl' in request ? request.nextUrl.searchParams.get('environment') : null;
+    if (requested === 'LIVE') await requireLiveEligibility(user.id);
     if (request && 'headers' in request && process.env.SMARTEXIT_BACKEND_URL?.trim()) {
       const { forwardRequestToBackend, shouldForwardToBackend } = await import('../../../../../lib/backend-proxy');
       if (shouldForwardToBackend()) {
@@ -43,6 +45,7 @@ export async function GET(request: NextRequest) {
         status: 422, headers: noStore,
       });
     }
+    if (environment === 'LIVE' && requested !== 'LIVE') await requireLiveEligibility(user.id);
     if (!isBinanceBalanceReadAllowed(environment)) {
       return Response.json({ code: 'SIGNED_READ_BLOCKED', error: 'Binance balance checks require separate approval.' }, {
         status: 503, headers: noStore,
@@ -51,7 +54,7 @@ export async function GET(request: NextRequest) {
     const data = await getFuturesBalance(user.id, environment);
     return Response.json({ data }, { headers: noStore });
   } catch (error) {
-    const status = error instanceof AuthError || error instanceof BinanceFuturesError ? error.status : 503;
+    const status = error instanceof AuthError || error instanceof BinanceFuturesError || error instanceof LiveAccessError ? error.status : 503;
     return Response.json(
       { error: error instanceof AuthError || error instanceof ExchangeFoundationBlockedError
         ? error.message : 'Binance Futures balance is unavailable.' },

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { BinanceFuturesError, createBinanceEnvironmentAdapter, getFuturesBalance, tradingExecutionGate, type TradingEnvironment } from './binance-futures';
+import { assertLiveAccess, assertLiveOrderSize, isLiveProtectionReconciliationEnabled, withLiveRiskReservation } from './live-trading-access';
 import { query } from './db';
 import {
   buildCloseAllAlgoOrderParameters,
@@ -254,6 +255,9 @@ function createCustomerBinanceLifecycle(
       },
       async closePositionAndVerify(candidate: ExecutionScope, execution: LifecycleExecution) {
         if (candidate.kind !== 'CUSTOMER') throw new BinanceFuturesError('Customer exchange adapter rejected a non-customer lifecycle scope.', 403);
+        if (candidate.environment === 'LIVE') {
+          return { closed: false, reason: 'Live closure requires exchange-side confirmation.' };
+        }
         const clientOrderId = execution.closeClientOrderId ?? `ec${candidate.executionId}`.slice(0, 36);
         if (options.preclaimedLockToken) {
           await query(
@@ -304,7 +308,7 @@ function createCustomerBinanceLifecycle(
           slOrderId: identifiers.stopAlgoId,
           tpOrderId: identifiers.tp3AlgoId,
           trailingOrderId: identifiers.trailingAlgoId,
-        }, reconcileLockToken ?? undefined);
+        }, reconcileLockToken ?? options.preclaimedLockToken);
       },
       async markClosed(candidate: ExecutionScope) {
         if (candidate.kind !== 'CUSTOMER') throw new BinanceFuturesError('Customer repository rejected a non-customer lifecycle scope.', 403);
@@ -480,7 +484,11 @@ async function getSymbolInfo(adapter: BinanceAdapter, symbol: string): Promise<S
 
 async function getMarkPrice(adapter: BinanceAdapter, symbol: string): Promise<number> {
   const raw: unknown = await adapter.publicRequest(`/fapi/v1/premiumIndex?symbol=${encodeURIComponent(symbol)}`);
-  const parsed = z.object({ markPrice: z.string().regex(/^\d+(?:\.\d+)?$/) }).safeParse(raw);
+  const parsed = z.object({ markPrice: z.string().regex(/^\d+(?:\.\d+)?$/), time: z.number().optional() }).safeParse(raw);
+  if (adapter.environment === 'LIVE' && (!parsed.success || parsed.data.time === undefined ||
+      Math.abs(Date.now() - parsed.data.time) > 5000)) {
+    throw new BinanceFuturesError('Binance Live mark price is stale.', 409);
+  }
   const markPrice = parsed.success ? Number(parsed.data.markPrice) : NaN;
   if (!Number.isFinite(markPrice) || markPrice <= 0) throw new BinanceFuturesError('Binance returned an invalid mark price.');
   return markPrice;
@@ -505,6 +513,7 @@ async function assertStrategyRiskLimits(
   const positions = z.array(z.object({
     symbol: z.string(),
     positionAmt: z.string().regex(/^-?\d+(?:\.\d+)?$/),
+    notional: z.string().regex(/^-?\d+(?:\.\d+)?$/).optional(),
   })).safeParse(positionsRaw);
   if (!positions.success) throw new BinanceFuturesError('Binance returned invalid account position data.');
   const openPositionCount = positions.data.filter((position) => Number(position.positionAmt) !== 0).length;
@@ -532,6 +541,11 @@ async function assertStrategyRiskLimits(
   if (!Number.isFinite(netRealized) || netRealized <= -dailyLossLimit) {
     throw new BinanceFuturesError('The strategy maximum daily loss has been reached.', 409);
   }
+  return {
+    netRealized,
+    positions: positions.data.filter((position) => Number(position.positionAmt) !== 0)
+      .map((position) => ({ symbol: position.symbol, notional: Math.abs(Number(position.notional)) })),
+  };
 }
 
 async function resolveActualFill(
@@ -959,6 +973,10 @@ export async function executeSignal(
   confirmation?: ExecutionConfirmation,
 ) {
   if (!tradingExecutionGate(environment)) throw new BinanceFuturesError('Order placement is locked until this environment is verified and explicitly authorized by the deployment operator.', 403);
+  if (environment === 'LIVE') {
+    const signalForPolicy = await getSignal(signalId);
+    await assertLiveAccess(userId, environment, mode, signalForPolicy.scanner_type === 'HIGH_RISK' ? 'HIGH_RISK' : 'STANDARD');
+  }
   await assertEmergencyStopClear(userId, environment);
   const signal = await getSignal(signalId);
   const strategy = strategyForSignal(signal.scanner_type);
@@ -982,8 +1000,7 @@ export async function executeSignal(
   const stopClientAlgoId = `ehs${randomUUID().replaceAll('-', '')}`.slice(0, 36);
   const targetClientAlgoId = `eht${randomUUID().replaceAll('-', '')}`.slice(0, 36);
   const trailingClientAlgoId = `etr${randomUUID().replaceAll('-', '')}`.slice(0, 36);
-  const inserted = await query<{ id: string }>(
-    `INSERT INTO public.trade_executions (
+  const insertSql = `INSERT INTO public.trade_executions (
        user_id, signal_id, exchange, environment, strategy, symbol, side, entry_price, quantity, notional_usdt,
        leverage, stop_loss, take_profit, tp1_price, tp2_price, tp3_price, trailing_percent,
        protection_status, client_order_id, sl_client_algo_id, tp_client_algo_id,
@@ -992,14 +1009,35 @@ export async function executeSignal(
                'PENDING', $16, $17, $18, $19, 'EXECUTING', $20::TEXT,
                CASE WHEN $20::TEXT = 'CONFIRM' THEN NOW() ELSE NULL END)
      ON CONFLICT (user_id, signal_id, exchange, environment) DO NOTHING
-     RETURNING id::TEXT`,
-    [
+     RETURNING id::TEXT`;
+  const insertValues = [
       userId, signal.id, environment, strategy, signal.symbol, signal.side, signal.entry_price, prepared.quantity,
       prepared.notionalUsdt, prepared.leverage, prepared.stopPrice, prepared.targetPrice,
       prepared.tp1Price ?? signal.tp1, prepared.tp2Price ?? signal.tp2, prepared.targetPrice ?? signal.tp3, clientOrderId, stopClientAlgoId, targetClientAlgoId,
       trailingClientAlgoId, mode,
-    ],
-  );
+  ];
+  const inserted = environment === 'LIVE' ? await (async () => {
+    const observedAt = Date.now();
+    const balance = await getFuturesBalance(userId, 'LIVE');
+    const [account, mark] = await Promise.all([
+      assertStrategyRiskLimits(prepared.adapter, profile, Number(balance.walletBalance)),
+      getMarkPrice(prepared.adapter, signal.symbol),
+    ]);
+    const access = await assertLiveAccess(userId, 'LIVE', mode, signal.scanner_type);
+    if (!access) throw new BinanceFuturesError('Live authorization is required.', 403);
+    const notional = Math.max(Number(prepared.notionalUsdt), mark * Number(prepared.quantity));
+    assertLiveOrderSize(access, {
+      leverage: prepared.leverage, notional, quantity: Number(prepared.quantity), mark,
+      stop: Number(prepared.stopPrice), wallet: Number(balance.walletBalance),
+    });
+    // Keep the conservative amount in the existing durable reservation.
+    insertValues[8] = notional.toFixed(8);
+    return withLiveRiskReservation(userId, {
+      observedAt, positions: account.positions, availableMargin: Number(balance.availableBalance),
+      dailyPnl: account.netRealized,
+      order: { symbol: signal.symbol, notional, margin: notional / prepared.leverage },
+    }, (client) => client.query<{ id: string }>(insertSql, insertValues));
+  })() : await query<{ id: string }>(insertSql, insertValues);
   const executionId = inserted.rows[0]?.id;
   if (!executionId) throw new BinanceFuturesError('This signal already has an execution record and cannot be submitted again.', 409);
 
@@ -1033,11 +1071,22 @@ export async function executeSignal(
       throw new BinanceFuturesError('Existing conditional orders must be reviewed before trading this pair.', 409);
     }
 
-    const leverage = await adapter.request<unknown>(
-      'POST', '/fapi/v1/leverage', { symbol: signal.symbol, leverage: String(prepared.leverage) },
-    );
-    if (z.object({ leverage: z.number().int().positive() }).parse(leverage).leverage !== prepared.leverage) {
-      throw new BinanceFuturesError('Binance did not confirm the requested leverage.');
+    const leverageSchema = z.object({ leverage: z.number().int().positive() });
+    if (environment === 'LIVE') {
+      const configuration = z.array(leverageSchema.extend({ symbol: z.string() })).parse(
+        await adapter.request('GET', '/fapi/v1/symbolConfig', { symbol: signal.symbol }),
+      );
+      const symbolConfig = configuration.find((item) => item.symbol === signal.symbol);
+      if (symbolConfig?.leverage !== prepared.leverage) {
+        throw new BinanceFuturesError('Configure the approved leverage on Binance before submitting this Live entry.', 409);
+      }
+    } else {
+      const leverage = await adapter.request(
+        'POST', '/fapi/v1/leverage', { symbol: signal.symbol, leverage: String(prepared.leverage) },
+      );
+      if (leverageSchema.parse(leverage).leverage !== prepared.leverage) {
+        throw new BinanceFuturesError('Binance did not confirm the requested leverage.');
+      }
     }
 
     const [currentSignal, currentProfile] = await Promise.all([
@@ -1050,7 +1099,31 @@ export async function executeSignal(
     ) {
       throw new BinanceFuturesError('Signal or trading authorization changed before order placement. No order was submitted.', 409);
     }
-    await assertStrategyRiskLimits(adapter, currentProfile, Number((await getFuturesBalance(userId, environment)).walletBalance));
+    const observedAt = Date.now();
+    const dispatchBalance = await getFuturesBalance(userId, environment);
+    const account = await assertStrategyRiskLimits(adapter, currentProfile, Number(dispatchBalance.walletBalance));
+    if (environment === 'LIVE') {
+      const mark = await getMarkPrice(adapter, signal.symbol);
+      const access = await assertLiveAccess(userId, 'LIVE', mode, signal.scanner_type);
+      if (!access) throw new BinanceFuturesError('Live authorization is required.', 403);
+      assertLiveOrderSize(access, {
+        leverage: prepared.leverage, notional: Number(prepared.notionalUsdt),
+        quantity: Number(prepared.quantity), mark, stop: Number(prepared.stopPrice),
+        wallet: Number(dispatchBalance.walletBalance),
+      });
+      const notional = Number(insertValues[8]);
+      if (mark * Number(prepared.quantity) > notional ||
+          (signal.side === 'LONG' ? Number(prepared.stopPrice) >= mark : Number(prepared.stopPrice) <= mark)) {
+        throw new BinanceFuturesError('Live entry moved outside its risk reservation.', 409);
+      }
+      await withLiveRiskReservation(userId, {
+        observedAt, positions: account.positions, dailyPnl: account.netRealized,
+        availableMargin: Number(dispatchBalance.availableBalance),
+        order: { symbol: signal.symbol, notional, margin: notional / prepared.leverage },
+      }, async () => undefined, executionId);
+      await assertEmergencyStopClear(userId, 'LIVE');
+      await assertLiveAccess(userId, 'LIVE', mode, signal.scanner_type);
+    }
 
     let order: unknown;
     try {
@@ -1271,6 +1344,18 @@ export async function executeSignal(
 }
 
 export async function reconcileBinanceDemoProtection(limit = 10) {
+  return reconcileBinanceProtection('DEMO', limit);
+}
+
+export async function reconcileBinanceLiveProtection(limit = 10) {
+  if (!isLiveProtectionReconciliationEnabled()) {
+    throw new BinanceFuturesError('Live protection reconciliation is disabled.', 403);
+  }
+  // Existing positions remain eligible for protection after entry permissions are revoked.
+  return reconcileBinanceProtection('LIVE', limit);
+}
+
+async function reconcileBinanceProtection(environment: TradingEnvironment, limit: number) {
   await assertStrategySchemaReady();
   const pending = await query<{
     id: string;
@@ -1300,12 +1385,12 @@ export async function reconcileBinanceDemoProtection(limit = 10) {
            sl_order_id, tp_order_id, trailing_order_id, sl_client_algo_id,
            tp_client_algo_id, trailing_client_algo_id, exit_client_order_id
        FROM public.trade_executions
-      WHERE exchange = 'BINANCE' AND environment = 'DEMO'
+      WHERE exchange = 'BINANCE' AND environment = $2
         AND execution_status IN ('EXECUTING', 'ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED')
         AND (reconcile_lock_until IS NULL OR reconcile_lock_until < NOW())
       ORDER BY created_at
       LIMIT $1`,
-    [Math.max(1, Math.min(25, Math.trunc(limit)))],
+    [Math.max(1, Math.min(25, Math.trunc(limit))), environment],
   );
   const results: Array<{ id: string; status: string; message?: string }> = [];
   for (const execution of pending.rows) {
@@ -1315,26 +1400,30 @@ export async function reconcileBinanceDemoProtection(limit = 10) {
           SET reconcile_lock_until = NOW() + INTERVAL '75 seconds',
               reconcile_lock_token = $2::UUID
         WHERE id = $1 AND user_id = $3 AND strategy = $4
-          AND exchange = 'BINANCE' AND environment = 'DEMO'
+          AND exchange = 'BINANCE' AND environment = $5
           AND (reconcile_lock_until IS NULL OR reconcile_lock_until < NOW())
         RETURNING id::TEXT`,
-      [execution.id, lockToken, execution.user_id, execution.strategy],
+      [execution.id, lockToken, execution.user_id, execution.strategy, environment],
     );
     if (!claimed.rows[0]) continue;
 
     try {
-      const adapter = await createBinanceEnvironmentAdapter(execution.user_id, 'DEMO');
+      const adapter = await createBinanceEnvironmentAdapter(execution.user_id, environment);
       const protection = createBinanceProtectionExchange(adapter);
       let entryFullyFilled = execution.execution_status !== 'EXECUTING';
+      let recoveredLiveFill: { quantity: string; averagePrice: string; orderId: string } | null = null;
       if (execution.execution_status === 'EXECUTING') {
         let entryRaw: unknown = await adapter.request('GET', '/fapi/v1/order', {
           symbol: execution.symbol,
           origClientOrderId: execution.client_order_id,
         });
-        let entryOrder = z.object({
+        const entrySchema = z.object({
           orderId: z.union([z.number(), z.string()]),
           status: z.string(),
-        }).parse(entryRaw);
+          executedQty: z.string().regex(/^\d+(?:\.\d+)?$/).optional(),
+          avgPrice: z.string().regex(/^\d+(?:\.\d+)?$/).optional(),
+        });
+        let entryOrder = entrySchema.parse(entryRaw);
         if (entryOrder.status === 'NEW' || entryOrder.status === 'PARTIALLY_FILLED') {
           try {
             await adapter.request('DELETE', '/fapi/v1/order', {
@@ -1348,10 +1437,7 @@ export async function reconcileBinanceDemoProtection(limit = 10) {
             symbol: execution.symbol,
             origClientOrderId: execution.client_order_id,
           });
-          entryOrder = z.object({
-            orderId: z.union([z.number(), z.string()]),
-            status: z.string(),
-          }).parse(entryRaw);
+          entryOrder = entrySchema.parse(entryRaw);
           if (entryOrder.status === 'NEW' || entryOrder.status === 'PARTIALLY_FILLED') {
             throw new BinanceFuturesError(`Entry order ${execution.client_order_id} remains open after recovery cancellation; no new entry was submitted.`);
           }
@@ -1360,15 +1446,31 @@ export async function reconcileBinanceDemoProtection(limit = 10) {
           throw new BinanceFuturesError(`Entry order ${execution.client_order_id} has unrecognized state ${entryOrder.status}.`);
         }
         entryFullyFilled = entryOrder.status === 'FILLED';
-        if (entryFullyFilled) {
+        if (environment === 'LIVE') {
+          const quantity = Number(entryOrder.executedQty);
+          if (!Number.isFinite(quantity) || quantity < 0 ||
+              (entryOrder.status === 'FILLED' && quantity === 0) ||
+              quantity > Number(execution.quantity) ||
+              (quantity > 0 && !(Number(entryOrder.avgPrice) > 0))) {
+            throw new BinanceFuturesError('Live recovery could not verify the terminal entry fill.');
+          }
+          if (quantity > 0) {
+            recoveredLiveFill = {
+              quantity: entryOrder.executedQty!,
+              averagePrice: entryOrder.avgPrice!,
+              orderId: String(entryOrder.orderId),
+            };
+            entryFullyFilled = true;
+          }
+        } else if (entryFullyFilled) {
           const entryRecovered = await query(
             `UPDATE public.trade_executions
                 SET execution_status = 'ENTRY_FILLED', updated_at = NOW()
               WHERE id = $1 AND user_id = $3 AND strategy = $4
-                AND exchange = 'BINANCE' AND environment = 'DEMO'
+                AND exchange = 'BINANCE' AND environment = $5
                 AND reconcile_lock_token = $2::UUID
               RETURNING id::TEXT`,
-            [execution.id, lockToken, execution.user_id, execution.strategy],
+            [execution.id, lockToken, execution.user_id, execution.strategy, environment],
           );
           if (!entryRecovered.rows[0]) throw new BinanceFuturesError('Execution scope or reconciliation lease changed during entry recovery.', 409);
         }
@@ -1376,6 +1478,25 @@ export async function reconcileBinanceDemoProtection(limit = 10) {
       const position = await protection.getPosition(execution.symbol);
       const amount = Number(position.amount);
       if (!Number.isFinite(amount)) throw new BinanceFuturesError('Binance returned an invalid position quantity during protection reconciliation.');
+      if (recoveredLiveFill) {
+        const expected = Number(recoveredLiveFill.quantity) * (execution.side === 'LONG' ? 1 : -1);
+        if (amount !== 0 && amount !== expected) {
+          throw new BinanceFuturesError('Live position does not match the verified entry fill; protection was retained.');
+        }
+        const recovered = await query(
+          `UPDATE public.trade_executions
+              SET execution_status = 'ENTRY_FILLED', quantity = $6::NUMERIC,
+                  actual_fill_price = $7::NUMERIC, binance_order_id = $8, updated_at = NOW()
+            WHERE id = $1 AND user_id = $3 AND strategy = $4 AND environment = $5
+              AND exchange = 'BINANCE' AND reconcile_lock_token = $2::UUID
+              AND reconcile_lock_until > NOW()
+            RETURNING id::TEXT`,
+          [execution.id, lockToken, execution.user_id, execution.strategy, environment,
+            recoveredLiveFill.quantity, recoveredLiveFill.averagePrice, recoveredLiveFill.orderId],
+        );
+        if (!recovered.rows[0]) throw new BinanceFuturesError('Live entry recovery lost its reconciliation lease.', 409);
+        execution.quantity = recoveredLiveFill.quantity;
+      }
 
       const protectionIds = [
         execution.sl_order_id,
@@ -1410,8 +1531,9 @@ export async function reconcileBinanceDemoProtection(limit = 10) {
       }
 
       const markRaw: unknown = await adapter.publicRequest(`/fapi/v1/premiumIndex?symbol=${encodeURIComponent(execution.symbol)}`);
-      const parsedMark = z.object({ markPrice: z.string().regex(/^\d+(?:\.\d+)?$/) }).safeParse(markRaw);
-      if (!parsedMark.success || Number(parsedMark.data.markPrice) <= 0) {
+      const parsedMark = z.object({ markPrice: z.string().regex(/^\d+(?:\.\d+)?$/), time: z.number().optional() }).safeParse(markRaw);
+      if (!parsedMark.success || Number(parsedMark.data.markPrice) <= 0 ||
+          (environment === 'LIVE' && Math.abs(Date.now() - (parsedMark.data.time ?? 0)) > 5000)) {
         throw new BinanceFuturesError('Binance returned an invalid mark price during protection reconciliation.');
       }
 
@@ -1424,7 +1546,7 @@ export async function reconcileBinanceDemoProtection(limit = 10) {
         kind: 'CUSTOMER',
         userId: execution.user_id,
         strategy: execution.strategy,
-        environment: 'DEMO',
+        environment,
         executionId: execution.id,
       };
       const lifecycleExecution: LifecycleExecution = {
@@ -1451,6 +1573,25 @@ export async function reconcileBinanceDemoProtection(limit = 10) {
         () => undefined,
         { preclaimedLockToken: lockToken },
       );
+      if (environment === 'LIVE' && (recoveredLiveFill || execution.execution_status === 'ENTRY_FILLED') &&
+          !execution.sl_order_id && !execution.tp_order_id && !execution.trailing_order_id) {
+        if (amount !== Number(execution.quantity) * (execution.side === 'LONG' ? 1 : -1)) {
+          throw new BinanceFuturesError('Live protection requires the exact recovered position quantity.');
+        }
+        if (!execution.sl_client_algo_id || !execution.tp_client_algo_id || !execution.trailing_client_algo_id) {
+          throw new BinanceFuturesError('Live recovery is missing stable protection identifiers.');
+        }
+        const lease = await query(
+          `SELECT 1 FROM public.trade_executions WHERE id = $1 AND user_id = $2
+            AND exchange = 'BINANCE' AND environment = 'LIVE' AND reconcile_lock_token = $3::UUID
+            AND reconcile_lock_until > NOW()`,
+          [execution.id, execution.user_id, lockToken],
+        );
+        if (!lease.rows[0]) throw new BinanceFuturesError('Live protection recovery lost its reconciliation lease.', 409);
+        await lifecycle.protectOpenedPosition(scope, lifecycleExecution);
+        results.push({ id: execution.id, status: 'PROTECTED' });
+        continue;
+      }
       const reconciled = await lifecycle.reconcile(scope, lifecycleExecution, {
         tp1Reached: hasReachedTarget(execution.side, markPrice, execution.tp1_price),
         tp2Reached: hasReachedTarget(execution.side, markPrice, execution.tp2_price),

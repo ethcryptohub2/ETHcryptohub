@@ -12,6 +12,7 @@ import { AdminScalping } from './scalping';
 import { AdminSignalManagement } from './signal-management';
 import { AdminNewsSettings } from './news-settings';
 import { AdminWorkerDashboard } from './worker-dashboard';
+import { AdminLiveTradingAccess } from './live-trading-access';
 import { AdminAiControlCenter } from './ai-control-center';
 
 export const dynamic = 'force-dynamic';
@@ -98,6 +99,7 @@ export default async function AdminPage() {
         <AdminSignalManagement />
         <AdminMarketResearch />
         <AdminMarketData />
+        <AdminLiveTradingAccess />
         <AdminUsers />
       </div>
     </main>

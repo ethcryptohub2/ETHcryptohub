@@ -12,6 +12,8 @@ function isApprovedForEnvironment(
   environment: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
+  if (environment === 'LIVE') return env[explicitFlag.replace('SMARTEXIT_BINANCE_', 'SMARTEXIT_BINANCE_LIVE_')] === 'true';
+  if (environment !== 'DEMO') return false;
   if (isStagingDemoTarget(env)) {
     return environment === 'DEMO';
   }
