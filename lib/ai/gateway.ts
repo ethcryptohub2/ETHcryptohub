@@ -139,6 +139,10 @@ export function createAiGateway(
         let value: T;
         try { value = validate(response); }
         catch { throw new ProviderFailure('INVALID_OUTPUT'); }
+        if (!options.enabled()) {
+          controller.abort();
+          return { status: 'DISABLED' as const, attempts };
+        }
         state.failures = 0;
         state.blockedUntil = 0;
         return {
@@ -151,12 +155,31 @@ export function createAiGateway(
           attempts,
         };
       } catch (error) {
+        if (!options.enabled()) {
+          controller.abort();
+          return { status: 'DISABLED' as const, attempts };
+        }
         const failure = error instanceof ProviderFailure ? error : new ProviderFailure('NETWORK');
         attempts.push({ provider: provider.id, failure: failure.kind });
         state.failures++;
         const delay = Number.isFinite(failure.retryAfterMs) ? Math.max(0, failure.retryAfterMs) : 0;
-        if (failure.kind === 'RATE_LIMIT') state.rateLimitedUntil = now() + Math.max(delay, provider.cooldownMs);
-        if (state.failures >= provider.failuresBeforeOpen) state.blockedUntil = now() + provider.cooldownMs;
+        const failedAt = now();
+        if (!Number.isSafeInteger(failedAt) ||
+            failedAt < 0 || failedAt > 8640000000000000) {
+          return { status: 'UNAVAILABLE' as const, attempts };
+        }
+        if (failure.kind === 'RATE_LIMIT') {
+          state.rateLimitedUntil = Math.min(
+            Number.MAX_SAFE_INTEGER,
+            failedAt + Math.max(delay, provider.cooldownMs),
+          );
+        }
+        if (state.failures >= provider.failuresBeforeOpen) {
+          state.blockedUntil = Math.min(
+            Number.MAX_SAFE_INTEGER,
+            failedAt + provider.cooldownMs,
+          );
+        }
       } finally {
         clearTimeout(timer);
         state.inFlight = false;

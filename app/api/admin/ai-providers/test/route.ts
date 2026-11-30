@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
 const noStore = { 'Cache-Control': 'no-store' };
 
 const testSchema = z.object({
-  providerId: z.number().int().positive(),
+  providerId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 }).strict();
 
 type ProviderRow = {
@@ -115,10 +115,18 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ ok: false, status: 'UNSUPPORTED_TYPE', message: `Provider type ${provider.provider_type} test not implemented` }, { headers: noStore });
       }
 
-      const reservedHour = await reserveProviderTest(provider.id);
+      const reservedHour = await reserveProviderTest(parsed.data.providerId);
       if (!reservedHour) {
         return NextResponse.json({ ok: false, status: 'BUDGET_UNAVAILABLE', message: 'Provider is disabled or its test spending allowance is unavailable.' }, { status: 429, headers: noStore });
       }
+      if (process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED !== 'true') {
+        return NextResponse.json({
+          ok: false,
+          status: 'EXTERNAL_AI_DISABLED',
+          message: 'External AI calls are disabled.',
+        }, { status: 403, headers: noStore });
+      }
+
       const resp = await fetch(testUrl, { method: 'POST', headers: testHeaders, body: testBody, signal, redirect: 'error' })
         .catch(() => null);
       const latencyMs = Date.now() - startMs;

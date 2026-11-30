@@ -14,7 +14,7 @@
     "worker:demo:safe": "node --import tsx scripts/demo-trading-worker.mjs --safe-mode",
     "typecheck": "tsc --noEmit",
     "lint": "eslint app lib",
-    "test:exchanges": "node --test lib/exchanges/*.test.mjs lib/*.test.mjs lib/intelligence/*.test.mjs scripts/*.test.mjs",
+    "test:exchanges": "node scripts/run-exchange-regression.mjs",
     "test:intelligence": "node --test lib/intelligence/*.test.mjs",
     "replay:intelligence": "node scripts/replay-intelligence.mjs",
     "setup:test-auth": "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts\\auth-e2e.ps1 -Mode setup",

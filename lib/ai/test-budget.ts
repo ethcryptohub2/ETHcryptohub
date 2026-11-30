@@ -4,6 +4,7 @@ export async function reserveProviderBudget(providerId: number, raw: string) {
   if (!Number.isSafeInteger(providerId) || providerId < 1) return null;
   if (!/^\d{1,4}\.\d{4}$/.test(raw) || Number(raw) <= 0) return null;
   const db = await pool().connect();
+  let discard = false;
   try {
     await db.query('BEGIN');
     await db.query("SET LOCAL lock_timeout = '3s'");
@@ -14,17 +15,20 @@ export async function reserveProviderBudget(providerId: number, raw: string) {
       return null;
     }
     const result = await db.query<{ period_hour: Date }>(
-      `INSERT INTO public.ai_provider_usage (provider_id, period_hour, requests_total, estimated_cost_usd)
-       SELECT c.id, date_trunc('hour', NOW(), 'UTC'), 1, $2::numeric
-       FROM public.ai_provider_configs c
+      `WITH budget_clock AS (
+         SELECT clock_timestamp() AS current_time
+       )
+       INSERT INTO public.ai_provider_usage (provider_id, period_hour, requests_total, estimated_cost_usd)
+       SELECT c.id, date_trunc('hour', bc.current_time, 'UTC'), 1, $2::numeric
+       FROM public.ai_provider_configs c CROSS JOIN budget_clock bc
        WHERE c.id = $1 AND c.enabled
          AND c.daily_request_limit > (
            SELECT COALESCE(SUM(requests_total), 0) FROM public.ai_provider_usage
-           WHERE provider_id = c.id AND period_hour >= date_trunc('day', NOW(), 'UTC')
+           WHERE provider_id = c.id AND period_hour >= date_trunc('day', bc.current_time, 'UTC')
          )
          AND c.monthly_cost_limit_usd >= $2::numeric + (
            SELECT COALESCE(SUM(estimated_cost_usd), 0) FROM public.ai_provider_usage
-           WHERE provider_id = c.id AND period_hour >= date_trunc('month', NOW(), 'UTC')
+           WHERE provider_id = c.id AND period_hour >= date_trunc('month', bc.current_time, 'UTC')
          )
        ON CONFLICT (provider_id, period_hour) DO UPDATE SET
          requests_total = ai_provider_usage.requests_total + 1,
@@ -35,10 +39,12 @@ export async function reserveProviderBudget(providerId: number, raw: string) {
     await db.query('COMMIT');
     return result.rows[0]?.period_hour ?? null;
   } catch (error) {
-    await db.query('ROLLBACK');
+    await db.query('ROLLBACK').catch(() => {
+      discard = true;
+    });
     throw error;
   } finally {
-    db.release();
+    db.release(discard);
   }
 }
 
