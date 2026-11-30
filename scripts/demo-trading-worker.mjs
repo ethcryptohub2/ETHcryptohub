@@ -280,18 +280,9 @@ export async function executeBusinessTick(environment, options = {}) {
       }
     }
 
-    // Reporting reconciliation requires explicit write approval.
-    if (!safeMode &&
-        process.env.SMARTEXIT_DEMO_REPORTING_WRITES_APPROVED === 'true') {
-      try {
-        const reportingMod = await import('../lib/trade-performance-reconciliation.ts');
-        if (typeof reportingMod.reconcileBinanceDemoReporting === 'function') {
-          await reportingMod.reconcileBinanceDemoReporting({ force: false });
-        }
-      } catch (recErr) {
-        console.warn('[Worker] Trade performance reporting reconciliation notice:', recErr instanceof Error ? recErr.message : recErr);
-      }
-    }
+    // Financial reporting reconciliation is deliberately
+    // isolated from the standalone trading worker.
+    // Use the explicitly authorized Admin reconciliation route.
 
     const durationMs = typeof scanResult.durationMs === 'number' ? scanResult.durationMs : Date.now() - startedMs;
     return {
