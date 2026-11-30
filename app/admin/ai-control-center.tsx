@@ -7,6 +7,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { AiAgentManagement } from './ai-agent-management';
 
 const PROVIDER_TYPES = ['OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER', 'OLLAMA', 'CUSTOM'] as const;
 type ProviderType = typeof PROVIDER_TYPES[number];
@@ -421,6 +422,7 @@ export function AdminAiControlCenter() {
   return (
     <div id="ai-control-center" style={{ maxWidth: 900, margin: '0 auto' }}>
       <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>🤖 AI Control Center</h2>
+      <AiAgentManagement providers={providers} />
       <section aria-label="Offline advisory supervisor">
         <h3>Offline advisory supervisor</h3>
         {advisory ? (

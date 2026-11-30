@@ -13,6 +13,7 @@ export class ProviderFailure extends Error {
 
 export type Provider = {
   id: ProviderId;
+  configurationId?: number;
   model: string;
   enabled: boolean;
   priority: number;
@@ -35,20 +36,33 @@ type State = {
 
 export function createAiGateway(
   providers: readonly Provider[],
-  options: { enabled: () => boolean; now?: () => number },
+  options: {
+    enabled: () => boolean;
+    now?: () => number;
+    reserveDurable?: (provider: Provider) => Promise<boolean>;
+    requireDurableBudget?: boolean;
+  },
 ) {
   const now = options.now ?? Date.now;
   const ordered = [...providers].sort((a, b) => a.priority - b.priority);
-  const states = new Map<ProviderId, State>();
+  const states = new Map<string, State>();
+  const identity = (provider: Provider): string =>
+    provider.configurationId === undefined
+      ? provider.id
+      : `config:${provider.configurationId}`;
   for (const provider of ordered) {
     const limits = [provider.timeoutMs, provider.cooldownMs, provider.failuresBeforeOpen,
       provider.dailyRequestLimit, provider.dailyCostMicros, provider.monthlyCostMicros, provider.requestCostMicros];
-    if (states.has(provider.id) || !provider.model.trim() || !Number.isFinite(provider.priority) ||
+    if ((provider.configurationId !== undefined &&
+         (!Number.isSafeInteger(provider.configurationId) ||
+          provider.configurationId < 1)) ||
+        states.has(identity(provider)) ||
+        !provider.model.trim() || !Number.isFinite(provider.priority) ||
         limits.some((value) => !Number.isSafeInteger(value) || value < 0) ||
         provider.timeoutMs === 0 || provider.timeoutMs > 60_000 || provider.failuresBeforeOpen === 0) {
       throw new Error('Invalid AI provider configuration.');
     }
-    states.set(provider.id, { failures: 0, blockedUntil: 0, inFlight: false, rateLimitedUntil: 0 });
+    states.set(identity(provider), { failures: 0, blockedUntil: 0, inFlight: false, rateLimitedUntil: 0 });
   }
 
   function reserve(provider: Provider, state: State, timestamp: number) {
@@ -74,7 +88,7 @@ export function createAiGateway(
     if (!input.trim() || input.length > 16_000) return { status: 'INVALID_INPUT' as const, attempts };
     for (const provider of ordered) {
       if (!options.enabled()) return { status: 'DISABLED' as const, attempts };
-      const state = states.get(provider.id)!;
+      const state = states.get(identity(provider))!;
       const timestamp = now();
       if (!Number.isSafeInteger(timestamp) ||
           timestamp < 0 || timestamp > 8640000000000000) {
@@ -83,6 +97,24 @@ export function createAiGateway(
       if (!provider.enabled || state.inFlight || timestamp < Math.max(state.blockedUntil, state.rateLimitedUntil) ||
           !reserve(provider, state, timestamp)) continue;
       state.inFlight = true;
+      if (options.requireDurableBudget || options.reserveDurable) {
+        let admitted = false;
+        try {
+          admitted = Boolean(
+            options.reserveDurable &&
+            await options.reserveDurable(provider)
+          );
+        } catch {
+          admitted = false;
+        }
+        if (!admitted || !options.enabled()) {
+          state.inFlight = false;
+          if (!options.enabled()) {
+            return { status: 'DISABLED' as const, attempts };
+          }
+          continue;
+        }
+      }
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -109,7 +141,15 @@ export function createAiGateway(
         catch { throw new ProviderFailure('INVALID_OUTPUT'); }
         state.failures = 0;
         state.blockedUntil = 0;
-        return { status: 'OK' as const, provider: provider.id, model: provider.model, value, attempts };
+        return {
+          status: 'OK' as const,
+          provider: provider.id,
+          ...(provider.configurationId === undefined
+            ? {} : { configurationId: provider.configurationId }),
+          model: provider.model,
+          value,
+          attempts,
+        };
       } catch (error) {
         const failure = error instanceof ProviderFailure ? error : new ProviderFailure('NETWORK');
         attempts.push({ provider: provider.id, failure: failure.kind });
@@ -126,9 +166,10 @@ export function createAiGateway(
   }
 
   function status() {
-    return ordered.map(({ id, model, enabled }) => {
-      const state = states.get(id)!;
-      return { id, model, enabled, failures: state.failures, blockedUntil: state.blockedUntil,
+    return ordered.map(provider => {
+      const { id, model, enabled, configurationId } = provider;
+      const state = states.get(identity(provider))!;
+      return { id, model, enabled, ...(configurationId === undefined ? {} : { configurationId }), failures: state.failures, blockedUntil: state.blockedUntil,
         rateLimitedUntil: state.rateLimitedUntil, dailyUsage: state.day && { ...state.day },
         monthlyUsage: state.month && { ...state.month } };
     });

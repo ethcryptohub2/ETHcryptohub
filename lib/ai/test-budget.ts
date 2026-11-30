@@ -1,11 +1,13 @@
 import { pool } from '../db';
 
-export async function reserveProviderTest(providerId: number) {
-  const raw = process.env.SMARTEXIT_AI_TEST_MAX_COST_USD ?? '';
+export async function reserveProviderBudget(providerId: number, raw: string) {
+  if (!Number.isSafeInteger(providerId) || providerId < 1) return null;
   if (!/^\d{1,4}\.\d{4}$/.test(raw) || Number(raw) <= 0) return null;
   const db = await pool().connect();
   try {
     await db.query('BEGIN');
+    await db.query("SET LOCAL lock_timeout = '3s'");
+    await db.query("SET LOCAL statement_timeout = '5s'");
     const config = await db.query('SELECT id FROM public.ai_provider_configs WHERE id = $1 AND enabled FOR UPDATE', [providerId]);
     if (!config.rowCount) {
       await db.query('ROLLBACK');
@@ -38,4 +40,23 @@ export async function reserveProviderTest(providerId: number) {
   } finally {
     db.release();
   }
+}
+
+
+export async function reserveProviderTest(providerId: number) {
+  return reserveProviderBudget(
+    providerId,
+    process.env.SMARTEXIT_AI_TEST_MAX_COST_USD ?? '',
+  );
+}
+
+export async function reserveProviderRuntime(providerId: number) {
+  if (process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED !== 'true') {
+    return null;
+  }
+
+  return reserveProviderBudget(
+    providerId,
+    process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD ?? '',
+  );
 }

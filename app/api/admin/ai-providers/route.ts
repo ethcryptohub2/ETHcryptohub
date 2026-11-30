@@ -5,6 +5,7 @@ import { query } from '../../../../lib/db';
 import { validCsrf } from '../../../../lib/http';
 import { encryptApiKey, keyLast4 } from '../../../../lib/ai/key-encryption';
 import { createAdvisorySupervisor } from '../../../../lib/ai/supervisor';
+import { isAllowedProviderEndpoint, requiresNewProviderKey } from '../../../../lib/ai/provider-security';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -60,19 +61,6 @@ type UsageRow = {
   last_ok_at: string | null;
   last_error_at: string | null;
 };
-
-function safeValidateUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    // Block internal/private networks
-    const host = parsed.hostname.toLowerCase();
-    if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' ||
-        host.startsWith('10.') || host.startsWith('192.168.') || host.startsWith('172.')) {
-      return false;
-    }
-    return parsed.protocol === 'https:';
-  } catch { return false; }
-}
 
 function sanitizeProviderForResponse(row: ProviderRow) {
   return {
@@ -223,7 +211,7 @@ export async function POST(request: NextRequest) {
     const data = parsed.data;
 
     // Validate URL for safety
-    if (!safeValidateUrl(data.apiBaseUrl) && data.providerType !== 'OLLAMA') {
+    if (!isAllowedProviderEndpoint(data.providerType, data.apiBaseUrl, process.env.SMARTEXIT_AI_ALLOWED_ORIGINS)) {
       return NextResponse.json({ error: 'API Base URL must be a valid HTTPS URL and not point to internal networks' }, { status: 400, headers: noStore });
     }
 
@@ -274,7 +262,7 @@ export async function PATCH(request: NextRequest) {
     }
     const data = parsed.data;
 
-    if (!safeValidateUrl(data.apiBaseUrl) && data.providerType !== 'OLLAMA') {
+    if (!isAllowedProviderEndpoint(data.providerType, data.apiBaseUrl, process.env.SMARTEXIT_AI_ALLOWED_ORIGINS)) {
       return NextResponse.json({ error: 'API Base URL must be a valid HTTPS URL' }, { status: 400, headers: noStore });
     }
 
@@ -284,6 +272,18 @@ export async function PATCH(request: NextRequest) {
 
     // Only update key if a new key was provided
     const hasNewKey = Boolean(data.apiKey);
+    if (current.rows[0]!.api_key_encrypted && !hasNewKey &&
+        requiresNewProviderKey(
+          current.rows[0]!.provider_type,
+          current.rows[0]!.api_base_url,
+          data.providerType,
+          data.apiBaseUrl,
+        )) {
+      return NextResponse.json(
+        { error: 'Changing provider origin or type requires a replacement API key' },
+        { status: 400, headers: noStore },
+      );
+    }
     const encKey = hasNewKey ? encryptApiKey(data.apiKey!) : current.rows[0]!.api_key_encrypted;
     const last4 = hasNewKey ? keyLast4(data.apiKey!) : current.rows[0]!.api_key_last4;
 
