@@ -305,6 +305,8 @@ export async function reconcileBinanceDemoReporting(options: {
   maxExecutionLimit?: number;
 } = {}): Promise<SyncResult> {
 
+
+
   if (
     isReportingMigrationLocked()
   ) {
@@ -318,6 +320,21 @@ export async function reconcileBinanceDemoReporting(options: {
       unmatchedCount: 0,
       isStale: true,
       staleReason: 'Financial reconciliation is paused for maintenance.',
+    };
+  }
+
+  // All reconciliation callers require explicit financial write approval.
+  if (process.env.SMARTEXIT_DEMO_REPORTING_WRITES_APPROVED !== 'true') {
+    const checkpoint = await getSyncCheckpoint();
+
+    return {
+      ok: false,
+      syncedAt: checkpoint.syncedAt ?? '',
+      reconciledCount: checkpoint.reconciledCount,
+      openPositionsCount: checkpoint.openPositionsCount,
+      unmatchedCount: 0,
+      isStale: true,
+      staleReason: 'Financial reconciliation requires explicit write approval.',
     };
   }
 
