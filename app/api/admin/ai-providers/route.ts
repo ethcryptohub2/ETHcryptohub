@@ -152,7 +152,7 @@ export async function GET() {
 
 async function loadOfflineAdvisory() {
   const result = await query<{
-    closed: number; verified: number; missing_fill: boolean; trailing_without_tp1: boolean; heartbeat: string | null;
+    closed: number; verified: number; missing_fill: boolean; trailing_without_tp1: boolean; heartbeat: string | null; active_unverified: number;
   }>(`WITH recent AS (
       SELECT exit_fill_price, exit_reason, tp1_reached_at, reconciliation_status,
              realized_pnl, commission_usdt, funding_fee_usdt, net_realized_pnl
@@ -168,12 +168,37 @@ async function loadOfflineAdvisory() {
                 AND tp1_reached_at IS NULL), false) AS trailing_without_tp1
       FROM recent
     )
-    SELECT coverage.*, (SELECT value_json->>'heartbeatAt' FROM public.app_settings WHERE key = 'demo_worker_lease') AS heartbeat
+    SELECT coverage.*,
+      (SELECT COUNT(*)::int
+         FROM public.trade_executions
+        WHERE environment = 'DEMO'
+          AND exchange = 'BINANCE'
+          AND closed_at IS NULL
+          AND execution_status IN (
+            'OPEN', 'PROTECTED', 'PROTECTION_FAILED'
+          )
+          AND (
+            sl_order_id IS NULL
+            OR protection_status IS NULL
+            OR protection_status NOT IN ('PROTECTED', 'TRAILING')
+          )
+      ) AS active_unverified,
+      (SELECT value_json->>'heartbeatAt' FROM public.app_settings WHERE key = 'demo_worker_lease') AS heartbeat
     FROM coverage`);
   const row = result.rows[0];
   if (!row) return null;
   const inspect = createAdvisorySupervisor();
   const results = await Promise.all([
+    inspect({
+      kind: 'TRADE',
+      environment: 'DEMO',
+      position: row.active_unverified > 0 ? 'OPEN' : 'UNKNOWN',
+      verifiedStop: false,
+      trailingExit: false,
+      recordedTp1: false,
+      verifiedFill: false,
+      verifiedFinancials: false,
+    }),
     inspect({ kind: 'TRADE', environment: 'DEMO', position: row.closed ? 'CLOSED' : 'UNKNOWN',
       verifiedStop: false, trailingExit: row.trailing_without_tp1, recordedTp1: false,
       verifiedFill: !row.missing_fill, verifiedFinancials: row.closed === row.verified }),

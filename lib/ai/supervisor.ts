@@ -26,7 +26,7 @@ function determineFindings(event: SupervisorEvent): Finding[] {
   } else {
     const heartbeat = event.heartbeatMs;
     if (heartbeat === null || ![heartbeat, event.nowMs, event.maxAgeMs].every(Number.isFinite) ||
-        heartbeat > event.nowMs || event.nowMs - heartbeat > event.maxAgeMs) {
+        event.maxAgeMs <= 0 || heartbeat < 0 || heartbeat > event.nowMs || event.nowMs - heartbeat > event.maxAgeMs) {
       findings.push({ role: 'SYSTEM_MONITOR', code: 'WORKER_HEARTBEAT_STALE' });
     }
   }
@@ -49,7 +49,11 @@ export function createAdvisorySupervisor(options: {
       return { findings, explanation: null };
     }
     // Construct a fresh allow-listed payload. Never send event objects, credentials, or order IDs.
-    const result = await options.gateway.analyze(JSON.stringify({ kind: event.kind, findings }), validateExplanation);
-    return { findings, explanation: result.status === 'OK' ? result.value : null };
+    try {
+      const result = await options.gateway.analyze(JSON.stringify({ kind: event.kind, findings }), validateExplanation);
+      return { findings, explanation: result.status === 'OK' ? result.value : null };
+    } catch {
+      return { findings, explanation: null };
+    }
   };
 }
