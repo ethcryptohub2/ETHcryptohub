@@ -313,6 +313,61 @@ test('admin: explicit Render Demo reconciliation acceptance', async ({ page }) =
   });
 });
 
+test('admin: Staging reporting and maintenance acceptance', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  test.setTimeout(100_000);
+  await withSignedInPage(page, 'admin', async (origin) => {
+    expect(origin).toBe('https://smartexit-staging.onrender.com');
+    const report = await page.goto(`${origin}/admin/trade-performance`, { waitUntil: 'domcontentloaded' });
+    expect(report?.status()).toBe(200);
+    console.log('Admin report HTTP 200');
+    const csv = await page.request.get(`${origin}/api/admin/trade-performance/export?reportType=daily&dateFilter=LAST_7_DAYS`, { timeout: 20_000 });
+    expect(csv.status()).toBe(200);
+    expect((await csv.text()).split(/\r?\n/, 1)[0].includes('Closed Trades Missing Verified Financial Evidence')).toBe(true);
+    console.log('Daily CSV evidence header verified');
+    const csrf = await page.request.get(`${origin}/api/csrf`);
+    const token = (await csrf.json()).data?.csrfToken;
+    const reconcile = await page.request.post(`${origin}/api/admin/trade-performance/reconcile`, {
+      headers: { Origin: origin, 'X-CSRF-Token': token }, data: { fullBackfill: false },
+      timeout: 20_000,
+    });
+    expect(reconcile.status()).toBe(200);
+    const { data } = await reconcile.json();
+    expect(data?.ok).toBe(false);
+    expect(data?.staleReason).toBe('Financial reconciliation is paused for maintenance.');
+    console.log('Maintenance lock verified');
+  });
+});
+
+test('user: Staging reporting and scanner acceptance', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  await withSignedInPage(page, 'user', async (origin) => {
+    expect(origin).toBe('https://smartexit-staging.onrender.com');
+    expect((await page.request.get(`${origin}/api/admin/trade-performance/export?reportType=daily`)).status()).toBe(403);
+    const response = await page.goto(`${origin}/scanner`, { waitUntil: 'domcontentloaded' });
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole('tab', { name: /Standard Signals/i })).toHaveAttribute('aria-selected', 'true');
+    const highRisk = page.getByRole('tab', { name: /High-Risk Scalping/i });
+    await highRisk.click();
+    await expect(highRisk).toHaveAttribute('aria-selected', 'true');
+  });
+});
+
+test('user: Staging NEW counter response acceptance', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  await withSignedInPage(page, 'user', async (origin) => {
+    expect(origin).toBe('https://smartexit-staging.onrender.com');
+    const response = await page.request.get(`${origin}/api/notifications/seen`);
+    expect(response.status()).toBe(200);
+    const { unseenCount, unseenSignals } = await response.json();
+    expect(Number.isSafeInteger(unseenCount) && unseenCount >= 0).toBe(true);
+    expect(Array.isArray(unseenSignals)).toBe(true);
+    const ids = unseenSignals.map((entry: { signal_id: number | string }) => String(entry.signal_id));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.length).toBe(Math.min(20, unseenCount));
+  });
+});
+
 test('user: login persists across refresh and logout invalidates the session', async ({ page }) => {
   await withSignedInPage(page, 'user', async (origin) => {
     const sessionCookie = (await page.context().cookies(origin))
