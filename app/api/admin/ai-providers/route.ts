@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { normalizeProviderId } from '../../../../lib/ai/provider-id';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
-import { query } from '../../../../lib/db';
+import { pool, query } from '../../../../lib/db';
 import { validCsrf } from '../../../../lib/http';
 import { encryptApiKey, keyLast4 } from '../../../../lib/ai/key-encryption';
 import { createAdvisorySupervisor } from '../../../../lib/ai/supervisor';
@@ -64,7 +65,7 @@ type UsageRow = {
 
 function sanitizeProviderForResponse(row: ProviderRow) {
   return {
-    id: row.id,
+    id: normalizeProviderId(row.id),
     providerName: row.provider_name,
     providerType: row.provider_type,
     apiBaseUrl: row.api_base_url,
@@ -111,10 +112,10 @@ export async function GET() {
       [],
     );
 
-    const usageMap = new Map(usage.rows.map((u) => [u.provider_id, u]));
+    const usageMap = new Map(usage.rows.map((u) => [normalizeProviderId(u.provider_id), u]));
 
     const data = providers.rows.map((row) => {
-      const u = usageMap.get(row.id);
+      const u = usageMap.get(normalizeProviderId(row.id));
       return {
         ...sanitizeProviderForResponse(row),
         usage: u ? {
@@ -231,7 +232,7 @@ export async function POST(request: NextRequest) {
        data.dailyRequestLimit, data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
        data.failuresBeforeOpen, admin.id],
     );
-    const newId = result.rows[0]!.id;
+    const newId = normalizeProviderId(result.rows[0]!.id);
 
     // Audit log
     await query(
@@ -255,7 +256,7 @@ export async function PATCH(request: NextRequest) {
     if (!await validCsrf(request)) return NextResponse.json({ error: 'Invalid CSRF' }, { status: 403, headers: noStore });
 
     const body = await request.json() as unknown;
-    const updateSchema = providerSchema.extend({ id: z.number().int().positive() });
+    const updateSchema = providerSchema.extend({ id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
     const parsed = updateSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: 'Validation failed', issues: parsed.error.flatten() }, { status: 400, headers: noStore });
@@ -322,25 +323,106 @@ export async function PATCH(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   try {
     const admin = await requireAdmin();
-    if (!await validCsrf(request)) return NextResponse.json({ error: 'Invalid CSRF' }, { status: 403, headers: noStore });
 
-    const id = parseInt(request.nextUrl.searchParams.get('id') ?? '', 10);
-    if (!Number.isInteger(id) || id < 1) return NextResponse.json({ error: 'Provider id required' }, { status: 400, headers: noStore });
+    if (!await validCsrf(request)) {
+      return NextResponse.json(
+        { error: 'Invalid CSRF' },
+        { status: 403, headers: noStore },
+      );
+    }
 
-    const current = await query<ProviderRow>(`SELECT * FROM public.ai_provider_configs WHERE id=$1`, [id]);
-    if (!current.rows.length) return NextResponse.json({ error: 'Provider not found' }, { status: 404, headers: noStore });
+    let id: number;
 
-    await query(`DELETE FROM public.ai_provider_configs WHERE id=$1`, [id]);
-    await query(
-      `INSERT INTO public.ai_provider_audit_log (provider_id, admin_user_id, action, previous_values)
-       VALUES ($1, $2, 'DELETED', $3)`,
-      [id, admin.id, JSON.stringify(sanitizeProviderForResponse(current.rows[0]!))],
-    );
+    try {
+      id = normalizeProviderId(
+        request.nextUrl.searchParams.get('id'),
+      );
+    } catch {
+      return NextResponse.json(
+        { error: 'Invalid provider identity' },
+        { status: 400, headers: noStore },
+      );
+    }
 
-    return NextResponse.json({ ok: true }, { headers: noStore });
+    const db = await pool().connect();
+    let discard = false;
+
+    try {
+      await db.query('BEGIN');
+      await db.query("SET LOCAL lock_timeout = '3s'");
+
+      const current = await db.query<ProviderRow>(
+        'SELECT * FROM public.ai_provider_configs WHERE id=$1 FOR UPDATE',
+        [id],
+      );
+
+      const row = current.rows[0];
+
+      if (!row) {
+        await db.query('ROLLBACK');
+
+        return NextResponse.json(
+          { error: 'Provider not found' },
+          { status: 404, headers: noStore },
+        );
+      }
+
+      if (row.enabled) {
+        await db.query(
+          `UPDATE public.ai_provider_configs
+           SET enabled=false,
+               updated_at=NOW(),
+               updated_by_user_id=$2
+           WHERE id=$1`,
+          [id, admin.id],
+        );
+
+        await db.query(
+          `INSERT INTO public.ai_provider_audit_log
+             (provider_id, admin_user_id, action,
+              previous_values, new_values)
+           VALUES ($1,$2,'DISABLED',$3::jsonb,$4::jsonb)`,
+          [
+            id,
+            admin.id,
+            JSON.stringify(
+              sanitizeProviderForResponse(row),
+            ),
+            JSON.stringify({ enabled: false }),
+          ],
+        );
+      }
+
+      await db.query('COMMIT');
+
+      return NextResponse.json(
+        {
+          ok: true,
+          disabled: true,
+          historyPreserved: true,
+        },
+        { headers: noStore },
+      );
+    } catch (error) {
+      await db.query('ROLLBACK').catch(() => {
+        discard = true;
+      });
+
+      throw error;
+    } finally {
+      db.release(discard);
+    }
   } catch (err) {
-    if (err instanceof AuthError) return NextResponse.json({ error: 'Admin only' }, { status: 403, headers: noStore });
-    console.error('[ai-providers DELETE]', err);
-    return NextResponse.json({ error: 'Failed to delete provider' }, { status: 500, headers: noStore });
+    if (err instanceof AuthError) {
+      return NextResponse.json(
+        { error: 'Admin only' },
+        { status: 403, headers: noStore },
+      );
+    }
+
+    return NextResponse.json(
+      { error: 'Failed to disable provider' },
+      { status: 500, headers: noStore },
+    );
   }
 }
