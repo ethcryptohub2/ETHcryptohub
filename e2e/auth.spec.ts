@@ -368,6 +368,52 @@ test('user: Staging NEW counter response acceptance', async ({ page }) => {
   });
 });
 
+test('user: Staging notification siren and acknowledgement browser fixture', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  await withSignedInPage(page, 'user', async (origin, identity) => {
+    expect(origin).toBe('https://smartexit-staging.onrender.com');
+    await page.addInitScript(({ userId }) => {
+      localStorage.setItem('ethcryptohub-notification-preferences', JSON.stringify({
+        userId, master_enabled: true, sound_enabled: true, high_risk_strategy_enabled: true, ringtone: 'custom-mp3',
+      }));
+      localStorage.removeItem('ethcryptohub-active-alarm');
+      HTMLMediaElement.prototype.play = function () {
+        if (this.src.endsWith('/audio/alarm_tone.mp3')) sessionStorage.setItem('fixture-siren-requested', 'yes');
+        return Promise.resolve();
+      };
+    }, { userId: identity.id });
+    let acknowledged = false;
+    const fixture = {
+      id: 987001, signal_id: 987001, symbol: 'FIXTUREUSDT', side: 'LONG', scanner_type: 'HIGH_RISK',
+      created_at: new Date().toISOString(), generated_at: new Date().toISOString(),
+    };
+    await page.route('**/api/notifications/seen', async (route) => {
+      if (route.request().method() === 'POST') {
+        expect(route.request().postDataJSON().signalId).toBe(fixture.signal_id);
+        acknowledged = true;
+        return route.fulfill({ json: { ok: true } });
+      }
+      return route.fulfill({ json: {
+        unseenCount: acknowledged ? 0 : 1, unseenSignals: acknowledged ? [] : [fixture],
+      } });
+    });
+    await page.route('**/api/notifications/stream', (route) =>
+      route.fulfill({ contentType: 'text/event-stream', body: ': fixture heartbeat\n\n' }));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const popup = page.getByRole('alertdialog', { name: /FIXTUREUSDT/i });
+    await expect(popup).toBeVisible();
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('fixture-siren-requested'))).toBe('yes');
+    await popup.getByRole('button', { name: 'Dismiss signal notification' }).click();
+    await expect(popup).toHaveCount(0);
+    expect(acknowledged).toBe(true);
+    // Clear browser dedup state. The fixture server must still suppress the acknowledged signal.
+    await page.evaluate(() => sessionStorage.clear());
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(popup).toHaveCount(0);
+    expect(await page.evaluate(() => sessionStorage.getItem('fixture-siren-requested'))).toBeNull();
+  });
+});
+
 test('user: login persists across refresh and logout invalidates the session', async ({ page }) => {
   await withSignedInPage(page, 'user', async (origin) => {
     const sessionCookie = (await page.context().cookies(origin))
