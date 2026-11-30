@@ -59,7 +59,12 @@ export async function GET(request: NextRequest) {
   try {
     const user = await requireUser();
     const sinceParam = request.nextUrl.searchParams.get('since');
-    const since = sinceParam ? new Date(sinceParam).toISOString() : new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    const cutoff = Date.now() - 24 * 3600 * 1000;
+    const requested = sinceParam ? Date.parse(sinceParam) : cutoff;
+    if (!Number.isFinite(requested)) {
+      return NextResponse.json({ error: 'Invalid notification window' }, { status: 400, headers: noStore });
+    }
+    const since = new Date(Math.max(cutoff, requested)).toISOString();
 
     const result = await query<{
       signal_id: number;
@@ -76,26 +81,38 @@ export async function GET(request: NextRequest) {
       expires_at: string | null;
       status: string;
       notification_id: number;
+      unseen_count: string;
     }>(
-      `SELECT s.id AS signal_id, s.symbol, s.side, s.entry_price, s.initial_stop,
+      `WITH unseen AS (
+       SELECT DISTINCT ON (s.id) s.id AS signal_id, s.symbol, s.side, s.entry_price, s.initial_stop,
               s.tp1, s.tp2, s.tp3, s.strategy_name, s.scanner_type,
               s.generated_at, s.expires_at, s.status,
-              n.id AS notification_id
+              n.id AS notification_id, n.created_at
          FROM public.user_signal_notifications n
          JOIN public.market_signals s ON s.id = n.signal_id
+         JOIN public.signal_events e ON e.id = n.event_id
         WHERE n.user_id = $1
           AND n.created_at >= $2::TIMESTAMPTZ
+          AND e.event_type IN ('NEW_SIGNAL', 'SIGNAL_GENERATED')
+          AND (e.actor_user_id = n.user_id OR e.actor_user_id IS NULL)
           AND (s.status = 'ACTIVE' OR s.generated_at >= $2::TIMESTAMPTZ)
           AND NOT EXISTS (
             SELECT 1 FROM public.user_signal_seen ss
              WHERE ss.user_id = $1 AND ss.signal_id = s.id
           )
-        ORDER BY n.created_at DESC
+        ORDER BY s.id, n.created_at DESC, n.id DESC
+      )
+      SELECT unseen.*, COUNT(*) OVER ()::text AS unseen_count
+        FROM unseen ORDER BY created_at DESC, notification_id DESC
         LIMIT 20`,
       [user.id, since],
     );
 
-    return NextResponse.json({ ok: true, unseenSignals: result.rows }, { headers: noStore });
+    return NextResponse.json({
+      ok: true,
+      unseenCount: Number(result.rows[0]?.unseen_count ?? 0),
+      unseenSignals: result.rows,
+    }, { headers: noStore });
   } catch (err) {
     if (err instanceof AuthError) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: noStore });

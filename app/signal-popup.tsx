@@ -295,10 +295,26 @@ export function SignalPopupOverlay({
 }: {
   userId: number;
   /** Called whenever unseen new-signal count changes (+1 on arrival, -1 on dismiss) */
-  onNewSignalCount?: (delta: number) => void;
+  onNewSignalCount?: (count: number) => void;
 }) {
   useAlarmPreferences();
   const [queue, setQueue] = useState<SignalPopupItem[]>([]);
+  const countRequest = useRef<AbortController | null>(null);
+  const refreshUnseen = useCallback(async () => {
+    countRequest.current?.abort();
+    const controller = new AbortController();
+    countRequest.current = controller;
+    try {
+      const response = await fetch('/api/notifications/seen', { cache: 'no-store', signal: controller.signal });
+      if (!response.ok) return null;
+      const data = await response.json() as { unseenCount?: number; unseenSignals?: SignalPopupItem[] };
+      if (controller.signal.aborted) return null;
+      if (typeof data.unseenCount === 'number' && Number.isSafeInteger(data.unseenCount) && data.unseenCount >= 0) {
+        onNewSignalCount?.(data.unseenCount);
+      }
+      return data;
+    } catch { return null; }
+  }, [onNewSignalCount]);
   const [acknowledgementError, setAcknowledgementError] = useState(false);
   const acknowledging = useRef(new Set<string>());
   const localSeen = useRef(loadLocalSeen(userId));
@@ -333,14 +349,14 @@ export function SignalPopupOverlay({
     stopAlarm();
     // Mark seen on server (non-blocking)
     // Decrement counter
-    onNewSignalCount?.(-1);
+    void refreshUnseen();
     // Broadcast to other tabs so they don't re-show
     try {
       const bc = new BroadcastChannel(`smartexit-signal-seen:${userId}`);
       bc.postMessage({ type: 'SEEN', signalId });
       bc.close();
     } catch { /* safari/no-bc */ }
-  }, [onNewSignalCount, userId]);
+  }, [refreshUnseen, userId]);
 
   const addToQueue = useCallback((item: SignalPopupItem) => {
     const signalId = item.signal_id ?? item.id;
@@ -353,8 +369,6 @@ export function SignalPopupOverlay({
       if (prev.some((q) => (q.signal_id ?? q.id) === signalId)) return prev;
       return [...prev, item];
     });
-
-    onNewSignalCount?.(+1);
 
     // Play siren (checks user preferences)
     const prefs = loadStoredAlarmPreferences();
@@ -376,7 +390,7 @@ export function SignalPopupOverlay({
       autoDismissTimers.current.delete(signalId);
     }, POPUP_AUTO_DISMISS_MS);
     autoDismissTimers.current.set(signalId, timer);
-  }, [onNewSignalCount, userId]);
+  }, [userId]);
 
   // Listen for the custom window event emitted by the SSE stream handler
   useEffect(() => {
@@ -384,6 +398,7 @@ export function SignalPopupOverlay({
     const handler = (item: SignalPopupItem) => {
       if (item && (item.event_type === 'NEW_SIGNAL' || item.event_type === 'SIGNAL_GENERATED')) {
         addToQueue(item);
+        void refreshUnseen();
       }
     };
     const stream = typeof EventSource !== 'undefined' ? new EventSource('/api/notifications/stream') : null;
@@ -403,6 +418,7 @@ export function SignalPopupOverlay({
           const signalId = e.data.signalId as string | number;
           localSeen.current.add(String(signalId));
           setQueue((prev) => prev.filter((q) => (q.signal_id ?? q.id) !== signalId));
+          void refreshUnseen();
         }
       };
     } catch { /* no BroadcastChannel */ }
@@ -411,16 +427,14 @@ export function SignalPopupOverlay({
       stream?.close();
       bc?.close();
     };
-  }, [addToQueue, userId]);
+  }, [addToQueue, refreshUnseen, userId]);
 
   // On mount: fetch unseen signals that arrived in the last 24h (recovery after page reload)
   useEffect(() => {
 
     let cancelled = false;
-    const since = new Date(Date.now() - 24 * 3600_000).toISOString();
-    fetch(`/api/notifications/seen?since=${encodeURIComponent(since)}`, { cache: 'no-store' })
-      .then((r) => r.ok ? r.json() : null)
-      .then((data: { unseenSignals?: SignalPopupItem[] } | null) => {
+    void refreshUnseen()
+      .then((data) => {
         if (cancelled || !data?.unseenSignals?.length) return;
         // Only show the most recent unseen signal as popup on reload (not all of them)
         const newest = data.unseenSignals[0];
@@ -430,8 +444,8 @@ export function SignalPopupOverlay({
         }
       })
       .catch(() => { /* non-critical */ });
-    return () => { cancelled = true; };
-  }, [addToQueue]);
+    return () => { cancelled = true; countRequest.current?.abort(); };
+  }, [addToQueue, refreshUnseen]);
 
   if (!queue.length) return null;
 

@@ -297,8 +297,8 @@ export function PanelNavigation() {
   }, []);
 
   // Track NEW signal count for the scanner badge (driven by SignalPopupOverlay callbacks)
-  const handlePopupSignalCountChange = useCallback((delta: number) => {
-    setNewSignalCount((prev) => Math.max(0, prev + delta));
+  const handlePopupSignalCountChange = useCallback((count: number) => {
+    setNewSignalCount(count);
   }, []);
 
   // Dismiss any open popovers on route or query/tab change
