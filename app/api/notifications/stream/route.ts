@@ -15,6 +15,7 @@ export async function GET(request: NextRequest) {
   const encoder = new TextEncoder();
   let lastCheckedTime = new Date().toISOString();
   let isClosed = false;
+  let inFlight = false;
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -26,6 +27,8 @@ export async function GET(request: NextRequest) {
           clearInterval(interval);
           return;
         }
+        if (inFlight) return;
+        inFlight = true;
 
         try {
           // Check for notifications created since last checked
@@ -55,8 +58,10 @@ export async function GET(request: NextRequest) {
           }
         } catch {
           // Ignore transient query errors during SSE poll
+        } finally {
+          inFlight = false;
         }
-      }, 3000);
+      }, 5000);
 
       request.signal.addEventListener('abort', () => {
         isClosed = true;

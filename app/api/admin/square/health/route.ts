@@ -33,7 +33,13 @@ export async function GET() {
         postsPublishedToday: h?.published ?? 0,
         pendingPosts: (statusMap.PENDING ?? 0) + (statusMap.RETRY_SCHEDULED ?? 0),
         failedPosts: statusMap.FAILED ?? 0,
-        remainingDailyQuota: Math.max(0, Number(setting?.daily_post_limit ?? 100) - Number(q?.posts_reserved ?? 0)),
+        remainingDailyQuota: Math.max(
+          0,
+          Number(setting?.daily_post_limit ?? 100) -
+            (Number(q?.posts_reserved ?? 0) +
+              Number(q?.posts_published ?? 0) +
+              Number(q?.posts_unknown ?? 0)),
+        ),
         mediaUploadsToday: q?.media_uploaded ?? 0,
         averagePublishingLatencyMs: h?.average_latency_ms ?? 0,
         lastSuccessfulPost: h?.last_successful_post ?? null,

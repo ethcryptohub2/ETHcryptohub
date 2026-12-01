@@ -138,7 +138,7 @@ const DEFAULTS: FormState = {
   enabled: false,
   isFreeTier: false,
   dailyRequestLimit: 1,
-  dailyTokenLimit: 0,
+  dailyTokenLimit: 2000,
   maxOutputTokens: 256,
   monthlyCostLimitUsd: 0,
   timeoutMs: 15000,
@@ -250,7 +250,7 @@ function ProviderCard({ provider, onEdit, onDelete, onTest, testingId }: {
         <button
           type="button"
           onClick={() => onTest(provider.id)}
-          disabled={isTesting || !provider.enabled || !provider.hasApiKey}
+          disabled={isTesting || !provider.enabled || (!provider.hasApiKey && provider.providerType !== 'OLLAMA')}
           style={{
             padding: '5px 12px', fontSize: 12, borderRadius: 6,
             background: isTesting ? 'var(--surface-raised)' : '#3b82f6', color: '#fff',
@@ -364,12 +364,12 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Daily Request Limit</span>
-          <input type="number" min={1} value={form.dailyRequestLimit} onChange={(e) => set('dailyRequestLimit', parseInt(e.target.value) || 100)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input type="number" min={1} max={10000} value={form.dailyRequestLimit} onChange={(e) => set('dailyRequestLimit', parseInt(e.target.value) || 1)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Daily Token Limit (0 = block)</span>
-          <input type="number" min={0} value={form.dailyTokenLimit} onChange={(e) => set('dailyTokenLimit', parseInt(e.target.value) || 0)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input type="number" min={0} max={10000000} value={form.dailyTokenLimit} onChange={(e) => set('dailyTokenLimit', parseInt(e.target.value) || 0)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
@@ -379,7 +379,7 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Monthly Spend Cap (USD)</span>
-          <input type="number" min={0} step={0.5} value={form.monthlyCostLimitUsd} onChange={(e) => set('monthlyCostLimitUsd', parseFloat(e.target.value) || 0)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input type="number" min={0} max={1000} step={0.5} value={form.monthlyCostLimitUsd} onChange={(e) => set('monthlyCostLimitUsd', parseFloat(e.target.value) || 0)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
@@ -389,7 +389,7 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Cooldown (ms)</span>
-          <input type="number" min={100} value={form.cooldownMs} onChange={(e) => set('cooldownMs', parseInt(e.target.value) || 5000)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input type="number" min={100} max={60000} value={form.cooldownMs} onChange={(e) => set('cooldownMs', parseInt(e.target.value) || 5000)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
@@ -483,12 +483,18 @@ export function AdminAiControlCenter() {
       const control = await settingsResponse.json() as { settings: SupervisorSettings };
       setProviders(data.providers ?? []);
       setAdvisory(data.advisory ?? null);
-      setSupervisorSettings(control.settings);
+      const normalizedPrimaryId = control.settings.primaryProviderId !== null && control.settings.primaryProviderId !== undefined
+        ? Number(control.settings.primaryProviderId)
+        : null;
+      setSupervisorSettings({
+        ...control.settings,
+        primaryProviderId: normalizedPrimaryId,
+      });
       setSettingsDraft({
         emergencyStop: control.settings.emergencyStop,
         externalCallsEnabled: control.settings.externalCallsEnabled,
         executionMode: control.settings.executionMode,
-        primaryProviderId: control.settings.primaryProviderId,
+        primaryProviderId: normalizedPrimaryId,
         dailyRequestLimit: control.settings.dailyRequestLimit,
         dailyTokenLimit: control.settings.dailyTokenLimit,
         dailySpendLimitUsd: control.settings.dailySpendLimitUsd,
@@ -538,10 +544,11 @@ export function AdminAiControlCenter() {
     try {
       const csrf = await getCsrf();
       const method = form.id ? 'PATCH' : 'POST';
+      const payload = form.id ? form : { ...form, removeApiKey: undefined };
       const r = await fetch('/api/admin/ai-providers', {
         method,
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-        body: JSON.stringify(form),
+        body: JSON.stringify(payload),
       });
       if (!r.ok) {
         const error = await r.json() as ApiErrorResponse;
@@ -571,12 +578,11 @@ export function AdminAiControlCenter() {
         },
         body: JSON.stringify(settingsDraft),
       });
-      const data = await response.json() as {
-        error?: string;
+      const data = await response.json() as ApiErrorResponse & {
         settings?: SupervisorSettings;
       };
       if (!response.ok || !data.settings) {
-        throw new Error(data.error ?? `HTTP ${response.status}`);
+        throw new Error(getApiErrorMessage(data, response.status));
       }
       setSupervisorSettings(data.settings);
       setSettingsMessage('AI supervisor settings saved.');
@@ -607,7 +613,8 @@ export function AdminAiControlCenter() {
       });
 
       if (!response.ok) {
-        throw new Error('Advisory request failed');
+        const errBody = await response.json().catch(() => ({})) as ApiErrorResponse;
+        throw new Error(getApiErrorMessage(errBody, response.status));
       }
 
       const data = await response.json() as {
@@ -1005,7 +1012,7 @@ export function AdminAiControlCenter() {
 
       {/* Add button */}
       {!showForm && !editProvider && (
-        <button type="button" onClick={() => setShowForm(true)}
+        <button type="button" onClick={() => { setSaveError(''); setSaveOk(''); setShowForm(true); }}
           style={{ padding: '9px 18px', background: '#3b82f6', color: '#fff', border: 'none', borderRadius: 7, fontWeight: 700, cursor: 'pointer', fontSize: 13, marginBottom: 16 }}>
           + Add AI Provider
         </button>
@@ -1015,6 +1022,7 @@ export function AdminAiControlCenter() {
       {(showForm || editProvider) && (
         <div style={{ marginBottom: 20 }}>
           <ProviderForm
+            key={editProvider ? `edit-${editProvider.id}` : 'new'}
             initial={editProvider ? {
               id: editProvider.id,
               providerName: editProvider.providerName,
@@ -1062,7 +1070,7 @@ export function AdminAiControlCenter() {
               )}
               <ProviderCard
                 provider={p}
-                onEdit={(prov) => { setEditProvider(prov); setShowForm(false); }}
+                onEdit={(prov) => { setSaveError(''); setSaveOk(''); setEditProvider(prov); setShowForm(false); }}
                 onDelete={handleDelete}
                 onTest={handleTest}
                 testingId={testingId}

@@ -23,6 +23,7 @@ type PreviewData = {
   image_width: number;
   image_height: number;
   chart_theme: 'dark' | 'light';
+  templates: Record<string, unknown>;
 };
 
 export async function GET(request: NextRequest) {
@@ -35,7 +36,7 @@ export async function GET(request: NextRequest) {
     const result = await query<PreviewData>(
       `SELECT e.event_type,e.payload,s.custom_hashtags,s.custom_hashtags_enabled,s.watermark_text,s.automatic_cashtags,
               s.chart_attachment_enabled,s.arrows_enabled,s.chart_timeframe,s.candle_count,
-              s.image_width,s.image_height,s.chart_theme
+              s.image_width,s.image_height,s.chart_theme,s.templates
          FROM public.square_post_queue q
          JOIN public.square_signal_events e ON e.id=q.signal_event_id
          CROSS JOIN public.square_settings s
@@ -50,6 +51,7 @@ export async function GET(request: NextRequest) {
       item.event_type,
       item.custom_hashtags_enabled ? item.custom_hashtags ?? [] : [],
       item.automatic_cashtags,
+      item.templates ?? {},
     );
     let chartDataUrl: string | null = null;
     if (item.chart_attachment_enabled) {

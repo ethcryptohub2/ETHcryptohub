@@ -13,10 +13,12 @@ export type Failure = 'TIMEOUT' | 'RATE_LIMIT' | 'NETWORK' | 'INVALID_OUTPUT' | 
 export class ProviderFailure extends Error {
   readonly kind: Failure;
   readonly retryAfterMs: number;
-  constructor(kind: Failure, retryAfterMs = 0) {
+  readonly httpStatus?: number;
+  constructor(kind: Failure, retryAfterMs = 0, httpStatus?: number) {
     super(kind);
     this.kind = kind;
     this.retryAfterMs = retryAfterMs;
+    this.httpStatus = httpStatus;
   }
 }
 

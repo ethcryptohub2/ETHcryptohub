@@ -52,11 +52,15 @@ export async function GET(request: NextRequest) {
   if (process.env.SMARTEXIT_BACKEND_URL?.trim()) {
     const { forwardRequestToBackend, shouldForwardToBackend } = await import('../../../lib/backend-proxy');
     if (shouldForwardToBackend()) {
-      const forwarded = await forwardRequestToBackend(
-        request,
-        `${request.nextUrl.pathname}${request.nextUrl.search}`,
-      );
-      if (forwarded) return forwarded;
+      try {
+        const forwarded = await forwardRequestToBackend(
+          request,
+          `${request.nextUrl.pathname}${request.nextUrl.search}`,
+        );
+        if (forwarded) return forwarded;
+      } catch {
+        // Fall through to local database-backed scanner view on upstream proxy timeout/error
+      }
     }
   }
 

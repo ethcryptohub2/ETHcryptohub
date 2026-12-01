@@ -58,6 +58,10 @@ export function createDatabaseAdvisorySupervisor(
         return baseline;
       }
 
+      const primaryProviderId = settings.primary_provider_id !== null && settings.primary_provider_id !== undefined
+        ? Number(settings.primary_provider_id)
+        : null;
+
       const assignments = await query<AgentAssignment>(`
         SELECT a.id, a.agent_role, a.provider_id,
                a.priority, a.enabled
@@ -89,11 +93,11 @@ export function createDatabaseAdvisorySupervisor(
           let selected = selectAgentProviders(
             role, assignments.rows, providers,
           );
-          const primary = settings.primary_provider_id === null
+          const primary = primaryProviderId === null
             ? undefined
             : providers.find(provider =>
                 provider.enabled &&
-                provider.configurationId === settings.primary_provider_id,
+                provider.configurationId === primaryProviderId,
               );
           if (primary && !selected.some(
             provider => provider.configurationId === primary.configurationId,
@@ -130,7 +134,8 @@ export function createDatabaseAdvisorySupervisor(
                   let decoded: unknown = raw;
                   if (typeof raw === 'string') {
                     try {
-                      decoded = JSON.parse(raw);
+                      const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+                      decoded = JSON.parse(cleaned);
                     } catch {
                       throw new Error('Invalid structured advisory JSON.');
                     }
@@ -184,11 +189,11 @@ export function createDatabaseAdvisorySupervisor(
             assignment.agent_role === role,
         );
         if (!roleEnabled) continue;
-        const primary = settings.primary_provider_id === null
+        const primary = primaryProviderId === null
           ? undefined
           : providers.find(provider =>
               provider.enabled &&
-              provider.configurationId === settings.primary_provider_id,
+              provider.configurationId === primaryProviderId,
             );
         if (primary && !selected.some(
           provider => provider.configurationId === primary.configurationId,

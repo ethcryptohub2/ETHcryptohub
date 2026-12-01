@@ -92,12 +92,16 @@ export async function POST(request: NextRequest) {
   const { timeframe, strategy } = parsed.data;
 
   if (shouldForwardToBackend()) {
-    const forwarded = await forwardRequestToBackend(request, '/api/scanner/scan', {
-      method: 'POST',
-      bodyText: JSON.stringify(parsed.data),
-      timeoutMs: 28_000,
-    });
-    if (forwarded) return forwarded;
+    try {
+      const forwarded = await forwardRequestToBackend(request, '/api/scanner/scan', {
+        method: 'POST',
+        bodyText: JSON.stringify(parsed.data),
+        timeoutMs: 28_000,
+      });
+      if (forwarded) return forwarded;
+    } catch {
+      // Fall through to local scanner execution on upstream proxy timeout/error
+    }
   }
 
   await ensureBinanceCooldownHydrated();

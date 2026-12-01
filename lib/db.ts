@@ -127,10 +127,24 @@ export function isDatabaseConfigured() {
   );
 }
 
+function resolvePoolMax(): number {
+  const parsed = Number(process.env.SMARTEXIT_DB_POOL_MAX ?? 8);
+  if (!Number.isFinite(parsed)) return 8;
+  return Math.max(2, Math.min(20, Math.trunc(parsed)));
+}
+
+function resolveStatementTimeoutMs(): number {
+  const parsed = Number(process.env.SMARTEXIT_DB_STATEMENT_TIMEOUT_MS ?? 15_000);
+  if (!Number.isFinite(parsed)) return 15_000;
+  return Math.max(2_000, Math.min(60_000, Math.trunc(parsed)));
+}
+
 function config(): PoolConfig {
   assertDatabaseAccessEnabled();
   assertDatabaseTargetIsolation(process.env);
   const connectionString = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
+  const max = resolvePoolMax();
+  const statementTimeout = resolveStatementTimeoutMs();
   if (connectionString) {
     if (isPlaceholderSecret(connectionString) || connectionString.includes('[SENSITIVE]')) {
       throw new Error('Database connection string contains a placeholder or missing credential.');
@@ -139,9 +153,11 @@ function config(): PoolConfig {
     return {
       connectionString: normalized.connectionString,
       ssl: databaseSslOptions(normalized.hostname),
-      max: Number(process.env.SMARTEXIT_DB_POOL_MAX ?? 2),
-      idleTimeoutMillis: 10_000,
+      max,
+      idleTimeoutMillis: 15_000,
       connectionTimeoutMillis: 10_000,
+      statement_timeout: statementTimeout,
+      query_timeout: statementTimeout + 5_000,
       application_name: 'ethcryptohub-next',
     };
   }
@@ -159,9 +175,11 @@ function config(): PoolConfig {
     user,
     password,
     ssl: databaseSslOptions(host),
-    max: Number(process.env.SMARTEXIT_DB_POOL_MAX ?? 2),
-    idleTimeoutMillis: 10_000,
+    max,
+    idleTimeoutMillis: 15_000,
     connectionTimeoutMillis: 10_000,
+    statement_timeout: statementTimeout,
+    query_timeout: statementTimeout + 5_000,
     application_name: 'ethcryptohub-next',
   };
 }

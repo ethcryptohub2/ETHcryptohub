@@ -194,10 +194,11 @@ export function createProviderTransport(
           Number.isFinite(seconds)
             ? Math.min(3600000, Math.max(0, seconds * 1000))
             : 0,
+          429,
         );
       }
 
-      throw new ProviderFailure('PROVIDER');
+      throw new ProviderFailure('PROVIDER', 0, response.status);
     }
 
     const reader = response.body?.getReader();

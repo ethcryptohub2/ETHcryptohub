@@ -1,13 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { agentRoles } from '../../lib/ai/agent-config';
 
-const roles = [
-  'TRADE_GUARDIAN',
-  'FINANCIAL_AUDITOR',
-  'STRATEGY_ANALYST',
-  'SYSTEM_MONITOR',
-];
+const roles = [...agentRoles];
 
 type Agent = {
   id: number;

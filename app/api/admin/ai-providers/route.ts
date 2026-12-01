@@ -5,7 +5,7 @@ import type { Provider } from '../../../../lib/ai/gateway';
 
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { normalizeProviderId } from '../../../../lib/ai/provider-id';
+import { normalizeProviderId, providerIdInputSchema } from '../../../../lib/ai/provider-id';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
 import { pool, query } from '../../../../lib/db';
 import { validCsrf } from '../../../../lib/http';
@@ -25,10 +25,11 @@ const PROVIDER_TYPES = [
 const providerSchema = z.object({
   providerName:         z.string().trim().min(1).max(60),
   providerType:         z.enum(PROVIDER_TYPES),
-  apiBaseUrl:           z.string().url().max(500),
-  apiKey:               z.string().max(500).optional(), // empty = keep existing
+  apiBaseUrl:           z.string().trim().url().max(500),
+  apiKey:               z.string().trim().max(500).optional(), // empty = keep existing
+  removeApiKey:         z.literal(false).optional(),
   modelName:            z.string().trim().max(80),
-  apiVersion:           z.string().max(20).optional(),
+  apiVersion:           z.string().trim().max(20).optional(),
   priority:             z.number().int().min(1).max(100),
   enabled:              z.boolean(),
   isFreeTier:           z.boolean(),
@@ -589,7 +590,7 @@ export async function PATCH(request: NextRequest) {
 
     const body = await request.json() as unknown;
     const updateSchema = providerSchema.extend({
-      id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      id: providerIdInputSchema,
       removeApiKey: z.boolean().optional(),
     });
     const parsed = updateSchema.safeParse(body);

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
 import { pool, query } from '../../../../lib/db';
 import { validCsrf } from '../../../../lib/http';
+import { normalizeProviderId, providerIdInputSchema } from '../../../../lib/ai/provider-id';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -16,7 +17,7 @@ const settingsSchema = z.object({
     'AUTOMATIC_FAILOVER',
     'MULTI_AI_CONSENSUS',
   ]),
-  primaryProviderId: z.number().int().positive().nullable(),
+  primaryProviderId: providerIdInputSchema.nullable(),
   dailyRequestLimit: z.number().int().min(0).max(100_000),
   dailyTokenLimit: z.number().int().min(0).max(10_000_000),
   dailySpendLimitUsd: z.number().min(0).max(1000),
@@ -45,7 +46,9 @@ function present(row: SettingsRow) {
     emergencyStop: row.emergency_stop,
     externalCallsEnabled: row.external_calls_enabled,
     executionMode: row.execution_mode,
-    primaryProviderId: row.primary_provider_id,
+    primaryProviderId: row.primary_provider_id !== null && row.primary_provider_id !== undefined
+      ? normalizeProviderId(row.primary_provider_id)
+      : null,
     dailyRequestLimit: row.daily_request_limit,
     dailyTokenLimit: row.daily_token_limit,
     dailySpendLimitUsd: Number(row.daily_spend_limit_usd),

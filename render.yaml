@@ -14,7 +14,7 @@ services:
     branch: functional-staging
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
-    autoDeploy: true
+    autoDeploy: false
     healthCheckPath: /
     envVars:
       - key: NODE_ENV
@@ -31,10 +31,8 @@ services:
         value: "false"
       - key: DISABLE_BACKGROUND_SCANNER
         value: "true"
-      - key: SMARTEXIT_FORCE_BACKEND_PROXY
-        value: "true"
-      - key: SMARTEXIT_BACKEND_URL
-        value: https://site--smartexit-staging--bg8tkg2xcxv8.code.run
+      - key: SMARTEXIT_DB_POOL_MAX
+        value: "8"
       - key: BINANCE_FUTURES_LIVE_TRADING_APPROVED
         value: "false"
       - key: BINANCE_FUTURES_LIVE_TRADING_ENABLED

@@ -47,6 +47,37 @@ type SettingsRow = {
   request_timeout_ms: number;
 };
 
+function formatProviderFailureMessage(kind: string, httpStatus?: number): string {
+  if (kind === 'TIMEOUT') {
+    return 'Request timed out waiting for provider response.';
+  }
+  if (kind === 'RATE_LIMIT' || httpStatus === 429) {
+    return 'Provider rate limit exceeded (HTTP 429). Retry after cooldown.';
+  }
+  if (kind === 'NETWORK') {
+    return 'Network connection to provider endpoint failed.';
+  }
+  if (kind === 'INVALID_OUTPUT') {
+    return 'Provider returned an empty or unexpected response format.';
+  }
+  if (httpStatus === 400) {
+    return 'Provider rejected request (HTTP 400 Bad Request). Verify model name and settings.';
+  }
+  if (httpStatus === 401) {
+    return 'Provider authentication failed (HTTP 401 Unauthorized). Check API key.';
+  }
+  if (httpStatus === 403) {
+    return 'Provider access denied (HTTP 403 Forbidden). Check API key permissions or billing.';
+  }
+  if (httpStatus === 404) {
+    return 'Provider endpoint or model not found (HTTP 404). Check API Base URL and model name.';
+  }
+  if (typeof httpStatus === 'number' && httpStatus >= 400) {
+    return `Provider returned HTTP ${httpStatus}.`;
+  }
+  return 'Provider response was unavailable or invalid.';
+}
+
 /** POST /api/admin/ai-providers/test — test connectivity to a configured AI provider */
 export async function POST(request: NextRequest) {
   try {
@@ -146,10 +177,6 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      reservedHour = await reserveProviderTest(parsed.data.providerId);
-      if (!reservedHour) {
-        return NextResponse.json({ ok: false, status: 'BUDGET_UNAVAILABLE', message: 'Provider or global request, token, or spending allowance is unavailable.' }, { status: 429, headers: noStore });
-      }
       if (process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED !== 'true') {
         return NextResponse.json({
           ok: false,
@@ -158,19 +185,28 @@ export async function POST(request: NextRequest) {
         }, { status: 403, headers: noStore });
       }
 
+      const testMaxOutputTokens = provider.provider_type === 'OPENAI' || provider.provider_type === 'XAI'
+        ? Math.max(16, Math.min(provider.max_output_tokens, 32))
+        : Math.min(provider.max_output_tokens, 16);
+
       const requestProvider = createProviderTransport({
         type: provider.provider_type,
         baseUrl: provider.api_base_url,
         apiKey,
         model: provider.model_name,
         apiVersion: provider.api_version,
-        maxOutputTokens: Math.min(provider.max_output_tokens, 16),
+        maxOutputTokens: testMaxOutputTokens,
         allowedOrigins: process.env.SMARTEXIT_AI_ALLOWED_ORIGINS ?? '',
       }, {
         enabled: () =>
           process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true',
         onUsage: usage => { usageCapture.value = usage; },
       });
+
+      reservedHour = await reserveProviderTest(parsed.data.providerId);
+      if (!reservedHour) {
+        return NextResponse.json({ ok: false, status: 'BUDGET_UNAVAILABLE', message: 'Provider or global request, token, or spending allowance is unavailable.' }, { status: 429, headers: noStore });
+      }
       const dispatch = await query<{
         emergency_stop: boolean;
         external_calls_enabled: boolean;
@@ -222,6 +258,7 @@ export async function POST(request: NextRequest) {
       const status = error instanceof Error && 'kind' in error
         ? String(error.kind)
         : 'CONNECTION_FAILED';
+      const httpStatus = error instanceof ProviderFailure ? error.httpStatus : undefined;
       if (reservedHour) {
         try {
           await recordAiUsageAttempt({
@@ -239,14 +276,20 @@ export async function POST(request: NextRequest) {
             reportedCostUsd: usageCapture.value?.reportedCostUsd ?? null,
             responseMs: Math.max(0, latencyMs),
             failover: false,
-            errorCode: status.slice(0, 40),
+            errorCode: (httpStatus ? `${status}_${httpStatus}` : status).slice(0, 40),
           });
         } catch (loggingError) {
           console.error('[ai-provider-test usage event]', loggingError);
         }
       }
       return NextResponse.json(
-        { ok: false, status, message: 'Provider response was unavailable or invalid.', latencyMs },
+        {
+          ok: false,
+          status,
+          ...(httpStatus ? { httpStatus } : {}),
+          message: formatProviderFailureMessage(status, httpStatus),
+          latencyMs,
+        },
         { headers: noStore },
       );
     }
