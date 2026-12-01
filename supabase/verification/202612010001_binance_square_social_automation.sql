@@ -31,6 +31,24 @@ FROM (
 ORDER BY table_name;
 
 SELECT
+  column_name,
+  data_type,
+  column_default,
+  is_nullable
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND table_name = 'square_settings'
+  AND column_name IN (
+    'custom_hashtags_enabled',
+    'watermark_text',
+    'publishing_mode',
+    'activation_timestamp',
+    'daily_post_limit',
+    'daily_media_limit'
+  )
+ORDER BY column_name;
+
+SELECT
   trigger_name,
   event_object_table,
   action_timing,

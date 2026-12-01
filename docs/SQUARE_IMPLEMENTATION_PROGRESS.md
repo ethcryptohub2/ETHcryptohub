@@ -1,52 +1,58 @@
 # SMARTEXIT Square Implementation Progress
 
-## Repository and checkpoint
+## Repository and integration
 
 - Feature worktree: `C:\Users\91797\Ethcryptohub-square`
-- Feature branch: `feature/binance-square-social-automation`
-- Pre-integration base: `0f5142e0353492c4fcea9fdeb956df13b644280e`
-- Intended reconciliation baseline: `release/controlled-reconciliation-20261130-184522` at `43f4c267b4efbc9773fd551b46b47d1d93b7e464`
-- The primary checkout at `C:\Users\91797\Ethcryptohub` was not modified.
-- A local feature checkpoint is being retained before baseline integration; see the acceptance report for exact commit and status.
+- Branch: `feature/binance-square-social-automation`
+- Intended reconciliation baseline: `release/controlled-reconciliation-20261130-184522`, `43f4c267b4efbc9773fd551b46b47d1d93b7e464`
+- Integrated Square implementation commit: `d46a64433eb843f4a830011d828760093560470e`
+- Pre-integration safety checkpoint: `checkpoint/binance-square-pre-integration`, `541415509b5fc6cb9a461b36dcc76265a4edcde4`
+- The feature branch is based on the clean reconciliation baseline. The primary checkout at `C:\Users\91797\Ethcryptohub` was not modified.
+- The reconciliation baseline supplies `app/admin/live-trading-access.tsx`; no dummy component was created and no Live Trading functionality was removed.
 
-## Implemented batches
+## Implemented
 
-- 02: Pinned the Binance Square upstream contract and added a server-side API client.
-- 03: Added a transactional Supabase outbox, durable queue, settings, credentials, history, quota, audit, heartbeat, and media tables with server-side access controls.
-- 04-05: Added signal-event bridging for actionable entries and supported lifecycle observations.
-- 06-07: Added deterministic SVG/Sharp PNG charts with OHLCV history, price/time axes, trade levels, risk/reward shading, watermark, and illustrative LONG/SHORT arrows.
-- 08: Added presigned image upload and post publication client behavior.
-- 09: Added deterministic templates, custom/global hashtags, cashtags, and validation.
-- 10: Added Admin settings, credential, health, queue, history, CSV, emergency-stop, and preview routes plus a dashboard.
-- 11: Added an independent polling worker with atomic claims, leases, bounded retries, and heartbeat updates.
-- 12: Added quota reservations, duplicate protection, stale-entry checks, emergency stop, and unknown-submission quarantine.
+- Server-side Binance Square API client, secure credential storage, masked credential metadata, media upload, dry-run and manual-approval paths.
+- Additive Supabase schema for settings, signal-event outbox, durable queue, post history, quota reservations, audit, worker heartbeats, and chart assets.
+- Database trigger mapping for actionable signal/lifecycle observations and an independent queue worker with atomic claims, leases, bounded retries, freshness checks, per-signal ordering, quota reservations, emergency stop, and unknown-outcome quarantine.
+- Admin dashboard and guarded API routes for settings, mode/safety controls, strategy/direction/event toggles, hashtags/cashtags, chart controls, key management, previews, worker/queue status, history filters, and full filtered CSV export.
+- Deterministic OHLCV chart generation with price/time axes, signal levels, watermarks, achieved-target marks, and illustrative LONG/SHORT projected arrows.
+- Migration inventory validation for the integrated baseline’s 12- and 14-digit migration filenames and read-only verification SQL.
 
-## Safety and integration decisions
+## Verified in this continuation
 
-- DRY RUN is the database default; Auto Trigger is off.
-- No Square key was configured, no public post was made, and no migration was applied.
-- Customer-specific executions and private execution data are not included in public payloads.
-- `ENTRY_REACHED` is a market-data observation, not an exchange-confirmed fill.
-- Trailing lifecycle publishing is not verified because an approved public signal-level source emitter was not found.
-- The clean reconciliation baseline contains `app/admin/live-trading-access.tsx`, resolving the isolated base's missing import without a dummy module or removal of Live Trading functionality.
+| Check | Result |
+|---|---|
+| `npm run typecheck` | Pass, exit 0 |
+| `npm run lint` | Pass, exit 0; 0 errors and 12 warnings in existing unrelated baseline files |
+| `npm run build` | Pass, exit 0 |
+| `npm run test:exchanges` | Pass, exit 0; 128 files, 887 tests, 0 failures |
+| `npm run test:social-automation` | Pass, exit 0; 20 tests, 0 failures |
+| `npm run validate:migrations` | Migration file inventory valid; database state UNKNOWN because no database was queried |
 
-## Evidence from this continuation
+Focused Square tests cover mocked text/media publishing, auth/rate-limit failures, HTTP 504 quarantine, media failure, chart validation and event-time candle bounds, safe observation wording, static outbox/trigger checks, worker ordering/claim constraints, quota transaction structure, emergency-stop safeguards, Admin authorization/CSRF, and history/export filters. These are not substitutes for PostgreSQL integration or authenticated browser tests.
 
-- Square-focused tests: 19 passed, 0 failed.
-- Changed Square-module ESLint: passed with no output.
-- Migration inventory validator: passed; database migration status remains UNKNOWN because no database was queried.
-- Typecheck on the isolated pre-integration base: blocked only by the missing `./live-trading-access` module.
-- Two acceptance fixture PNGs were generated from 79 real BTCUSDT/ETHUSDT 15-minute Binance USD-M candles, bounded at the final candle close. Trade levels are explicitly illustrative test-fixture values, not persisted SmartExit signals.
-- `chart-data.ts` now uses the existing Binance REST rate limiter, deduplicated in-flight requests, and a short-lived cache.
-- Chart rendering now labels snapshot price, avoids overlapping level labels, and shows target check marks only for milestone events present in the event payload.
+## Acceptance evidence and remaining blockers
 
-## Remaining work and blockers
+- Fixture charts:
+  - `artifacts/SQUARE_ACCEPTANCE/btcusdt-long-acceptance.png`
+  - `artifacts/SQUARE_ACCEPTANCE/ethusdt-short-acceptance.png`
+  - Both use real Binance USD-M 15-minute candle snapshots ending at the event-time boundary. The signal levels are explicitly illustrative fixture values, not persisted SmartExit signal levels.
+- No persisted SmartExit signal snapshot was queried. Signal-to-outbox behavior, transaction rollback, RLS, triggers, lease recovery, and queue restart behavior were not executed against PostgreSQL.
+- Trailing events are accepted only when their metadata identifies `BINANCE_USDM_KLINES_HIGH_LOW`; no verified producer for every requested trailing transition was established.
+- The Admin surface and its API handlers exist, but authenticated browser acceptance, reload/logout persistence, worker-restart persistence, and normal-customer rejection were not exercised end-to-end.
+- Editable templates, per-strategy/event hashtag sets, publishing schedule controls, notification preferences, and a measured duplicate-prevention counter are not accepted as complete. The health endpoint does not claim a fabricated duplicate count.
+- No database-backed dry run was performed; publishing latency and worker heartbeat/restart recovery are unmeasured.
+- The Square migration was not applied. Staging identity, production exclusion, backup, rollback, and owner authorization were not verified.
+- No suitable independent free continuous-worker deployment target was confirmed. No staging deployment was made.
+- Mock text and media publication tests pass. No API key was configured, account eligibility was not checked, and no public post was created.
 
-- Integrate the clean reconciliation baseline after preserving the local checkpoint; rerun full typecheck, ESLint, production build, exchange regressions, Square tests, and migration inventory validation.
-- Execute the SQL migration against an isolated PostgreSQL database and test rollback, atomicity, RLS, and worker lease recovery; PostgreSQL/Docker tooling is unavailable in the current environment.
-- Complete authenticated Admin acceptance, including persistence across login/restarts and rejection of customer access. No authenticated staging database/session is available.
-- Complete missing Admin capabilities such as editable templates, strategy/event-specific hashtags, publishing schedule, notifications, credential removal/validation, and history filters in the UI.
-- Obtain exact staging authorization before migration or deployment. Existing hosting inventory did not establish a safe independent continuous worker environment.
-- Configure credentials only through the secure owner-side Admin flow and obtain explicit approval before any controlled public post.
-- Persisted SmartExit signal snapshots were not queried; the sample charts are fixture-only.
-- Actual queue-to-post dry-run latency and worker restart/lease recovery have not been measured against a database-backed worker.
+## Safety state
+
+- Auto Trigger remains off by default; publishing defaults to `DRY_RUN`.
+- No Square credential was configured or disclosed.
+- No public post was made.
+- No migration or deployment was applied.
+- No real-money trading behavior was enabled or changed.
+
+Current acceptance status: **NOT READY**. See `docs/SQUARE_ACCEPTANCE_REPORT.md` for the requirement-by-requirement matrix and exact owner actions.

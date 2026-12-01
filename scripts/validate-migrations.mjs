@@ -35,13 +35,16 @@ export const EXPECTED_MIGRATIONS = [
   '202611290002_adaptive_profit_protection.sql',
   '202611290004_signal_seen_state.sql',
   '202611290005_ai_provider_configs.sql',
+  '20261130031500_notification_sound_default_on.sql',
+  '20261130060000_demo_reconciliation_symbol_identity.sql',
+  '20261130233000_ai_advisory_agents.sql',
   '202612010001_binance_square_social_automation.sql',
 ];
 
 export const EXPECTED_VERIFICATION_FILES = EXPECTED_MIGRATIONS.map((name) => name);
 
-const migrationPattern = /^(\d{12})_.+\.sql$/;
-const localDatabaseVersions = EXPECTED_MIGRATIONS.map((name) => name.slice(0, 12));
+const migrationPattern = /^(\d{12,14})_.+\.sql$/;
+const localDatabaseVersions = EXPECTED_MIGRATIONS.map((name) => name.slice(0, name.indexOf('_')));
 
 export function queryLocalMigrationStatus(run = spawnSync) {
   const expectedVersions = localDatabaseVersions.map((version) => `'${version}'`).join(', ');
@@ -50,7 +53,7 @@ export function queryLocalMigrationStatus(run = spawnSync) {
     // MCP may assign a 14-digit application-time version and retain the
     // reviewed filename prefix in name. Normalize without repairing the ledger.
     `SELECT COALESCE(json_agg(DISTINCT migration_version ORDER BY migration_version), '[]'::json)::text`,
-    'FROM (SELECT COALESCE(substring(name FROM \'^([0-9]{12})_\'), version::text) AS migration_version',
+    'FROM (SELECT COALESCE(substring(name FROM \'^([0-9]{12,14})_\'), version::text) AS migration_version',
     'FROM supabase_migrations.schema_migrations) AS normalized',
     `WHERE migration_version IN (${expectedVersions});`,
     'COMMIT;',
@@ -171,7 +174,7 @@ function printReport(report, localStatus = null) {
   console.log(`Migration files: ${report.valid ? 'VALID' : 'INVALID'}`);
   console.log(localStatus?.message ?? report.migrationStatusMessage);
   for (const name of report.expected) {
-    const version = name.slice(0, 12);
+    const version = name.slice(0, name.indexOf('_'));
     const status = localStatus
       ? localStatus.status === 'UNKNOWN'
         ? 'UNKNOWN'
