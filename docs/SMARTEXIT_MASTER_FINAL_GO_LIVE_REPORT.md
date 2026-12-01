@@ -1,150 +1,216 @@
-# SmartExit Master Final Go-Live Report
+# SmartExit Master Final Go-Live Report — Render Staging Continuation
 
-**Final status: NOT READY**
+**Overall status: NOT READY FOR STAGING DEPLOYMENT OR PRODUCTION**
 
-This report records the locally integrated Core/Square release candidate and the offline checks completed on it. It is not approval to deploy, apply migrations, configure credentials, enable real-money trading, or publish to Binance Square.
+This report distinguishes local/offline evidence from live Staging acceptance.
+The existing Render Staging service is the only hosting target for this
+continuation. No Production access or action was taken.
 
-## Release identity and workspace safety
+## Release identity
 
-- Integration worktree: `C:\Users\91797\Ethcryptohub-final-integration`
+- Repository: `ethcryptohub2/ETHcryptohub`
+- Worktree: `C:\Users\91797\Ethcryptohub-final-integration`
 - Branch: `release/master-final-integration-20261201`
-- AI implementation commit: `850e253e0cd00cdbc5afb547cc61e82fcdb44f73`
-- Previous report checkpoint: `b3c6adea35b2a1df7102e2a4b85648a7fc08a5e0`
-- Verified local restore checkpoint: `39464d0`
-- Pre-change integration baseline: `9f67ab92f24a6aebe8353d0dc86be381cc491606`
-- Square feature checkpoint: `c31a05d4b1262e35e1e0970f7838b2fc2b1676bb`
-- Square integration baseline: `43f4c267b4efbc9773fd551b46b47d1d93b7e464`
-- Core `origin/main` last verified during preflight: `e4d311c39f0e04ee9e31cd3334e2f3af70448a1e`; reconfirm its tip before any future integration or release.
-- The integration merge includes the committed Square branch and `functional-staging`; local primary-checkout changes were not merged. The primary checkout remains untouched and dirty.
-- The isolated PostgreSQL 17 restore rehearsal script and phase progress record are committed as `39464d0`. This report and its plain-text copy are the only remaining continuation changes before the final report checkpoint.
-- No push, deployment, migration, production write, existing Staging database write, real credential configuration, paid resource creation, public post, or modification of financial history occurred.
-- A prior local merge command disabled Git hooks. Inspection found no configured hooks path and no non-sample hook files in the common hooks directory; no repository hook was available to run. No commit was created for the current uncommitted changes.
+- Starting HEAD: `63ccb3654fdcf623b6d4141027a1cf34a4ff1de1`
+- Verified source implementation commit:
+  `0db0287bb0dcebc8814c004b73abf206b30f6b5e`
+- The final report is committed in the later documentation checkpoint; the
+  exact final HEAD is stated in the task completion summary.
+- At the implementation checkpoint, this branch tracked `origin/main` and was
+  112 commits ahead of `origin/main` and 35 commits ahead of
+  `origin/functional-staging`.
+- No push or merge was performed. A plain push could target `main`.
 
-## Offline validation evidence
+## Executive result
 
-All commands below were run sequentially in the integration worktree after updating the lockfile.
+- **Offline engineering:** Partial pass. Render readiness checks, advisory data
+  mapping, provider-key update safety, and Square regression tests passed.
+- **Live Staging readiness:** Blocked. Render service plan, branch, deployed SHA,
+  configuration, and logs were not verified; Supabase migration ledger was not
+  queried.
+- **Actual AI connectivity:** Not tested for every provider.
+- **Actual Binance Square posting:** Not tested; no public post was made.
+- **Actual notification delivery:** Not verified.
+- **Total additional cost:** **$0.00**.
+- No migration, deployment, push, Production action, real credential use,
+  financial record change, or live trading action occurred.
+- Live Auto Trigger, DRY RUN, Emergency Stop, and publishing-gate values were
+  not read; source defaults/tests are not evidence of live Staging values.
 
-| Command | Actual result | Status |
+## Live evidence and blockers
+
+### Render health
+
+A read-only `GET https://smartexit-staging.onrender.com/api/health?ready=1`
+returned HTTP 200. It reported `environment=staging`, database configured and
+healthy, and WebSocket connected. One observed RSS value was 286 MB and one
+observed database latency was 494 ms. These are single response observations,
+not performance or project-identity acceptance.
+
+### Render identity
+
+The Render Dashboard required owner sign-in, which was unavailable. Service ID,
+plan eligibility, connected branch, deployed commit SHA, start command,
+environment variables, logs, auto-deploy settings, and worker configuration
+remain **UNKNOWN**.
+
+### AI Control Center
+
+Provider cards were visible with masked credential metadata. No Add, Edit, Save
+& Apply, Enable/Disable, or Test Connection action was clicked.
+
+- A read-only `GET /api/admin/ai-providers` without an authenticated Admin
+  session returned HTTP 403, `Admin only`. This does not establish a provider
+  route defect.
+- A read-only `GET /api/admin/ai-supervisor` returned HTTP 404. The local
+  production build includes this route, but the Render deployment branch/SHA is
+  unknown. The remote `functional-staging` tree at
+  `c49a3a21f66c6ff426b4cce5b89d8a70837925d1` lacks the route. This is a
+  plausible deployment mismatch, not a confirmed live cause.
+- No authenticated Admin session, customer session, server log, or provider
+  test request was available. The reported red UI error was not reproduced;
+  its route, validation error, database cause, and deployed version remain
+  unconfirmed.
+
+The Supabase Dashboard also required owner sign-in. The expected project
+reference is `ghecpkpaxbrvehquhzkr`, but live project identity and migration
+ledger remain unknown. No live query or database write occurred.
+
+## Local changes in this continuation
+
+| Requirement area | Implementation evidence | Status / missing evidence |
 |---|---|---|
-| `npm audit fix` | Exit 0; updated compatible development dependency resolutions; package manifest unchanged. | PASS |
-| `npm audit` | Exit 0; 0 vulnerabilities. | PASS |
-| `npm run typecheck` | Exit 0; `tsc --noEmit` passed. | PASS |
-| `npm run lint` | Exit 0; 0 errors and 12 warnings across existing Core files. | PASS WITH WARNINGS |
-| `npm run build` | Exit 0; Next.js production build completed and emitted the Admin/Square routes. | PASS |
-| `npm run test:exchanges` | Exit 0; 133 files, 909 tests, 908 passed, 0 failed, 1 skipped. | PASS; ONE OPT-IN TEST SKIPPED |
-| `npm run test:social-automation` | Exit 0; 31 passed, 0 failed. | PASS |
-| Focused AI tests (8 files, run sequentially with `node --import tsx --test`) | Exit 0; 47 passed, 0 failed. Covers provider adapters, provider bounds, Admin route checks, credential protection, dispatch policy, and consensus. | PASS OFFLINE / MOCKED |
-| `node --test scripts/validate-migrations.test.mjs` | Exit 0; 12 passed, 0 failed. | PASS |
-| `npm run validate:migrations` | Exit 0; 39 migration/verification pairs found, plus 3 standalone verification fixtures. This command did not query a database. | PASS FOR INVENTORY ONLY |
-| Isolated PostgreSQL 17.12 AI migration acceptance | Disposable loopback-only cluster applied the two existing AI migrations, verified rollback of the new migration, reapplied it, and checked forced RLS, browser/service-role and sequence privileges, fail-closed defaults, new provider seeds, and append-only audit behavior. Cluster was stopped and removed. Existing PostgreSQL services and application databases were not contacted. | PASS FOR ISOLATED SYNTHETIC SCHEMA |
-| `powershell -NoProfile -File scripts\restore-staging-backup-local.ps1` | PASS. Used the previously verified DPAPI archive and a disposable PostgreSQL 17.12 cluster with a random password, SCRAM auth, inherited `PG*` variables cleared, 127.0.0.1-only binding, per-process timeouts and captured output. Public/migration schema and transactional data restore passed. Verified 83 public tables / 113,232 rows, all public tables RLS-enabled, six forced-RLS tables, zero FK anti-join violations, and 27 ledger entries. Cluster and decrypted archive were removed. | PASS FOR LOCAL APPLICATION/PUBLIC RESTORE |
-| Snapshot ledger comparison | Compared the 27 entries in the restored backup to the 39 local migration names: 13 current source migrations are absent from this snapshot ledger, and `20261129082513_user_live_trading_access` is an applied ledger entry without matching source in this worktree. This is snapshot-only evidence; live Staging ledger remains unknown. | BLOCKED FOR LIVE STAGING |
-| Browser GET `https://cryptohub.vercel.app/admin` | Returned Vercel “Deployment temporarily paused” with HTTP 402 before the application loaded. No AI-provider route, Admin UI, or deployed SHA was observable. | BLOCKED FOR ONLINE DIAGNOSIS |
-| Isolated PostgreSQL 17.12 Square acceptance from the prior checkpoint | 33 synthetic-data checks passed in a disposable loopback-only cluster; that prior cluster was stopped and removed. | PASS FOR THAT LOCAL RUN |
-
-The exchange suite's skipped case is gated by `SMARTEXIT_CONTROLLED_PG_FIXTURE=true`; it was separately exercised against the disposable PostgreSQL fixture in the prior checkpoint. That does not count as a Staging database test.
+| Render readiness | [`staging-readiness.mjs`](../scripts/staging-readiness.mjs), lines 75–168; [`staging-readiness.test.mjs`](../scripts/staging-readiness.test.mjs), lines 96–110. Checks Render service ID, staging branch, full deployment SHA, URL, environment, database target, and safety gates. | Offline checks pass. Real private deployment identity is absent. |
+| Render deployment guidance | [`DEPLOYMENT.md`](../DEPLOYMENT.md), lines 53–54. Documents existing Render service and warns that `npm run start:render` also starts the Demo worker unless `DISABLE_EMBEDDED_WORKER=true`. | Dashboard command and worker configuration are not verified. |
+| Advisory evidence mapping | [`route.ts`](../app/api/admin/ai-providers/route.ts), lines 172–425; [`ai-admin-batch27.test.mjs`](../lib/ai-admin-batch27.test.mjs), lines 71–113. Adds bounded signal references, report sections, and optional Square queue data. | Optional market/Square sources report `INCOMPLETE` when unavailable. No live Staging schema was queried. |
+| AI event inputs | [`supervisor.ts`](../lib/ai/supervisor.ts), lines 21–85. Adds market signal counts, stale scanner observations, lifecycle anomalies, reconciliation, Square queue review, and consolidated reporting events. | Deterministic evidence checks only. Requested technical-signal and explicit risk-analysis roles are not fully wired; no verified market-direction analysis. |
+| Provider-key edit safety | [`ai-control-center.tsx`](../app/admin/ai-control-center.tsx), lines 300–323 and 413–421; [`route.ts`](../app/api/admin/ai-providers/route.ts), lines 79–86 and 585–695; [`ai-credentials.test.mjs`](../lib/ai-credentials.test.mjs), lines 32–53. Blank key preserves existing ciphertext and last-four metadata; explicit removal is separate and requires disabling a non-Ollama provider. | Source/offline tests pass. Live credential persistence was not tested. No key is returned or decrypted for the UI. |
+| Structured Admin report UI | [`ai-control-center.tsx`](../app/admin/ai-control-center.tsx), lines 814–846. Displays signal references and report-section status. | Live Admin acceptance is blocked. |
+| Square test scope | [`social-automation.test.mjs`](../tests/social-automation.test.mjs), lines 1–15. Imports this worktree's Square modules rather than a sibling checkout. | 31 synthetic/mock tests pass; no API eligibility or live dispatch. |
 
 ## Acceptance matrix
 
-| Requirement | Evidence and result | Status | Missing evidence / action |
-|---|---|---|---|
-| Preserve SmartExit Core and trading protections | Core and Square were integrated from committed refs into an isolated release worktree. The dirty primary checkout was left untouched. Offline typecheck, lint, build, and exchange suite passed. No deployment or live action occurred. | PASS OFFLINE | Reconfirm current `origin/main`; review the final release diff before any PR or release. |
-| Square Admin authorization, customer rejection, CSRF, validation, and secret handling | `app/api/admin/square/` route guards and mocked authorization cases are documented in [SQUARE_ACCEPTANCE_REPORT.md](../docs/SQUARE_ACCEPTANCE_REPORT.md). Square tests passed 31/31. | PARTIAL | No authenticated Admin/customer browser acceptance was run. Use dedicated non-production test identities and verify persistence after reload/logout/worker restart. |
-| Transactional signal outbox, duplicate suppression, and no historical backfill | Additive outbox migration and event mapping are covered by source tests and prior synthetic PostgreSQL rollback/duplicate/cutoff checks. | PASS FOR SYNTHETIC CASES | Verify complete scanner transition behavior with isolated application fixtures; no live scanner event was used. |
-| Actionable signal/event mapping and public-only data | Standard and High-Risk source mapping and observation-only wording are covered by tests. ENTRY_READY and selected market observations are exercised. | PARTIAL | Persisted isolated fixtures for every transition (ENTRY_TRIGGERED, TP1-TP3, SL, expiry, cancellation) are incomplete. Trailing publishing stays hard-disabled until its lifecycle producer is verified. |
-| Publishable chart uses actual signal levels and historical candles | Worker chart creation requires persisted signal levels; candle tests preserve OHLCV chronology and cap candles at the source event time. The saved visual images are explicitly labeled test fixtures, not publishable signal charts. | PARTIAL / NOT ACCEPTED FOR LIVE USE | No chart from an actual persisted SmartExit signal snapshot was generated or accepted. Obtain a synthetic persisted signal fixture and review both directions. |
-| LONG/SHORT chart visual acceptance | Fixture PNGs were visually inspected in the prior Square audit at 1080 x 1080. LONG uses green upward and SHORT red downward illustrative arrows; axes, level labels, projection region, watermark, and test-fixture warning are present. | PASS FOR FIXTURES ONLY | Do not treat fixture levels as real signal levels or publish them. Verify mobile legibility again on real-level synthetic acceptance charts. |
-| Editable templates, custom hashtags/cashtags, strategy/event overrides, scheduling, and quota | Square tests cover templates, hashtags, timezone schedule, and quota behavior; synthetic database tests covered atomic quota reservations. | PASS FOR TESTED CASES | Authenticated Admin persistence/UI acceptance remains outstanding. |
-| Queue concurrency, per-signal order, lease recovery, retries, restart, ambiguous outcomes | Tests cover claim ordering, lease recovery/quarantine, unknown submission outcome, and worker safety. The isolated PostgreSQL run tested competing claimers and lease recovery. | PASS FOR SYNTHETIC CASES | No process-kill/restart was performed on the proposed hosted worker. Unknown post outcomes must remain quarantined, not automatically retried. |
-| Emergency Stop, Auto Trigger, DRY RUN, approval gates | Defaults and worker gates are exercised in Square unit tests; settings tests reject enabling unverified trailing publishing. | PASS IN MOCKS; STAGING BLOCKED | No external dispatch was attempted. Recheck gates immediately before any authorized staging dispatch. |
-| Notification preferences and events | Save & Apply preference persistence and internal event creation are covered by tests and prior local PostgreSQL persistence checks. | PARTIAL | No external delivery channel/adapter is configured or verified. Event creation is not evidence of delivery. |
-| Migration schema, RLS, grants, rollback, and compatibility | Four additive Square migrations and the AI controls migration have prior isolated PostgreSQL/inventory evidence; the current local restore found RLS enabled on all 83 public tables and FORCE RLS on six. The snapshot ledger contains 27 entries. Thirteen local migrations are absent and one ledger-only entry lacks source. | PASS LOCALLY; LIVE STAGING BLOCKED | The backup ledger is not the live Staging ledger. Reconcile all 13 pending files and the unmatched `user_live_trading_access` entry; separately authorize a read-only live ledger check before considering any migration apply. |
-| Staging identity and backup | The previously verified backup manifest is `STAGING` and the earlier verified project ref is `ghecpkpaxbrvehquhzkr`. The decrypted archive SHA-256 matches `032B922F...B56B`, 11,197,035 bytes. The local rehearsal restored 83 public tables / 113,232 rows and 27 ledger entries, with zero FK violations. The disposable cluster and decrypted file were removed. | PASS FOR LOCAL BACKUP RESTORE; LIVE STAGING UNKNOWN | No live Staging connection or migration was performed. Managed Supabase Auth/Storage are not a full local replica; owner authorization is still required for any live read or migration. |
-| Online AI Control Center error diagnosis | A read-only browser GET to `https://cryptohub.vercel.app/admin` displayed Vercel’s “Deployment temporarily paused” page and HTTP 402. The app did not load, so no provider API route or server log was reached and the failing request/deployed commit cannot be identified. | BLOCKED BEFORE APPLICATION | Restore the deployment or provide the correct authenticated non-production URL, Admin/customer identities, and recording/network evidence. Do not infer the original provider-card error cause from the 402. |
-| Separate free continuous Square worker | Render's current Staging service is Starter and not a free always-on background worker. Northflank's existing `smartexit-staging` is a combined trading/web service on `nf-compute-20` (0.2 CPU, 512 MB; previously observed listed cost $0.008/hour), not a separate free worker. | BLOCKED | Do not deploy Square into the combined trading service. Identify an eligible existing free continuous-worker service and verify limits before deployment. |
-| Binance Square API contract and owner eligibility | Pinned contract is documented in [SQUARE_ARCHITECTURE.md](../docs/SQUARE_ARCHITECTURE.md); mock text/media/error tests passed. No key was configured. Account-specific Creator Center/API eligibility and a fresh official-documentation recheck are unavailable. | PARTIAL; ACCOUNT ELIGIBILITY BLOCKED | Owner must verify eligibility and current media/post restrictions through official account access. No key in chat; no public post without separate explicit approval. |
-| Dry-run latency and worker health | Mock worker tests passed. No real dry-run was dispatched to an API or hosted worker, and no hosted heartbeat/latency measurement exists. | BLOCKED / NOT MEASURED | No latency claim can be made. Measure only after separate staging authorization, with Auto Trigger OFF and DRY RUN enabled. |
-| Production readiness | No production activity was attempted. | NOT READY | Complete all staging gates and owner approvals first; public posting and live trading remain separately gated. |
+| Requirement | Status | Evidence / remaining action |
+|---|---|---|
+| Render health | **PASS, limited** | HTTP 200 health response. Service identity remains unknown. |
+| Render branch/SHA/plan/logs | **BLOCKED** | Owner must sign in to Render Dashboard. |
+| AI Admin error diagnosis | **PARTIAL** | 403 without Admin session; supervisor 404; deployed SHA and cause unverified. |
+| Provider Add/Edit/Save/test | **PARTIAL** | Offline source tests only; no authenticated browser persistence or connection test. |
+| Empty API-key edit safety | **PASS in source** | Blank preserves ciphertext; removal is explicit. No live credential persistence test. |
+| Five named provider adapters | **PASS mocked** | Prior checkpoint's 47 focused AI tests passed offline. |
+| OpenAI/Gemini/DeepSeek/xAI/Claude connectivity | **NOT TESTED** | Account eligibility and configured models are unverified. |
+| Groq/OpenRouter/Ollama/custom endpoints | **PASS mocked** | Existing support is preserved; no live endpoint tested. |
+| AI event evidence/report | **PARTIAL** | Bounded references/report sections exist. Technical-signal and explicit risk-analysis roles are not fully wired; no verified directional analysis. |
+| AI failover/consensus/cost controls | **PARTIAL** | Existing offline/mock coverage only. No live provider failover, billing, or quota evidence. |
+| Square API/queue safety | **PASS in mocks** | 31 focused tests; no account eligibility or live dispatch. Trailing publishing stays hard-disabled pending lifecycle-source verification. |
+| Persisted signal charts/visuals | **PARTIAL** | Fixture chart tests only; no real persisted-signal chart accepted for publishing. |
+| Separate Square worker | **BLOCKED** | No hosted worker, Task Scheduler registration, or live heartbeat verified. |
+| Notification event creation | **PASS in tests** | Preference Save & Apply and failure-event tests passed. |
+| Notification delivery | **NOT VERIFIED** | No successful delivery evidence. |
+| Staging migration ledger | **BLOCKED** | No live query. Reconcile source mismatch and obtain a current recovery point before any migration. |
+| Staging Admin/customer acceptance | **BLOCKED** | No authenticated sessions. |
+| Production readiness | **NOT READY** | No Production activity; all release gates remain closed. |
 
-## AI provider integration acceptance
+## AI provider and spend status
 
-The AI additions are **offline-accepted only**. All provider/network tests used mocked responses. The deployment environment gate, global emergency stop, external-call switch, zero default quota/spend limits, and absent owner authorization keep actual provider requests disabled.
+OpenAI, Google Gemini, DeepSeek, xAI/Grok, and Anthropic Claude adapters are
+implemented in the prior source checkpoint and were exercised with mocked
+transport in the prior 47-test offline suite. Groq, OpenRouter, local Ollama,
+and custom OpenAI-compatible endpoints remain supported.
 
-Official public pricing/free-tier pages were checked during this continuation: [OpenAI API pricing](https://developers.openai.com/api/docs/pricing), [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing), [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing), [xAI model pricing](https://docs.x.ai/docs/models), [Anthropic API pricing](https://platform.claude.com/docs/en/about-claude/pricing), [Groq supported models](https://console.groq.com/docs/models) and [rate limits](https://console.groq.com/docs/rate-limits), and [OpenRouter plans/pricing](https://openrouter.ai/pricing). OpenAI, DeepSeek, xAI, and Anthropic publish token-based API pricing; Gemini documents free access only for limited models and says free-tier content may be used to improve Google's products; OpenRouter lists a free plan with limited free models/rate limits and otherwise provider pricing/platform fees. Groq limits and prices depend on model and the owner's organization. These public pages do not establish this owner's eligibility, credits, account limits, or billing status. No consumer subscription or promotional API credit is assumed. External providers remain disabled until a zero-cost path is verified and explicitly authorized; no provider call was made.
+For **each** provider, actual live status is **NOT TESTED**. Account-specific
+free-tier eligibility, available quota, current model configuration, and
+connectivity are **UNVERIFIED**. Do not label an untested provider Connected.
+No credentials were accessed or disclosed. No API request was sent. External
+AI use remains disabled absent owner verification and authorization; the
+spending budget remains zero. Actual API expense: **$0.00**.
 
-**Confirmed defect corrected:** the untouched DeepSeek default had `/v1` appended to its API base even though the current official DeepSeek Chat Completions reference specifies base `https://api.deepseek.com` plus `/chat/completions`. The Admin default and a narrowly scoped additive migration correction now use the documented base; the isolated PostgreSQL 17 migration test confirms only the untouched seeded row is normalized. Configured user endpoints are preserved.
+The 27 tests run in this continuation cover advisory mapping, event validation,
+key encryption/masking, and key-edit source behavior; they are not provider
+connectivity tests.
 
-| Provider / feature | Implementation and actual test evidence | Status | Missing evidence / owner action |
-|---|---|---|---|
-| OpenAI | Responses API adapter uses `/v1/responses`, configured model/output limit, and `store: false`; mocked request/response tested by `lib/ai-transport-batch20.test.mjs` (10/10 suite). | PASS MOCKED | No credential or actual connectivity test; choose a current model from OpenAI's official docs and confirm owner billing/authorization. |
-| Google Gemini | `generateContent` adapter with bounded output; mocked transport tested in `lib/ai-transport-batch20.test.mjs`. | PASS MOCKED | Free/API eligibility is not verified for the owner's project; no live request. |
-| DeepSeek | OpenAI-compatible chat-completions transport and fixed official origin; included in approved-provider mocked transport tests. | PASS MOCKED | No credentials, current account pricing/free eligibility, or live connection evidence. |
-| xAI / Grok | Responses adapter uses configured model and disables response storage; mocked in `lib/ai-provider-expansion.test.mjs` (8/8 suite). | PASS MOCKED | No credentials or live connection; owner must confirm eligibility and current pricing. |
-| Anthropic Claude | Messages adapter uses configured model, version header, and bounded tokens; mocked in `lib/ai-provider-expansion.test.mjs`. | PASS MOCKED | No credentials or live connection; no free API eligibility is assumed. |
-| Preserved providers: Groq and OpenRouter | Existing configured providers remain supported and their fixed-origin chat-completions requests are mocked in `lib/ai-transport-batch20.test.mjs`. | PASS MOCKED | Account-specific rates/free eligibility and actual connectivity remain unverified. |
-| Local Ollama and custom OpenAI-compatible endpoints | Ollama is restricted to loopback; custom HTTPS uses operator origin allowlisting, public-DNS validation, address pinning, and redirects disabled. Mocked SSRF/transport cases pass. | PASS OFFLINE | No local model runtime or owner-approved custom endpoint was tested. |
-| API key handling and Admin routes | Encryption/masking tests: `lib/ai-credentials.test.mjs` (2/2); route authorization/CSRF/secret-source checks: `lib/ai-admin-controls.test.mjs` (3/3). Production Admin browser route was blocked by the hosting 402 response before app load. | PASS SOURCE/MOCK TESTS; ONLINE BLOCKED | No authenticated browser session, logout/reload persistence, customer rejection test, or confirmed deployed commit/route. |
-| Single-provider / automatic failover / consensus | Runtime, dispatch and consensus tests are included in the 47 focused AI tests; failed/missing provider responses and disagreement are represented. | PASS OFFLINE | No live provider failover or actual token/cost reporting evidence. Consensus is advisory and does not establish signal accuracy. |
-| Budget, quota, cache, emergency stop | Code and unit coverage keep global settings fail-closed; provider dispatch requires the environment switch, database controls, eligible free use or positive authorized spend. Defaults are emergency stop ON, external calls OFF, and zero global requests/tokens/spend. | PASS OFFLINE; LIVE DISPATCH BLOCKED | No request was dispatched. Owner must verify zero-cost eligibility and explicitly authorize any external use; additional spend remains $0. |
-| Advisory agents and Multi-AI Supervisor | The original four deterministic roles are preserved and role configuration includes the requested additional roles. Existing deterministic sources still cover only the original role set; no validated event source exists for every requested agent. The Admin view currently emphasizes summaries rather than a complete structured, signal-referenced provider report. | PARTIAL | Implement and validate missing role input sources and structured per-provider supervisor display, then add authenticated browser tests. Do not send all scanner symbols to providers. |
-| AI usage dashboard | Admin-only date-filtered summary/CSV endpoint records requests, status, reported/estimated cost, tokens when returned, cache hits, rate limits, failover, and latency. Values are not verified billing statements. | PARTIAL | No browser acceptance or account billing reconciliation; provider availability/quota remaining is not proven by a live API. |
-| New AI controls migration | `20261201170000_ai_supervisor_controls.sql` passed a disposable PostgreSQL 17.12 apply/rollback/reapply test with RLS/grant/sequence/default/audit assertions. | PASS ISOLATED; NOT APPLIED TO APP DB | SmartExit Staging/Production state remains UNKNOWN; do not apply without confirmed Staging identity, restorable backup, and separate authorization. |
-| Actual API connectivity and expense | No provider API calls or credentials were used. Expense attributable to this work: **$0.00**. Official provider price/free-tier pages were reviewed, but no account-specific entitlement or credits were verified. | NOT TESTED; NO SPEND | Owner must verify provider project eligibility, model-specific free terms/data-use conditions, and account limits; configure secrets through the secure Admin path only after staging and zero-cost/budget gates are approved. |
+## Database and restore
 
-## Hosting and deployment findings
+The previously verified encrypted Staging backup and local PostgreSQL 17
+restore were not repeated. Prior checkpoint `39464d0` records:
 
-- Render `smartexit-staging` was observed on the Starter plan with auto-deploy disabled and an older deployment; it is not an eligible free continuous background-worker target.
-- Northflank `smartexit-staging` is a combined service and uses a paid `nf-compute-20` plan. It shares trading application resources and is not approved for a separate Square worker.
-- No worker deployment, resource creation, network test, restart test, or resource consumption occurred.
-- Do not add Square publishing to the trading worker or deploy to Production.
-- The deployment checklist is in [SQUARE_STAGING_RUNBOOK.md](../docs/SQUARE_STAGING_RUNBOOK.md).
+- 83 public tables; 113,232 rows; 27 migration ledger entries.
+- Zero foreign-key anti-join violations.
+- RLS enabled on all 83 tables; FORCE RLS on six.
+- PostgreSQL 17.12 loopback-only restore used SCRAM and a random temporary
+  password. The decrypted archive and disposable cluster were removed; the
+  original encrypted backup was preserved.
 
-## Chart and generated-file evidence
+Comparing that snapshot ledger with the 39 local migration/verification pairs
+found 13 repository migrations absent from the snapshot ledger and one
+ledger-only entry, `20261129082513_user_live_trading_access`, with no matching
+source in the known local history/worktrees. A sibling contains the differently
+numbered `202611290003_user_live_trading_access.sql`; it was not treated as
+equivalent.
 
-- LONG fixture: `%TEMP%\SMARTEXIT_SQUARE_LONG_FIXTURE_ACCEPTANCE.png`
-- SHORT fixture: `%TEMP%\SMARTEXIT_SQUARE_SHORT_FIXTURE_ACCEPTANCE.png`
-- Both are 1080 x 1080 fixture charts from actual public OHLCV candles, with hardcoded test-only entry/SL/TP levels, a fixture warning, ETHcryptohub watermark, price/time axes, candles, and illustrative direction arrows.
-- They are not actual SmartExit signal charts and are not publishable.
-- No candles were fabricated for those fixture charts, but no real persisted signal snapshot was available for chart acceptance.
+This is snapshot evidence only, not the live Staging ledger. Managed Supabase
+Auth/Storage are not a complete local replica. No migration was applied. Before
+any future migration, verify live identity/ledger, reconcile the unmatched
+migration, and obtain a fresh verified recovery point if the existing backup is
+stale.
 
-## Current files and Git state
+## Validation run in this continuation
 
-- `scripts/restore-staging-backup-local.ps1` and `docs/SMARTEXIT_FINAL_CONTINUATION_PROGRESS.md` are committed in `39464d0`.
-- This report and `SMARTEXIT_MASTER_FINAL_GO_LIVE_REPORT.txt` are committed after `39464d0` with the restore and live-browser evidence; final Git status is clean.
-- Updated this report and `SMARTEXIT_MASTER_FINAL_GO_LIVE_REPORT.txt` with the restore and live-browser evidence.
-- The prior AI/Square implementation and reports remain in their committed branch history. At the time of this report update, the current branch is `release/master-final-integration-20261201`, with local continuation changes not yet committed.
-- No push, merge, staging/production migration, or deployment occurred. The original primary checkout was not modified by this continuation.
+Commands were run sequentially:
 
-The Square feature merge also contains the source/migration corrections listed in [SQUARE_ACCEPTANCE_REPORT.md](../docs/SQUARE_ACCEPTANCE_REPORT.md), including the unknown-outcome status-width fix and forced-RLS migration. The current uncommitted files are preserved; no change was made to the original dirty primary checkout.
+| Command | Actual result |
+|---|---|
+| `node --import tsx --test lib/ai-credentials.test.mjs lib/ai-admin-batch27.test.mjs lib/ai-ui-batch28.test.mjs lib/ai-supervisor.test.mjs` | **27 passed, 0 failed** |
+| `node --test scripts/staging-readiness.test.mjs` | **6 passed, 0 failed** |
+| `npm run test:social-automation` | **31 passed, 0 failed**. A mocked heartbeat-failure diagnostic was logged by its expected failure case. |
+| `npm run typecheck` | **PASS** |
+| `npm run lint` | **PASS**, 0 errors and 12 existing warnings in unrelated Core files |
+| `npm run build` | **PASS**; local build emitted `/api/admin/ai-providers` and `/api/admin/ai-supervisor` |
+| `npm run validate:staging-readiness` | **EXPECTED NOT READY**; exited 1 after reporting missing private Render/Supabase identity values and `READY_FOR_STAGING_REVIEW: NO`. No network/database call was attempted. |
+| `git diff --check` | **PASS** |
 
-## Continuation evidence and exact migration comparison
+Prior checkpoint, not rerun here: `npm run test:exchanges` (908 passed, 0
+failed, 1 skipped), migration validation tests (12 passed), and isolated
+PostgreSQL restore acceptance.
 
-| Requirement | Source/evidence | Actual command/result | Status | Missing evidence/action |
-|---|---|---|---|---|
-| Secure isolated restore | `scripts/restore-staging-backup-local.ps1:21,56,185,200,223,231,262,278,285,294,347,398,433`; progress/results in `docs/SMARTEXIT_FINAL_CONTINUATION_PROGRESS.md`. | `powershell -NoProfile -File scripts\restore-staging-backup-local.ps1` — PASS. Verified DPAPI readback and decrypted SHA-256 `032B922F...B56B`, 11,197,035 bytes; PostgreSQL 17 SCRAM init/start, dependency prep, TOC, schema, data and verification passed; shutdown/cleanup passed. | PASS, local restore only | Full managed Supabase Auth/Storage recovery is not reproduced. No hosted database was contacted. |
-| Public application row counts and integrity | Restore script's `verify.sql` output. | 83 tables / 113,232 rows; users 12, AI provider configs 5, market signals 3,878, signal events 13,581, executions 700, lifecycle events 2,123, trade rows 0, migration ledger 27; FK anti-join violations 0. | PASS for restored snapshot | These are local snapshot counts, not a comparison to a live Staging DB. |
-| RLS in restored snapshot | Restore verification query. | All 83 public tables have RLS enabled; six have FORCE RLS. | PASS for reported catalog counts | Role grants/sequence privileges were not exhaustively audited by this restore script; prior isolated AI/Square checks are not a live Staging catalog audit. |
-| Compare snapshot ledger with source files | Restored ledger versions/names compared to 39 `supabase/migrations/*.sql`; `npm run validate:migrations` inventories 39 matching pairs. | 13 repository migrations are absent from this snapshot ledger: `202611270001_execution_notification_event_types`, `202611280001_trade_performance_reporting`, `202611290001_trade_lifecycle_events`, `202611290002_adaptive_profit_protection`, `202611290004_signal_seen_state`, `202611290005_ai_provider_configs`, `20261130031500_notification_sound_default_on`, `20261130233000_ai_advisory_agents`, `202612010001_binance_square_social_automation`, `20261201121919_square_worker_notifications_and_recovery`, `20261201143000_square_force_row_level_security`, `20261201150000_square_unknown_outcome_status_width`, and `20261201170000_ai_supervisor_controls`. The snapshot also contains `20261129082513_user_live_trading_access` without a matching source migration in this worktree. | BLOCKED for migration application | The backup ledger is historical snapshot evidence only. Reconcile this orphan/pending set and obtain authorization for a read-only live Staging ledger query before any apply. |
-| Online AI Control Center | Browser page `https://cryptohub.vercel.app/admin`; candidate source routes `app/api/admin/ai-providers/route.ts:105,226,372` and `app/api/admin/ai-providers/test/route.ts:50`. | Read-only GET opened the Vercel “Deployment temporarily paused” response with HTTP 402; app UI and API routes were not reached. | BLOCKED before app | Need deployment restored or correct non-production URL, authenticated Admin/customer identities, and provided recording/network/server evidence. Exact reported AI provider error route, response, and deployed SHA remain unknown. |
-| AI external provider connectivity | Five provider adapters and mocked tests documented in the AI provider section. | No provider request, credentials, or account-level quota check performed; additional cost $0.00. | NOT TESTED | All provider connectivity/free eligibility remains unverified. Keep external calls disabled until free access and authorization are evidenced. |
-| AI advisory inputs and structured supervisor report | `lib/ai/supervisor.ts:3,8,14,42`; `lib/ai/database-supervisor.ts:23,39,72,112,119`. | Offline/mock acceptance from the prior checkpoint: 47 focused AI tests passed. No live dispatch. | PARTIAL | Add validated event sources and per-provider, signal-referenced Admin report; do not make AI block protection or trading. |
-| AI usage dashboard | `app/api/admin/ai-usage/route.ts:55,57,60,78,111,139`; UI export in `app/admin/ai-control-center.tsx:824`. | Admin-only range validation, recorded-usage summary and CSV export are implemented; no browser acceptance due to the paused deployment. | PARTIAL | Verify authenticated persistence/export and reconcile billing only from provider account evidence. |
-| Square persisted lifecycle/chart and worker acceptance | `app/api/admin/square/settings/route.ts:112,124`; `workers/square-publisher-worker.ts:204,220,293,313,451,516`; `lib/social-automation/chart-data.ts:4`; `lib/social-automation/charts/chart-generator.ts:219`; see [SQUARE_ACCEPTANCE_REPORT.md](../docs/SQUARE_ACCEPTANCE_REPORT.md). | Prior offline Square suite 31/31; no new run in this continuation. No real persisted signal chart, authenticated browser acceptance, Windows worker restart/delivery, or public post. | PARTIAL | Persist fixtures for all requested transitions; verify actual-signal charts and delivery; keep trailing publishing disabled. |
-| Deployment and spend | Existing Render/Northflank observations in deployment findings above; production GET returned 402. | No push, deployment, paid resource, migration, external AI call, or public post. Actual additional cost: $0.00. | NOT READY | Owner approvals, verified live Staging identity/ledger, browser access, separate worker plan and staging acceptance are required. |
+The expected mock heartbeat failure points to
+[`social-automation-worker.test.mjs`](../tests/social-automation-worker.test.mjs),
+line 291, and [`square-publisher-worker.ts`](../workers/square-publisher-worker.ts),
+lines 28, 390, and 400. This is not hosted worker evidence or successful
+notification delivery.
 
 ## Remaining owner actions
 
-1. Restore/authorize the paused Vercel deployment or provide the correct authenticated non-production Admin URL, isolated Admin/customer test identities, and the screen recording/network evidence.
-2. Separately authorize a read-only live Staging identity and migration-ledger query. Reconcile the 13 pending snapshot migrations and the unmatched `user_live_trading_access` ledger row before any migration apply.
-3. Verify provider account eligibility, zero-cost limits and model terms. Do not send API keys in chat; no provider call should occur until free eligibility and explicit authorization are established.
-4. Choose/approve a notification delivery channel; keep trailing-event publishing disabled until its source lifecycle is verified.
-5. Confirm an existing eligible zero-additional-cost worker host separate from trading or approve the isolated Windows Task Scheduler worker.
-6. Approve deployment only after Staging acceptance and release gates. No Production deployment, public post, or live trading is approved here.
+1. Sign in directly to Render and confirm service identity, plan,
+   repository/branch, deployed SHA, build/start commands, private environment,
+   logs, auto-deploy, and worker configuration.
+2. Sign in directly to Supabase; confirm project `ghecpkpaxbrvehquhzkr` and
+   perform a read-only live migration-ledger comparison. Reconcile the
+   unmatched historical migration before any migration window.
+3. Provide authorized non-production Admin and customer sessions for browser
+   acceptance of provider settings, persistence after reload/logout, and
+   customer rejection. Do not send passwords, OTPs, API keys, or recovery
+   codes in chat.
+4. Verify zero-cost eligibility and owner authorization separately for each
+   provider before any minimal connection test. Keep paid/unknown providers
+   disabled; do not activate billing.
+5. Complete separate Square acceptance using synthetic persisted signals, real
+   historical candle fixtures, all required lifecycle events, and visual
+   review. Confirm current account API eligibility. No public post without
+   separate explicit owner approval.
+6. Verify a separate zero-additional-cost Square worker and actual notification
+   delivery. Do not combine Square publishing with the trading worker. If no
+   eligible hosted worker exists, a separate laptop Task Scheduler setup
+   requires its own implementation and acceptance.
+7. Only after these gates, confirm a safe Staging branch/upstream, backup,
+   migration state, and exact candidate commit; obtain applicable deployment
+   authorization before any push or deployment.
+8. Production remains a later, separately authorized release after Staging
+   acceptance and a verified Production recovery point.
 
-## Timing and readiness
+## Elapsed and remaining engineering time
 
-- Measured restore iteration: 14m15s from the first restore attempt to the successful verified local restore. Overall continuation elapsed time was not reliably captured.
-- Remaining direct engineering estimate: **16-27 hours** after deployment and required test identities/authorization are available: AI event inputs plus structured signal-referenced supervisor UI/report (6-10h); Square lifecycle/chart fixtures and visual acceptance (3-5h); separate Windows worker schedule/restart/heartbeat/retry/log rotation (3-5h); notification delivery adapter/verified acceptance (1-3h); authenticated browser, migration and deployment acceptance (3-4h). Owner/provider approval, paused-deployment restoration, eligibility and hosting delays are excluded.
-- Offline readiness: **PARTIAL**. Typecheck/build, 908 exchange tests, 31 Square tests, 47 focused AI tests, migration inventory, and isolated PostgreSQL 17 AI migration acceptance passed. Actual provider connectivity, full agent-input coverage, structured signal-referenced supervisor reporting, and authenticated browser acceptance remain incomplete.
-- Staging readiness: **NOT READY**. A local restore of the Staging backup snapshot passed; live Staging identity/ledger, migration apply, authenticated Admin/customer acceptance, notification delivery, and separate worker readiness remain unverified.
-- Overall status: **NOT READY**.
+Elapsed time is measured from the resumed continuation request; the exact final
+duration is supplied in the task completion summary. Remaining engineering
+time is not estimated: owner sign-in, live schema, service identity, and
+acceptance results determine the remaining scope.
