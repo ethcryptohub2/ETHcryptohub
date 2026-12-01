@@ -16,6 +16,7 @@
 - Additive Supabase schema for settings, signal-event outbox, durable queue, post history, quota reservations, audit, worker heartbeats, and chart assets.
 - Database trigger mapping for actionable signal/lifecycle observations and an independent queue worker with atomic claims, leases, bounded retries, freshness checks, per-signal ordering, quota reservations, emergency stop, and unknown-outcome quarantine.
 - Admin dashboard and guarded API routes for settings, mode/safety controls, strategy/direction/event toggles, hashtags/cashtags, chart controls, key management, previews, worker/queue status, history filters, and full filtered CSV export.
+- Editable event templates with validated tokens, strategy/event hashtag overrides, and a UTC publishing schedule persisted in the existing settings JSONB columns and enforced by the worker.
 - Deterministic OHLCV chart generation with price/time axes, signal levels, watermarks, achieved-target marks, and illustrative LONG/SHORT projected arrows.
 - Migration inventory validation for the integrated baseline’s 12- and 14-digit migration filenames and read-only verification SQL.
 
@@ -27,10 +28,10 @@
 | `npm run lint` | Pass, exit 0; 0 errors and 12 warnings in existing unrelated baseline files |
 | `npm run build` | Pass, exit 0 |
 | `npm run test:exchanges` | Pass, exit 0; 128 files, 887 tests, 0 failures |
-| `npm run test:social-automation` | Pass, exit 0; 20 tests, 0 failures |
+| `npm run test:social-automation` | Pass, exit 0; 22 tests, 0 failures |
 | `npm run validate:migrations` | Migration file inventory valid; database state UNKNOWN because no database was queried |
 
-Focused Square tests cover mocked text/media publishing, auth/rate-limit failures, HTTP 504 quarantine, media failure, chart validation and event-time candle bounds, safe observation wording, static outbox/trigger checks, worker ordering/claim constraints, quota transaction structure, emergency-stop safeguards, Admin authorization/CSRF, and history/export filters. These are not substitutes for PostgreSQL integration or authenticated browser tests.
+Focused Square tests cover mocked text/media publishing, auth/rate-limit failures, HTTP 504 quarantine, media failure, chart validation and event-time candle bounds, safe observation wording, custom template interpolation and hashtag overrides, UTC schedule windows, static outbox/trigger checks, worker ordering/claim constraints, quota transaction structure, emergency-stop safeguards, Admin authorization/CSRF, and history/export filters. These are not substitutes for PostgreSQL integration or authenticated browser tests.
 
 ## Acceptance evidence and remaining blockers
 
@@ -41,7 +42,7 @@ Focused Square tests cover mocked text/media publishing, auth/rate-limit failure
 - No persisted SmartExit signal snapshot was queried. Signal-to-outbox behavior, transaction rollback, RLS, triggers, lease recovery, and queue restart behavior were not executed against PostgreSQL.
 - Trailing events are accepted only when their metadata identifies `BINANCE_USDM_KLINES_HIGH_LOW`; no verified producer for every requested trailing transition was established.
 - The Admin surface and its API handlers exist, but authenticated browser acceptance, reload/logout persistence, worker-restart persistence, and normal-customer rejection were not exercised end-to-end.
-- Editable templates, per-strategy/event hashtag sets, publishing schedule controls, notification preferences, and a measured duplicate-prevention counter are not accepted as complete. The health endpoint does not claim a fabricated duplicate count.
+- Editable event templates, per-strategy/event hashtag sets, and UTC publishing schedule controls are implemented but not accepted through authenticated Admin persistence or worker E2E. No notification delivery channel/preferences are implemented. The health endpoint does not claim a fabricated duplicate count.
 - No database-backed dry run was performed; publishing latency and worker heartbeat/restart recovery are unmeasured.
 - The Square migration was not applied. Staging identity, production exclusion, backup, rollback, and owner authorization were not verified.
 - No suitable independent free continuous-worker deployment target was confirmed. No staging deployment was made.

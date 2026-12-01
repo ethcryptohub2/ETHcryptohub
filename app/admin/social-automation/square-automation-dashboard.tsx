@@ -2,6 +2,15 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Image from 'next/image';
+import { normalizeSquarePublishingSchedule } from '../../../lib/social-automation/schedule';
+
+type PublishingSchedule = ReturnType<typeof normalizeSquarePublishingSchedule>;
+
+type TemplateSettings = {
+  eventTemplates?: Record<string, string>;
+  strategyHashtags?: Record<string, string[]>;
+  eventHashtags?: Record<string, string[]>;
+};
 
 type Settings = {
   master_auto_trigger: boolean;
@@ -29,6 +38,8 @@ type Settings = {
   daily_media_limit: number;
   reserve_final_outcomes: number;
   event_toggles: Record<string, boolean>;
+  publishing_schedule: PublishingSchedule;
+  templates: TemplateSettings;
 };
 
 type QueueItem = {
@@ -96,6 +107,7 @@ export function SquareAutomationDashboard() {
   });
   const [credential, setCredential] = useState({ configured: false, maskedKey: '(not configured)' });
   const [apiKey, setApiKey] = useState('');
+  const [templatesJson, setTemplatesJson] = useState('{}');
   const [csrf, setCsrf] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -120,7 +132,18 @@ export function SquareAutomationDashboard() {
       healthResponse.json(), settingsResponse.json(), queueResponse.json(), historyResponse.json(), credentialResponse.json(),
     ]);
     setOverview(health);
-    setSettings(settingBody.settings);
+    if (settingBody.settings) {
+      const loadedSettings = settingBody.settings as Settings;
+      const templates = loadedSettings.templates ?? {};
+      setSettings({
+        ...loadedSettings,
+        publishing_schedule: normalizeSquarePublishingSchedule(loadedSettings.publishing_schedule),
+        templates,
+      });
+      setTemplatesJson(JSON.stringify(templates, null, 2));
+    } else {
+      setSettings(null);
+    }
     setQueue(queueBody.items ?? []);
     setHistory(historyBody.items ?? []);
     setHistoryTotal(historyBody.total ?? 0);
@@ -155,6 +178,13 @@ export function SquareAutomationDashboard() {
   async function saveSettings() {
     if (!settings || !csrf) return;
     setError('');
+    let templates: unknown;
+    try {
+      templates = JSON.parse(templatesJson);
+    } catch {
+      setError('Template configuration must be valid JSON.');
+      return;
+    }
     const response = await fetch('/api/admin/square/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
@@ -184,6 +214,8 @@ export function SquareAutomationDashboard() {
         dailyMediaLimit: settings.daily_media_limit,
         reserveFinalOutcomes: settings.reserve_final_outcomes,
         eventToggles: settings.event_toggles,
+        publishingSchedule: settings.publishing_schedule,
+        templates,
       }),
     });
     if (!response.ok) {
@@ -369,6 +401,49 @@ export function SquareAutomationDashboard() {
             <label>Daily media limit <input type="number" min={1} max={400} value={settings.daily_media_limit} onChange={(event) => update('daily_media_limit', Number(event.target.value))}/></label>
             <label>Final outcome reserve <input type="number" min={0} max={100} value={settings.reserve_final_outcomes} onChange={(event) => update('reserve_final_outcomes', Number(event.target.value))}/></label>
             <label>Maximum signal age (seconds) <input type="number" min={30} value={settings.maximum_signal_age_seconds} onChange={(event) => update('maximum_signal_age_seconds', Number(event.target.value))}/></label>
+          </div>
+          <div className="card">
+            <h2>Publishing schedule (UTC)</h2>
+            {checkbox('Restrict publishing to selected hours', settings.publishing_schedule.enabled, (value) => update(
+              'publishing_schedule',
+              { ...settings.publishing_schedule, enabled: value },
+            ))}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+              {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day, index) => (
+                <label key={day}>
+                  <input
+                    type="checkbox"
+                    checked={settings.publishing_schedule.daysOfWeek.includes(index)}
+                    onChange={(event) => update('publishing_schedule', {
+                      ...settings.publishing_schedule,
+                      daysOfWeek: event.target.checked
+                        ? [...settings.publishing_schedule.daysOfWeek, index].sort((a, b) => a - b)
+                        : settings.publishing_schedule.daysOfWeek.filter((value) => value !== index),
+                    })}
+                  /> {day}
+                </label>
+              ))}
+            </div>
+            <label>Start hour (UTC) <input type="number" min={0} max={23} value={settings.publishing_schedule.startHour} onChange={(event) => update('publishing_schedule', { ...settings.publishing_schedule, startHour: Number(event.target.value) })}/></label>
+            <label>End hour (UTC, exclusive) <input type="number" min={1} max={24} value={settings.publishing_schedule.endHour} onChange={(event) => update('publishing_schedule', { ...settings.publishing_schedule, endHour: Number(event.target.value) })}/></label>
+            <p className="muted">Disabled means 24/7. Jobs outside the selected window are deferred; dry runs and manual previews remain available.</p>
+          </div>
+          <div className="card">
+            <h2>Templates and scoped hashtags</h2>
+            <label>Event templates and strategy/event hashtag overrides (JSON)
+              <textarea
+                rows={14}
+                spellCheck={false}
+                value={templatesJson}
+                onChange={(event) => setTemplatesJson(event.target.value)}
+                style={{ display: 'block', width: '100%', fontFamily: 'monospace' }}
+              />
+            </label>
+            <p className="muted">
+              Optional JSON keys: eventTemplates, strategyHashtags, eventHashtags. Template tokens include
+              {' {{symbol}}, {{side}}, {{direction}}, {{entryPrice}}, {{tp1}}, {{tp2}}, {{tp3}}, {{stopLoss}}, {{strategy}}, {{timeframe}}, {{signalId}}, {{eventType}}.'}
+              Safety disclosures, built-in tags, and the automatic cashtag are appended by the publisher.
+            </p>
           </div>
           <div className="card">
             <h2>Square API key</h2>

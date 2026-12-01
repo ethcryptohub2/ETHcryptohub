@@ -1,4 +1,4 @@
-import type { SquareEventType, SquareSignalPayload } from './types';
+import type { SquareEventType, SquareSignalPayload, SquareTemplateSettings } from './types';
 import { buildHashtags } from './hashtags';
 
 export function formatPrice(symbol: string, value: number | string): string {
@@ -18,6 +18,7 @@ export function renderSquareTemplate(
   eventType: SquareEventType,
   customHashtags: string[],
   automaticCashtags = true,
+  settings: SquareTemplateSettings = {},
 ): string {
   const symbol = payload.symbol.replace(/(USDT|USDC|USD)$/, '');
   const direction = payload.side === 'LONG' ? 'LONG 🟢' : 'SHORT 🔴';
@@ -63,5 +64,34 @@ export function renderSquareTemplate(
       'Automated market signal. Manage your own risk.',
     ].filter(Boolean).join('\n');
   }
-  return `${body}\n\n${buildHashtags(payload, eventType, customHashtags, automaticCashtags)}`.trim();
+  const configuredTemplate = settings.eventTemplates?.[eventType];
+  if (configuredTemplate) {
+    const values: Record<string, string> = {
+      symbol,
+      side: payload.side,
+      direction,
+      entryPrice: formatPrice(payload.symbol, payload.entryPrice),
+      entryZoneLow: formatPrice(payload.symbol, payload.entryZoneLow),
+      entryZoneHigh: formatPrice(payload.symbol, payload.entryZoneHigh),
+      tp1: formatPrice(payload.symbol, payload.tp1),
+      tp2: formatPrice(payload.symbol, payload.tp2),
+      tp3: payload.tp3 === null ? 'N/A' : formatPrice(payload.symbol, payload.tp3),
+      stopLoss: formatPrice(payload.symbol, payload.stopLoss),
+      strategy: payload.strategy === 'HIGH_RISK' ? 'High-Risk' : 'Standard',
+      timeframe: payload.timeframe,
+      signalId: payload.publicSignalId,
+      eventType,
+    };
+    const rendered = configuredTemplate.replace(/\{\{([A-Za-z]+)\}\}/g, (token, key: string) => values[key] ?? token).trim();
+    const safetyNotice = eventType === 'ENTRY_READY'
+      ? 'Awaiting entry. Informational signal only; not an execution instruction or exchange-confirmed fill.'
+      : 'Market-data observation only; no customer execution, exchange fill, or realized profit or loss is implied.';
+    body = `${rendered}\n\n${safetyNotice}\nAutomated market signal. Manage your own risk.`;
+  }
+  const scopedHashtags = [
+    ...customHashtags,
+    ...(settings.strategyHashtags?.[payload.strategy] ?? []),
+    ...(settings.eventHashtags?.[eventType] ?? []),
+  ];
+  return `${body}\n\n${buildHashtags(payload, eventType, scopedHashtags, automaticCashtags)}`.trim();
 }

@@ -15,6 +15,8 @@ This module is additive. Existing scanners and execution behavior remain unchang
 - 100 post/day default
 - 400 upload/day default
 - Unknown submissions are quarantined and never automatically retried
+- Optional publishing windows use UTC; closed-window jobs are deferred without consuming quota.
+- Event templates and strategy/event hashtag overrides are stored in the existing `square_settings.templates` JSONB field. Mandatory market-observation/safety copy and built-in tags remain appended.
 
 ## Official API pin
 

@@ -278,10 +278,17 @@ test('Admin handlers guard authorization and writes with CSRF', async () => {
   const settings = await fs.readFile(new URL('../app/api/admin/square/settings/route.ts', import.meta.url), 'utf8');
   assert.match(settings, /customHashtagsEnabled: z\.boolean\(\)/);
   assert.match(settings, /watermarkText: z\.string\(\)\.trim\(\)\.min\(1\)\.max\(64\)/);
+  assert.match(settings, /publishingSchedule: z\.object/);
+  assert.match(settings, /Unsupported template token/);
+  assert.match(settings, /publishing_schedule=EXCLUDED\.publishing_schedule, templates=EXCLUDED\.templates/);
   const health = await fs.readFile(new URL('../app/api/admin/square/health/route.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(health, /duplicatePostsPrevented:\s*0/);
   const worker = await fs.readFile(new URL('../workers/square-publisher-worker.ts', import.meta.url), 'utf8');
   assert.match(worker, /config\.custom_hashtags_enabled \? config\.custom_hashtags/);
+  assert.match(worker, /nextSquarePublishingWindow\(config\.publishing_schedule\)/);
+  const templates = await fs.readFile(new URL('../lib/social-automation/templates.ts', import.meta.url), 'utf8');
+  assert.match(templates, /settings\.strategyHashtags\?\.\[payload\.strategy\]/);
+  assert.match(templates, /settings\.eventHashtags\?\.\[eventType\]/);
 });
 
 test('history filters validate inclusive date ranges and export every matching row', async () => {

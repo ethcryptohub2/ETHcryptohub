@@ -42,6 +42,8 @@ WHERE table_schema = 'public'
     'custom_hashtags_enabled',
     'watermark_text',
     'publishing_mode',
+    'publishing_schedule',
+    'templates',
     'activation_timestamp',
     'daily_post_limit',
     'daily_media_limit'

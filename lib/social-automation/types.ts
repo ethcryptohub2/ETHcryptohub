@@ -3,6 +3,12 @@ export type SquareEventType =
   | 'SL_HIT' | 'TRAILING_ACTIVATED' | 'TRAILING_UPDATED'
   | 'TRAILING_EXIT' | 'SIGNAL_EXPIRED' | 'SIGNAL_CANCELLED';
 
+export interface SquareTemplateSettings {
+  eventTemplates?: Partial<Record<SquareEventType, string>>;
+  strategyHashtags?: Partial<Record<'STANDARD' | 'HIGH_RISK', string[]>>;
+  eventHashtags?: Partial<Record<SquareEventType, string[]>>;
+}
+
 export type SquarePublishingMode = 'DRY_RUN' | 'MANUAL_APPROVAL' | 'AUTOMATIC_PUBLIC_POSTING';
 
 export interface SquareSignalPayload {

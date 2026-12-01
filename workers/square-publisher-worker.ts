@@ -3,11 +3,16 @@ import { pool, query } from '../lib/db';
 import { claimNextSquareJob } from '../lib/social-automation/queue-repository';
 import { getStoredSquareCredential } from '../lib/social-automation/credential-store';
 import { renderSquareTemplate } from '../lib/social-automation/templates';
+import { nextSquarePublishingWindow } from '../lib/social-automation/schedule';
 import { fetchSignalCandles } from '../lib/social-automation/chart-data';
 import { generateSignalChart } from '../lib/social-automation/charts/chart-generator';
 import { publishSquarePost, uploadSquareImage, SquareApiError } from '../lib/social-automation/square-client';
 import { finalizeSquareQuota, reserveSquareQuota } from '../lib/social-automation/quota';
-import type { SquareEventType, SquareSignalPayload } from '../lib/social-automation/types';
+import type {
+  SquareEventType,
+  SquareSignalPayload,
+  SquareTemplateSettings,
+} from '../lib/social-automation/types';
 
 const workerId = process.env.SQUARE_WORKER_ID?.trim() || `square-worker-${randomUUID()}`;
 
@@ -34,6 +39,8 @@ type WorkerSettings = {
   maximum_signal_age_seconds: number;
   minimum_interval_seconds: number;
   event_toggles: Record<string, boolean>;
+  publishing_schedule: unknown;
+  templates: SquareTemplateSettings;
 };
 
 async function updateHeartbeat(status: string, error?: string) {
@@ -173,6 +180,7 @@ export async function processOneSquareJob(): Promise<boolean> {
       eventType,
       config.custom_hashtags_enabled ? config.custom_hashtags ?? [] : [],
       config.automatic_cashtags,
+      config.templates ?? {},
     );
     if (isManual && !job.approved_at) {
       await query(
@@ -185,6 +193,18 @@ export async function processOneSquareJob(): Promise<boolean> {
       return true;
     }
     const mustPublish = shouldPublish || (isManual && Boolean(job.approved_at));
+    if (mustPublish) {
+      const nextWindow = nextSquarePublishingWindow(config.publishing_schedule);
+      if (nextWindow) {
+        await releaseLease(
+          job.id,
+          'PENDING',
+          'Outside the configured publishing schedule.',
+          nextWindow.getTime() / 1000,
+        );
+        return true;
+      }
+    }
 
     let chart: Buffer | null = null;
     if (config.chart_attachment_enabled) {

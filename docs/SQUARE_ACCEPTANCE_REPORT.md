@@ -25,7 +25,7 @@ The application changes pass local typecheck, lint, production build, and the av
 | `npm run lint` | Exit 0; 0 errors, 12 warnings in pre-existing unrelated files |
 | `npm run build` | Exit 0; optimized Next.js production build completed |
 | `npm run test:exchanges` | Exit 0; 128 files passed, 887 tests, 0 failures |
-| `npm run test:social-automation` | Exit 0; 20 passed, 0 failed |
+| `npm run test:social-automation` | Exit 0; 22 passed, 0 failed |
 | `npm run validate:migrations` | Exit 0; files and read-only verification inventory valid; database state UNKNOWN |
 
 The migration command did not query a database. The test suite contains unit/static contract checks, not a real isolated PostgreSQL integration suite.
@@ -46,7 +46,8 @@ The migration command did not query a database. The test suite contains unit/sta
 | Generate accurate LONG/SHORT charts with actual persisted signal levels and no future candles | **PARTIALLY IMPLEMENTED** | Chart code validates OHLCV chronology, event-time-bounds candles, displays levels and illustrative arrows; fixture PNGs use actual candle snapshots. Their trade levels are synthetic fixtures, not persisted signal levels. Actual-signal acceptance remains unverified. |
 | Admin settings: API key, masked state, Auto Trigger, Emergency Stop, Save & Apply, hashtags/cashtags, strategy/direction/event toggles | **IMPLEMENTED BUT UNVERIFIED** | Controls/routes and static auth/CSRF tests exist. No authenticated browser session or persistence test was available. |
 | Admin charts, watermark, preview, queue/history, full CSV, worker status and quota counters | **IMPLEMENTED BUT UNVERIFIED** | UI and guarded routes exist; no authenticated dashboard E2E was performed. |
-| Editable templates, per-strategy/event hashtags, publishing schedule, notification preferences | **NOT IMPLEMENTED** | Templates remain code-defined; the dashboard only exposes a shared custom hashtag list and event toggles. These controls are not claimed complete. |
+| Editable event templates, per-strategy/event hashtags, UTC publishing schedule | **IMPLEMENTED BUT UNVERIFIED** | Admin settings expose validated template/hashtag JSON and a UTC day/hour schedule; the worker enforces the schedule for actual publishing. Unit tests cover token interpolation, mandatory safety copy, scoped tags, and schedule windows. Authenticated persistence and worker/database E2E remain unverified. |
+| Notification delivery preferences | **NOT IMPLEMENTED** | No delivery channel or owner notification destination is configured; no nonfunctional placeholder control was added. |
 | Normal customers rejected by Admin UI/APIs; settings persist across reload/logout/worker restart | **BLOCKED** | Authorization checks are present and tested statically, but no authenticated browser/database environment was available for end-to-end verification. |
 | Comprehensive durable queue, rollback, duplicate, concurrency, leases, crash recovery, quotas, errors, stale/historical events, secrets | **PARTIALLY IMPLEMENTED** | Available tests cover mocked API errors, queue-order/claim SQL shape, quota transaction shape, emergency stop, auth/CSRF and secret response shape. Real DB atomicity, rollback, duplicate race behavior, lease recovery, worker crash recovery, exhaustion, and stale/historical behavior remain unverified or lack focused behavior tests. |
 | Staging migration readiness, backup/rollback review, RLS/permissions/triggers | **BLOCKED** | Inventory and SQL are statically checked. No actual staging project/database was queried, no backup or rollback was verified, and no migration was applied. |
@@ -68,7 +69,7 @@ The migration command did not query a database. The test suite contains unit/sta
 - The production build includes `/admin/social-automation` and the Square Admin API routes.
 - No authenticated local Admin UI session was exercised; no logout/reload persistence or customer-account rejection E2E was performed.
 - No database-backed worker was started. Worker heartbeat, restart recovery, queue latency, database connectivity, and publishing dry-run latency are **not measured**.
-- The health response must not be interpreted as a measured duplicate counter; the counter is not instrumented.
+- The health response must not be interpreted as a measured duplicate counter; the uninstrumented zero-valued field was removed.
 
 ## Migration and deployment state
 
@@ -92,11 +93,10 @@ The migration command did not query a database. The test suite contains unit/sta
 2. Approve an independent staging worker target (no paid services) and deployment. Keep Auto Trigger OFF and DRY RUN enabled.
 3. Configure `SQUARE_CREDENTIAL_ENCRYPTION_KEY` and the Binance Square API key through the secure server/Admin configuration path only; do not send secrets in chat.
 4. Confirm Creator Center/account eligibility and approve one clearly labeled chart test post only after mocked and staging acceptance.
-5. Decide the desired editable template, strategy/event hashtag, schedule, and notification behavior before implementing those remaining Admin requirements.
-6. Confirm a supported, verified source for trailing lifecycle observations, or explicitly leave those event toggles off.
+5. Decide whether and where owner notifications should be delivered; provide a verified source for trailing lifecycle observations, or leave those event toggles off.
 
 ## Timing and final status
 
 - Actual elapsed time across the original implementation and summarized prior session is unavailable in this continuation’s retained timing data; it is not estimated as a measured duration.
-- Remaining engineering estimate: **4–6 hours** for database-backed integration, missing Admin controls, authenticated E2E, staging worker evaluation, and operational acceptance, excluding owner authorization/credential setup and any external service delays.
+- Remaining engineering estimate: **4–6 hours** for database-backed integration, authenticated E2E, staging worker evaluation, notification delivery requirements, and operational acceptance, excluding owner authorization/credential setup and any external service delays.
 - Final status: **NOT READY**.

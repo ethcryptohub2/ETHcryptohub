@@ -7,6 +7,17 @@ import { query } from '../../../../../lib/db';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+const eventType = z.enum([
+  'ENTRY_READY','ENTRY_TRIGGERED','TP1_HIT','TP2_HIT','TP3_HIT','SL_HIT',
+  'TRAILING_ACTIVATED','TRAILING_UPDATED','TRAILING_EXIT','SIGNAL_EXPIRED','SIGNAL_CANCELLED',
+]);
+const hashtagList = z.array(z.string().trim().regex(/^#[A-Za-z0-9_]{1,49}$/)).max(100);
+const templateSettings = z.object({
+  eventTemplates: z.record(eventType, z.string().max(2000)).optional(),
+  strategyHashtags: z.record(z.enum(['STANDARD', 'HIGH_RISK']), hashtagList).optional(),
+  eventHashtags: z.record(eventType, hashtagList).optional(),
+}).strict().default({});
+
 const schema = z.object({
   masterAutoTrigger: z.boolean(),
   emergencyStop: z.boolean(),
@@ -33,6 +44,23 @@ const schema = z.object({
   dailyMediaLimit: z.number().int().min(1).max(400),
   reserveFinalOutcomes: z.number().int().min(0).max(100),
   eventToggles: z.record(z.string(), z.boolean()),
+  publishingSchedule: z.object({
+    enabled: z.boolean(),
+    daysOfWeek: z.array(z.number().int().min(0).max(6)).max(7),
+    startHour: z.number().int().min(0).max(23),
+    endHour: z.number().int().min(1).max(24),
+  }).strict().superRefine((schedule, context) => {
+    if (schedule.startHour >= schedule.endHour) {
+      context.addIssue({ code: 'custom', path: ['endHour'], message: 'End hour must be after start hour.' });
+    }
+    if (schedule.enabled && schedule.daysOfWeek.length === 0) {
+      context.addIssue({ code: 'custom', path: ['daysOfWeek'], message: 'Select at least one publishing day.' });
+    }
+    if (new Set(schedule.daysOfWeek).size !== schedule.daysOfWeek.length) {
+      context.addIssue({ code: 'custom', path: ['daysOfWeek'], message: 'Publishing days must be unique.' });
+    }
+  }),
+  templates: templateSettings,
 }).strict().superRefine((settings, context) => {
   if (settings.reserveFinalOutcomes > settings.dailyPostLimit) {
     context.addIssue({
@@ -40,6 +68,21 @@ const schema = z.object({
       path: ['reserveFinalOutcomes'],
       message: 'Final outcome reserve cannot exceed the daily post limit.',
     });
+  }
+  const allowedTokens = new Set([
+    'symbol', 'side', 'direction', 'entryPrice', 'entryZoneLow', 'entryZoneHigh',
+    'tp1', 'tp2', 'tp3', 'stopLoss', 'strategy', 'timeframe', 'signalId', 'eventType',
+  ]);
+  for (const [name, template] of Object.entries(settings.templates.eventTemplates ?? {})) {
+    for (const match of template.matchAll(/\{\{([^}]+)\}\}/g)) {
+      if (!allowedTokens.has(match[1].trim())) {
+        context.addIssue({
+          code: 'custom',
+          path: ['templates', 'eventTemplates', name],
+          message: `Unsupported template token: ${match[1].trim()}`,
+        });
+      }
+    }
   }
 });
 
@@ -72,9 +115,9 @@ export async function PUT(request: NextRequest) {
          custom_hashtags_enabled, custom_hashtags, watermark_text, chart_theme, chart_timeframe, candle_count, image_width, image_height,
          chart_failure_behavior, maximum_signal_age_seconds, minimum_interval_seconds,
          daily_post_limit, daily_media_limit, reserve_final_outcomes, event_toggles,
-         applied_template_version, updated_at
+         publishing_schedule, templates, applied_template_version, updated_at
        ) VALUES (
-         1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,
+         1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,
          COALESCE((SELECT applied_template_version FROM public.square_settings WHERE id=1),0)+1,NOW()
        )
        ON CONFLICT(id) DO UPDATE SET
@@ -93,12 +136,13 @@ export async function PUT(request: NextRequest) {
          minimum_interval_seconds=EXCLUDED.minimum_interval_seconds,
          daily_post_limit=EXCLUDED.daily_post_limit, daily_media_limit=EXCLUDED.daily_media_limit,
          reserve_final_outcomes=EXCLUDED.reserve_final_outcomes, event_toggles=EXCLUDED.event_toggles,
+         publishing_schedule=EXCLUDED.publishing_schedule, templates=EXCLUDED.templates,
          applied_template_version=EXCLUDED.applied_template_version, updated_at=NOW()`,
       [d.masterAutoTrigger,d.emergencyStop,d.publishingMode,d.standardEnabled,d.highRiskEnabled,
        d.longEnabled,d.shortEnabled,d.chartAttachmentEnabled,d.arrowsEnabled,d.automaticCashtags,
        d.customHashtagsEnabled,unique,d.watermarkText,d.chartTheme,d.chartTimeframe,d.candleCount,d.imageWidth,d.imageHeight,
        d.chartFailureBehavior,d.maximumSignalAgeSeconds,d.minimumIntervalSeconds,
-       d.dailyPostLimit,d.dailyMediaLimit,d.reserveFinalOutcomes,d.eventToggles],
+       d.dailyPostLimit,d.dailyMediaLimit,d.reserveFinalOutcomes,d.eventToggles,d.publishingSchedule,d.templates],
     );
     await query(
       `INSERT INTO public.square_audit_logs(admin_user_id,action,details,ip_address)

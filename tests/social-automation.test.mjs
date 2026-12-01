@@ -7,7 +7,12 @@ import {
 import {
   directionAwareMovement,
   formatPrice,
+  renderSquareTemplate,
 } from '../../Ethcryptohub-square/lib/social-automation/templates.ts';
+import {
+  nextSquarePublishingWindow,
+  normalizeSquarePublishingSchedule,
+} from '../../Ethcryptohub-square/lib/social-automation/schedule.ts';
 
 test('cashtags use exchange suffix metadata without ambiguous stripping', () => {
   assert.equal(cashtagForSymbol('BTCUSDT'), '$BTC');
@@ -52,4 +57,46 @@ test('price formatting preserves practical precision', () => {
   assert.equal(formatPrice('BTCUSDT', 95000), '95000');
   assert.equal(formatPrice('ETHUSDT', 3000), '3000');
   assert.equal(formatPrice('DOGEUSDT', 0.123456), '0.123456');
+});
+
+test('custom templates interpolate supported values and retain mandatory market-safety copy', () => {
+  const text = renderSquareTemplate({
+    publicSignalId: 'SE-FIXTURE',
+    symbol: 'BTCUSDT',
+    side: 'LONG',
+    strategy: 'STANDARD',
+    timeframe: '15m',
+    entryPrice: 95000,
+    entryZoneLow: 94900,
+    entryZoneHigh: 95100,
+    tp1: 95750,
+    tp2: 96500,
+    tp3: 97500,
+    stopLoss: 94000,
+    generatedAt: '2026-12-01T00:00:00.000Z',
+    expiresAt: '2026-12-01T01:00:00.000Z',
+    marketObservationOnly: true,
+  }, 'ENTRY_READY', ['#Global'], true, {
+    eventTemplates: { ENTRY_READY: '{{symbol}} {{side}} @ {{entryPrice}} {{signalId}}' },
+    strategyHashtags: { STANDARD: ['#Standard'] },
+    eventHashtags: { ENTRY_READY: ['#Entry'] },
+  });
+  assert.match(text, /BTC LONG @ 95000 SE-FIXTURE/);
+  assert.match(text, /Awaiting entry/);
+  for (const tag of ['#Global', '#SmartExit', '#ETHcryptohub', '$BTC', '#Standard', '#Entry']) {
+    assert.ok(text.includes(tag), `Expected rendered template to include ${tag}.`);
+  }
+});
+
+test('publishing schedule honors UTC windows and legacy always-on settings', () => {
+  const schedule = { enabled: true, daysOfWeek: [1], startHour: 9, endHour: 17 };
+  assert.equal(nextSquarePublishingWindow({ '24x7': true }, new Date('2026-03-02T12:00:00.000Z')), null);
+  assert.equal(nextSquarePublishingWindow(schedule, new Date('2026-03-02T12:00:00.000Z')), null);
+  assert.equal(
+    nextSquarePublishingWindow(schedule, new Date('2026-03-02T18:00:00.000Z'))?.toISOString(),
+    '2026-03-09T09:00:00.000Z',
+  );
+  assert.throws(() => normalizeSquarePublishingSchedule({
+    enabled: true, daysOfWeek: [], startHour: 17, endHour: 9,
+  }), /schedule settings are invalid/);
 });
