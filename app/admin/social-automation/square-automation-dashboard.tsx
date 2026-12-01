@@ -362,7 +362,7 @@ export function SquareAutomationDashboard() {
           unoptimized
           style={{ maxWidth: '100%', height: 'auto' }}
         />}
-        {!preview.chartDataUrl && <p className="muted">Chart attachment is disabled for this post.</p>}
+        {!preview.chartDataUrl && !preview.chartError && <p className="muted">Chart attachment is disabled for this post.</p>}
       </section>}
 
       <section className="card" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: 12 }}>

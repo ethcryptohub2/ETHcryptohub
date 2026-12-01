@@ -1,5 +1,5 @@
 import type { Candle } from './charts/chart-generator';
-import { BinanceCooldownError, binanceRateLimiter, fetchBinanceRest } from '../binance-rate-limit';
+import { binanceRateLimiter, fetchBinanceRest } from '../binance-rate-limit';
 
 function parseBinanceKlines(payload: unknown, atTime: number): Candle[] {
   if (!Array.isArray(payload)) throw new Error('Binance returned invalid candle data.');
@@ -141,7 +141,6 @@ export async function fetchSignalCandles(
       }
       errors.push('Binance returned insufficient candles.');
     } catch (err) {
-      if (err instanceof BinanceCooldownError) throw err;
       errors.push(err instanceof Error ? err.message : 'Binance fetch failed');
     }
 
