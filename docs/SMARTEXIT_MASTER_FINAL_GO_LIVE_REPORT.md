@@ -210,7 +210,7 @@ notification delivery.
 
 ## Elapsed and remaining engineering time
 
-Elapsed time is measured from the resumed continuation request; the exact final
-duration is supplied in the task completion summary. Remaining engineering
-time is not estimated: owner sign-in, live schema, service identity, and
-acceptance results determine the remaining scope.
+At final report checkpoint `2026-12-01T18:34:10.636Z`, elapsed time from the
+resumed request at `2026-12-01T17:16:27.818Z` was `01:17:42.818`. Remaining
+engineering time is not estimated: owner sign-in, live schema, service
+identity, and acceptance results determine the remaining scope.
