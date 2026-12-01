@@ -7,7 +7,8 @@ Release candidate:
   AI implementation commit: 850e253e0cd00cdbc5afb547cc61e82fcdb44f73
   Previous report checkpoint: b3c6adea35b2a1df7102e2a4b85648a7fc08a5e0
   Verified restore checkpoint commit: 39464d0
-  Final report revision: committed separately after this restore checkpoint
+  Final report revision: committed after this restore checkpoint
+  Final working tree status: clean after the report commit
   Pre-change release baseline: 9f67ab92f24a6aebe8353d0dc86be381cc491606
   Current branch: release/master-final-integration-20261201
   Worktree before final report checkpoint: report updates only
