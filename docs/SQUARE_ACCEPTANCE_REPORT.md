@@ -30,7 +30,7 @@ Status definitions: **PASS** means directly exercised by the listed check; **PAR
 | Requirement | Source evidence | Actual command / result | Status | Missing evidence / next action |
 |---|---|---|---|---|
 | Preserve the feature branch and isolate it from SmartExit trading | Merge base `43f4c267b4efbc9773fd551b46b47d1d93b7e464`; compare the baseline diff and final Git status. No trading/scanner/protection implementation files are changed by this audit. | `git merge-base HEAD 43f4c267b4efbc9773fd551b46b47d1d93b7e464`; diff inspection; final branch/status in the Windows report. | PASS | None for the offline branch audit. Integration remains a separate owner-approved activity. |
-| Transactional signal outbox, duplicate suppression, no historical backfill | `supabase/migrations/202612010001_binance_square_social_automation.sql:191-299` (source event mapping, activation cutoff, unique event keys, insert triggers); `tests/social-automation-acceptance.test.mjs:320-350`. | Fresh local PostgreSQL 17.12 synthetic cluster: insert then rollback left source signal, source event, Square event, and queue counts at zero; duplicate source event plus one old event yielded only two Square events/queue rows for the two current unique signals. | PASS | Does not prove every live scanner lifecycle transition against real application traffic. |
+| Transactional signal outbox, duplicate suppression, no historical backfill | `supabase/migrations/202612010001_binance_square_social_automation.sql:191-299` (source event mapping, activation cutoff, unique event keys, insert triggers); `tests/social-automation-acceptance.test.mjs:217,319-343`. | Fresh local PostgreSQL 17.12 synthetic cluster: insert then rollback left source signal, source event, Square event, and queue counts at zero; duplicate source event plus one old event yielded only two Square events/queue rows for the two current unique signals. | PASS | Does not prove every live scanner lifecycle transition against real application traffic. |
 | Standard and High-Risk signal mapping and public-only data | Migration `202612010001_binance_square_social_automation.sql:191-270`; worker snapshot checks `workers/square-publisher-worker.ts:240-253, 287-291`. | `npm run test:social-automation` — 31 passed; isolated PostgreSQL test mapped Standard `NEW_SIGNAL` and High-Risk `SIGNAL_GENERATED` to `ENTRY_READY`, suppressed duplicates, and excluded the pre-activation event. | PASS for these fixtures; PARTIAL for all lifecycle paths | Persisted transitions for ENTRY_TRIGGERED, TP1-TP3, SL, expiry, cancellation, and source-specific trailing observations need isolated application-level fixtures. |
 | Price observations versus confirmed fills; exclude private customer execution details | `lib/social-automation/templates.ts:34-103` labels setup/market milestones and explicitly disclaims execution instructions/fills; the outbox payload is sourced from `public.market_signals` in `202612010001_binance_square_social_automation.sql:191-270`. | `npm run test:social-automation` — 31 passed, including observation-only wording tests; PostgreSQL fixture payloads contain public signal fields only. | PASS for source contract and wording | Full text review is still required if future template fields or execution integrations are added. |
 | Queue concurrency, per-signal order, leases, bounded retry, crash recovery | `lib/social-automation/queue-repository.ts:18-59` (`SKIP LOCKED`, ordering, lease recovery); `workers/square-publisher-worker.ts:224-225`. | `npm run test:social-automation` — 31 passed; isolated PostgreSQL 17.12 test used two concurrent claimers, recovered a pre-submission expired lease, and quarantined a post-submission expired lease. | PASS for exercised database cases | A process-kill/restart test on a separately hosted worker remains staging acceptance. |
@@ -63,6 +63,31 @@ Source inspection covered all 13 routes under `app/api/admin/square/`. Read-only
 | `node --test scripts/validate-migrations.test.mjs` | Exit 0; 12 passed |
 | `npm run validate:migrations` | Exit 0; 38 expected migrations and matching verification files valid; database status UNKNOWN because this inventory command does not query a database |
 | Isolated PostgreSQL 17.12 synthetic acceptance | Pass; fresh localhost-only cluster; four Square migrations; rollback, duplicate/historical cutoff, RLS/grants, concurrent claims, lease recovery/quarantine, unknown status persistence, quota, dry-run persistence, and notification persistence verified. Cluster was stopped and temporary files removed. |
+
+## Files changed in the audit commit
+
+Modified:
+
+- `app/api/admin/square/preview/route.ts`
+- `docs/SQUARE_ACCEPTANCE_REPORT.md`
+- `docs/SQUARE_IMPLEMENTATION_PROGRESS.md`
+- `docs/SQUARE_STAGING_RUNBOOK.md`
+- `lib/social-automation/charts/chart-generator.ts`
+- `scripts/validate-migrations.mjs`
+- `scripts/validate-migrations.test.mjs`
+- `supabase/migrations/202612010001_binance_square_social_automation.sql`
+- `tests/social-automation-acceptance.test.mjs`
+- `tests/social-automation-worker.test.mjs`
+- `workers/square-publisher-worker.ts`
+
+Created:
+
+- `supabase/migrations/20261201143000_square_force_row_level_security.sql`
+- `supabase/migrations/20261201150000_square_unknown_outcome_status_width.sql`
+- `supabase/verification/20261201143000_square_force_row_level_security.sql`
+- `supabase/verification/20261201150000_square_unknown_outcome_status_width.sql`
+
+Generated visual acceptance images are in `%TEMP%` and are not source-controlled.
 
 ## Chart evidence
 
