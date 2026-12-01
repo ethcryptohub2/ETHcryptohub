@@ -1,10 +1,16 @@
 import type { SquareEventType, SquareSignalPayload, SquareTemplateSettings } from './types';
 import { buildHashtags } from './hashtags';
 
-export function formatPrice(symbol: string, value: number | string): string {
+export function formatPrice(_symbol: string, value: number | string): string {
+  const exact = String(value).trim();
+  if (/^\d+(?:\.\d+)?$/.test(exact)) {
+    const [whole, fraction = ''] = exact.split('.');
+    const trimmedFraction = fraction.replace(/0+$/, '');
+    return trimmedFraction ? `${whole}.${trimmedFraction}` : whole!;
+  }
   const price = Number(value);
   if (!Number.isFinite(price)) return 'N/A';
-  const decimals = /USDT$/.test(symbol) && price < 1 ? 6 : price < 1 ? 8 : price < 100 ? 4 : 2;
+  const decimals = price < 1 ? 8 : price < 100 ? 4 : 2;
   return price.toFixed(decimals).replace(/\.?0+$/, (match) => match.startsWith('.') ? '' : match);
 }
 

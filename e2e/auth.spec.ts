@@ -287,6 +287,11 @@ test('admin: authorized account reaches the Admin dashboard and API', async ({ p
     await page.goto(`${origin}/admin`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByRole('heading', { name: /Admin Command Center/i })).toBeVisible();
     expect((await page.request.get(`${origin}/api/admin/users`)).status()).toBe(200);
+    const squarePage = await page.goto(`${origin}/admin/social-automation`, { waitUntil: 'domcontentloaded' });
+    expect(squarePage?.status()).toBe(200);
+    await expect(page.getByRole('heading', { name: 'Binance Square' })).toBeVisible();
+    expect((await page.request.get(`${origin}/api/admin/square/settings`)).status()).toBe(200);
+    expect((await page.request.get(`${origin}/api/admin/square/notifications`)).status()).toBe(200);
   });
 });
 
@@ -446,6 +451,10 @@ test('user: Admin routes and APIs reject the non-admin account', async ({ page }
     await page.goto(`${origin}/admin`, { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/dashboard(?:\?.*)?$/);
     expect((await page.request.get(`${origin}/api/admin/users`)).status()).toBe(403);
+    expect((await page.request.get(`${origin}/api/admin/square/settings`)).status()).toBe(403);
+    expect((await page.request.get(`${origin}/api/admin/square/notifications`)).status()).toBe(403);
+    await page.goto(`${origin}/admin/social-automation`, { waitUntil: 'domcontentloaded' });
+    await expect(page).toHaveURL(/\/dashboard(?:\?.*)?$/);
   });
 });
 

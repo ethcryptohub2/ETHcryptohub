@@ -39,6 +39,7 @@ export const EXPECTED_MIGRATIONS = [
   '20261130060000_demo_reconciliation_symbol_identity.sql',
   '20261130233000_ai_advisory_agents.sql',
   '202612010001_binance_square_social_automation.sql',
+  '20261201121919_square_worker_notifications_and_recovery.sql',
 ];
 
 export const EXPECTED_VERIFICATION_FILES = EXPECTED_MIGRATIONS.map((name) => name);

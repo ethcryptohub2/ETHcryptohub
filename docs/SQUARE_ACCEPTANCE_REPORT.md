@@ -10,7 +10,8 @@ The application changes pass local typecheck, lint, production build, and the av
 
 - Feature worktree: `C:\Users\91797\Ethcryptohub-square`
 - Feature branch: `feature/binance-square-social-automation`
-- Integrated implementation commit: `d46a64433eb843f4a830011d828760093560470e`
+- Continuation starting commit: `f8acb50a61edd474866b80da5f8e9032972d0c7b`
+- Follow-up implementation commit and final working-tree status: recorded in the sanitized Windows diagnostic report after commit.
 - Pre-integration checkpoint: `541415509b5fc6cb9a461b36dcc76265a4edcde4` on `checkpoint/binance-square-pre-integration`
 - Integration baseline: `43f4c267b4efbc9773fd551b46b47d1d93b7e464` on `release/controlled-reconciliation-20261130-184522`
 - Feature merge base equals the integration baseline.
@@ -25,7 +26,8 @@ The application changes pass local typecheck, lint, production build, and the av
 | `npm run lint` | Exit 0; 0 errors, 12 warnings in pre-existing unrelated files |
 | `npm run build` | Exit 0; optimized Next.js production build completed |
 | `npm run test:exchanges` | Exit 0; 128 files passed, 887 tests, 0 failures |
-| `npm run test:social-automation` | Exit 0; 22 passed, 0 failed |
+| `npm run test:social-automation` | Exit 0; 29 passed, 0 failed |
+| `node --test scripts/validate-migrations.test.mjs` | Exit 0; 12 passed, 0 failed |
 | `npm run validate:migrations` | Exit 0; files and read-only verification inventory valid; database state UNKNOWN |
 
 The migration command did not query a database. The test suite contains unit/static contract checks, not a real isolated PostgreSQL integration suite.
@@ -47,7 +49,7 @@ The migration command did not query a database. The test suite contains unit/sta
 | Admin settings: API key, masked state, Auto Trigger, Emergency Stop, Save & Apply, hashtags/cashtags, strategy/direction/event toggles | **IMPLEMENTED BUT UNVERIFIED** | Controls/routes and static auth/CSRF tests exist. No authenticated browser session or persistence test was available. |
 | Admin charts, watermark, preview, queue/history, full CSV, worker status and quota counters | **IMPLEMENTED BUT UNVERIFIED** | UI and guarded routes exist; no authenticated dashboard E2E was performed. |
 | Editable event templates, per-strategy/event hashtags, UTC publishing schedule | **IMPLEMENTED BUT UNVERIFIED** | Admin settings expose validated template/hashtag JSON and a UTC day/hour schedule; the worker enforces the schedule for actual publishing. Unit tests cover token interpolation, mandatory safety copy, scoped tags, and schedule windows. Authenticated persistence and worker/database E2E remain unverified. |
-| Notification delivery preferences | **NOT IMPLEMENTED** | No delivery channel or owner notification destination is configured; no nonfunctional placeholder control was added. |
+| Owner notification preferences, Save & Apply, and publishing/worker notification events | **IMPLEMENTED BUT UNVERIFIED** | Settings/API, internal notification history, and successful publish/failure/quota/worker-failure event paths are implemented. The 29-test Square suite includes mocked settings persistence and checks each notification event path. No external delivery channel is configured, and database-backed persistence/delivery remains unverified. |
 | Normal customers rejected by Admin UI/APIs; settings persist across reload/logout/worker restart | **BLOCKED** | Authorization checks are present and tested statically, but no authenticated browser/database environment was available for end-to-end verification. |
 | Comprehensive durable queue, rollback, duplicate, concurrency, leases, crash recovery, quotas, errors, stale/historical events, secrets | **PARTIALLY IMPLEMENTED** | Available tests cover mocked API errors, queue-order/claim SQL shape, quota transaction shape, emergency stop, auth/CSRF and secret response shape. Real DB atomicity, rollback, duplicate race behavior, lease recovery, worker crash recovery, exhaustion, and stale/historical behavior remain unverified or lack focused behavior tests. |
 | Staging migration readiness, backup/rollback review, RLS/permissions/triggers | **BLOCKED** | Inventory and SQL are statically checked. No actual staging project/database was queried, no backup or rollback was verified, and no migration was applied. |
@@ -57,18 +59,18 @@ The migration command did not query a database. The test suite contains unit/sta
 
 ## Charts and signal fixtures
 
-- LONG fixture: `C:\Users\91797\Ethcryptohub-square\artifacts\SQUARE_ACCEPTANCE\btcusdt-long-acceptance.png`
-- SHORT fixture: `C:\Users\91797\Ethcryptohub-square\artifacts\SQUARE_ACCEPTANCE\ethusdt-short-acceptance.png`
-- Each uses 79 real Binance USD-M 15-minute OHLCV candles bounded by the fixture event time. The documented entry/targets/stop are clearly illustrative, not live/persisted SmartExit levels.
-- Both 1080 x 1080 PNGs were opened and visually inspected. They show the correct fixture symbol, timeframe, side, event-time snapshot, UTC time axis, price axis, OHLCV candles, actual fixture entry/TP/SL values, watermark, distinct projection area, and green LONG/red SHORT illustrative arrows.
+- LONG fixture: `%TEMP%\SMARTEXIT_SQUARE_LONG_FIXTURE_ACCEPTANCE.png`
+- SHORT fixture: `%TEMP%\SMARTEXIT_SQUARE_SHORT_FIXTURE_ACCEPTANCE.png`
+- Each uses 80 real Binance USD-M 15-minute OHLCV candles ending at the 2026-12-01 00:14:59.999 UTC close, immediately before the 00:15 UTC synthetic fixture event. Entry/TP/SL values belong only to the fixture; they are not persisted SmartExit levels and must never be substituted into publishable charts.
+- Both 1080 x 1080 PNGs were opened in Paint and visually inspected. Candle chronology/time axis, price axis, exact fixture levels, volume bars, watermark, fixture notice, distinct projection area, and green-up LONG/red-down SHORT illustrative arrows are visible. A SHORT-label/header collision found in the initial draft was fixed, covered by a regression assertion, and the charts regenerated. Automated tests also verify dimensions, OHLCV validation, event-time bounds, and exact level formatting. This is not actual persisted-signal chart acceptance.
 - Automated chart tests verify PNG dimensions, candle validation, snapshot-time bounds, LONG/SHORT projection labels and colors, watermark, and target marker behavior. Readability was inspected at image size, not through a device/browser E2E. The final Windows diagnostic report lists the exact paths.
 
 ## Admin and worker acceptance
 
 - Admin routes call `requireAdmin`; mutating settings/credential routes check CSRF. Static tests verify the guards and secret masking behavior.
 - The production build includes `/admin/social-automation` and the Square Admin API routes.
-- No authenticated local Admin UI session was exercised; no logout/reload persistence or customer-account rejection E2E was performed.
-- No database-backed worker was started. Worker heartbeat, restart recovery, queue latency, database connectivity, and publishing dry-run latency are **not measured**.
+- No authenticated local Admin UI session was exercised; no logout/reload persistence or customer-account rejection E2E was performed. Mocked Admin/API tests pass, including customer rejection and settings/notification API behavior.
+- No database-backed worker was started. Worker heartbeat, restart recovery, queue latency, database connectivity, and publishing dry-run latency are **not measured**. The worker now writes internal notification events for successful publishing, publishing failure, quota exhaustion, and worker failure; end-to-end notification persistence is still unverified.
 - The health response must not be interpreted as a measured duplicate counter; the uninstrumented zero-valued field was removed.
 
 ## Migration and deployment state
@@ -98,5 +100,5 @@ The migration command did not query a database. The test suite contains unit/sta
 ## Timing and final status
 
 - Actual elapsed time across the original implementation and summarized prior session is unavailable in this continuation’s retained timing data; it is not estimated as a measured duration.
-- Remaining engineering estimate: **4–6 hours** for database-backed integration, authenticated E2E, staging worker evaluation, notification delivery requirements, and operational acceptance, excluding owner authorization/credential setup and any external service delays.
+- Remaining engineering estimate: **4–6 hours** for database-backed integration, authenticated E2E, staging worker evaluation, and operational acceptance, excluding owner authorization/credential setup and any external service delays.
 - Final status: **NOT READY**.

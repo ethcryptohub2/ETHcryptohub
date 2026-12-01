@@ -18,9 +18,15 @@ export async function claimNextSquareJob(workerId: string): Promise<ClaimedSquar
     await client.query('BEGIN');
     await client.query(
       `UPDATE public.square_post_queue
-          SET status='UNKNOWN_SUBMISSION_OUTCOME',lease_owner=NULL,lease_until=NULL,
-              error_code='LEASE_EXPIRED',
-              error_reason='Worker lease expired while processing; submission outcome is unknown.',
+          SET status=CASE WHEN submission_started_at IS NULL THEN 'RETRY_SCHEDULED'
+                          ELSE 'UNKNOWN_SUBMISSION_OUTCOME' END,
+              lease_owner=NULL,lease_until=NULL,
+              next_attempt_at=CASE WHEN submission_started_at IS NULL THEN NOW() ELSE next_attempt_at END,
+              error_code=CASE WHEN submission_started_at IS NULL THEN 'LEASE_EXPIRED_PRE_SUBMISSION'
+                              ELSE 'LEASE_EXPIRED_DURING_SUBMISSION' END,
+              error_reason=CASE WHEN submission_started_at IS NULL
+                                THEN 'Worker lease expired before external submission; the job is safe to retry.'
+                                ELSE 'Worker lease expired after submission started; reconcile before retrying.' END,
               updated_at=NOW()
         WHERE status='PROCESSING' AND lease_until <= NOW()`,
     );
@@ -46,7 +52,7 @@ export async function claimNextSquareJob(workerId: string): Promise<ClaimedSquar
        )
        UPDATE public.square_post_queue q
           SET status='PROCESSING', lease_owner=$1, lease_until=NOW()+INTERVAL '2 minutes',
-              attempt_count=attempt_count+1, updated_at=NOW()
+              attempt_count=attempt_count+1,submission_started_at=NULL,updated_at=NOW()
          FROM claim
         WHERE q.id=claim.id
         RETURNING q.id::TEXT, q.settings_version, q.template_version, q.attempt_count, q.approved_at`,

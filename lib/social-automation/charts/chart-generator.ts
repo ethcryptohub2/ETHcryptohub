@@ -44,7 +44,7 @@ export function createSignalChartSvg(
     ? value > (index ? targets[index - 1]! : entry)
     : value < (index ? targets[index - 1]! : entry));
   if (![entry, stop, ...targets].every((value) => Number.isFinite(value) && value > 0)
-    || targets.length < 2
+    || targets.length !== 3
     || (payload.side === 'LONG' ? stop >= entry : stop <= entry)
     || !targetsInDirection) {
     throw new Error('Signal entry, target, or stop levels are invalid for the selected direction.');
@@ -97,17 +97,26 @@ export function createSignalChartSvg(
     svg += `<text x="${left-10}" y="${gy+6}" fill="${text}" font-family="Arial" font-size="15" text-anchor="end">${priceLabel(price)}</text>`;
   }
   svg += `<line x1="${projectionLeft}" y1="${top}" x2="${projectionLeft}" y2="${top+priceHeight}" stroke="${grid}" stroke-width="2" stroke-dasharray="8 8"/>`;
-  const line = (value: number, color: string, label: string, labelY: number, dashed = false, achieved = false) => {
+  const line = (
+    value: number,
+    color: string,
+    label: string,
+    labelY: number,
+    dashed = false,
+    achieved = false,
+    exactValue = priceLabel(value),
+  ) => {
     const py = y(value);
     const dash = dashed ? ' stroke-dasharray="6 6"' : '';
     const marker = achieved ? ' ✓' : '';
+    const fontSize = Math.max(9, Math.min(16, Math.floor(250 / (label.length + exactValue.length + 2))));
     const boxLeft = width - right - 165;
     const connector = Math.abs(labelY - py) > 2
       ? `<line x1="${boxLeft}" y1="${py}" x2="${boxLeft}" y2="${labelY}" stroke="${color}" stroke-width="1" opacity="0.75"/>`
       : '';
     return `<line x1="${left}" y1="${py}" x2="${width-right}" y2="${py}" stroke="${color}" stroke-width="3"${dash}/>
       ${connector}<rect x="${boxLeft}" y="${labelY-20}" width="165" height="40" rx="6" fill="${background}" opacity="0.96"/>
-      <text x="${width-right-8}" y="${labelY+6}" fill="${color}" font-family="Arial" font-size="16" text-anchor="end">${escapeXml(label)}${marker} ${priceLabel(value)}</text>`;
+      <text x="${width-right-8}" y="${labelY+6}" fill="${color}" font-family="Arial" font-size="${fontSize}" text-anchor="end">${escapeXml(label)}${marker} ${escapeXml(exactValue)}</text>`;
   };
   const entryY = y(Number(payload.entryPrice));
   const stopY = y(Number(payload.stopLoss));
@@ -115,13 +124,14 @@ export function createSignalChartSvg(
   svg += `<rect x="${left}" y="${Math.min(entryY, targetY)}" width="${plotWidth}" height="${Math.max(1, Math.abs(entryY-targetY))}" fill="#22c55e" opacity="0.07"/>
     <rect x="${left}" y="${Math.min(entryY, stopY)}" width="${plotWidth}" height="${Math.max(1, Math.abs(entryY-stopY))}" fill="#ef4444" opacity="0.08"/>`;
   const levelLines = [
-    { value: snapshotPrice, color: '#38bdf8', label: 'SNAPSHOT', dashed: true },
-    { value: Number(payload.entryPrice), color: '#facc15', label: 'ENTRY' },
-    { value: Number(payload.stopLoss), color: '#ef4444', label: 'SL' },
-    { value: Number(payload.tp1), color: '#22c55e', label: 'TP1', achieved: payload.achievedTargets?.includes('TP1_HIT') },
-    { value: Number(payload.tp2), color: '#22c55e', label: 'TP2', achieved: payload.achievedTargets?.includes('TP2_HIT') },
+    { value: snapshotPrice, color: '#38bdf8', label: 'SNAPSHOT', dashed: true, exactValue: priceLabel(snapshotPrice) },
+    { value: Number(payload.entryPrice), color: '#facc15', label: 'ENTRY', exactValue: preciseLevelLabel(payload.entryPrice) },
+    { value: Number(payload.stopLoss), color: '#ef4444', label: 'SL', exactValue: preciseLevelLabel(payload.stopLoss) },
+    { value: Number(payload.tp1), color: '#22c55e', label: 'TP1', exactValue: preciseLevelLabel(payload.tp1), achieved: payload.achievedTargets?.includes('TP1_HIT') },
+    { value: Number(payload.tp2), color: '#22c55e', label: 'TP2', exactValue: preciseLevelLabel(payload.tp2), achieved: payload.achievedTargets?.includes('TP2_HIT') },
     ...(payload.tp3 ? [{
       value: Number(payload.tp3), color: '#22c55e', label: 'TP3',
+      exactValue: preciseLevelLabel(payload.tp3),
       achieved: payload.achievedTargets?.includes('TP3_HIT'),
     }] : []),
   ].map((item) => ({ ...item, lineY: y(item.value), labelY: y(item.value) }))
@@ -147,7 +157,7 @@ export function createSignalChartSvg(
     for (const item of levelLines) item.labelY += underflow;
   }
   for (const item of levelLines) {
-    svg += line(item.value, item.color, item.label, item.labelY, item.dashed, item.achieved);
+    svg += line(item.value, item.color, item.label, item.labelY, item.dashed, item.achieved, item.exactValue);
   }
 
   candles.forEach((candle, index) => {
@@ -185,9 +195,10 @@ export function createSignalChartSvg(
         <text x="${projectionX+8}" y="${arrowY+115}" fill="#22c55e" font-family="Arial" font-size="16">Possible LONG</text>`;
     } else {
       const arrowY = y(snapshotPrice);
+      const labelY = Math.max(top + 50, arrowY - 115);
       svg += `<path d="M ${projectionX+4} ${arrowY-80} C ${projectionX+36} ${arrowY-20}, ${projectionX+70} ${arrowY+18}, ${projectionX+112} ${arrowY+95}" fill="none" stroke="#ef4444" stroke-width="8" stroke-linecap="round"/>
         <path d="M ${projectionX+112} ${arrowY+95} l -30 -10 m 30 10 l -8 -32" fill="none" stroke="#ef4444" stroke-width="8" stroke-linecap="round"/>
-        <text x="${projectionX+8}" y="${arrowY-115}" fill="#ef4444" font-family="Arial" font-size="16">Possible SHORT</text>`;
+        <text x="${projectionX+8}" y="${labelY}" fill="#ef4444" font-family="Arial" font-size="16">Possible SHORT</text>`;
     }
   }
   const signalTime = new Date(payload.eventTimestamp ?? payload.generatedAt).toISOString().slice(0, 16).replace('T', ' ');
@@ -209,4 +220,13 @@ function priceLabel(value: number): string {
   const magnitude = Math.abs(value);
   const digits = magnitude >= 1000 ? 2 : magnitude >= 1 ? 4 : 8;
   return value.toLocaleString('en-US', { maximumFractionDigits: digits, useGrouping: false });
+}
+
+function preciseLevelLabel(value: number | string): string {
+  if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value)) {
+    const [whole, fraction = ''] = value.split('.');
+    const exactFraction = fraction.replace(/0+$/, '');
+    return exactFraction ? `${whole}.${exactFraction}` : whole!;
+  }
+  return Number(value).toLocaleString('en-US', { maximumFractionDigits: 12, useGrouping: false });
 }

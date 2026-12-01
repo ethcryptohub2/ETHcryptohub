@@ -43,13 +43,59 @@ type WorkerSettings = {
   templates: SquareTemplateSettings;
 };
 
-async function updateHeartbeat(status: string, error?: string) {
+const disabledUntilVerified = new Set<SquareEventType>([
+  'TRAILING_ACTIVATED',
+  'TRAILING_UPDATED',
+  'TRAILING_EXIT',
+]);
+
+type SquareNotificationType = 'PUBLISH_SUCCEEDED' | 'PUBLISH_FAILED' | 'QUOTA_EXHAUSTED' | 'WORKER_FAILED';
+
+const notificationPreferences: Record<SquareNotificationType, string> = {
+  PUBLISH_SUCCEEDED: 'publish_succeeded',
+  PUBLISH_FAILED: 'publish_failed',
+  QUOTA_EXHAUSTED: 'quota_exhausted',
+  WORKER_FAILED: 'worker_failed',
+};
+
+async function updateHeartbeat(status: string, error?: string, claimedJobs = 0) {
   await query(
     `INSERT INTO public.square_worker_heartbeats(worker_id,status,last_seen_at,last_error,claimed_jobs)
-     VALUES ($1,$2,NOW(),$3,0)
-     ON CONFLICT(worker_id) DO UPDATE SET status=$2,last_seen_at=NOW(),last_error=$3`,
-    [workerId, status, error ?? null],
+     VALUES ($1,$2,NOW(),$3,$4)
+     ON CONFLICT(worker_id) DO UPDATE
+       SET status=$2,last_seen_at=NOW(),last_error=$3,
+           claimed_jobs=public.square_worker_heartbeats.claimed_jobs+EXCLUDED.claimed_jobs`,
+    [workerId, status, error ?? null, claimedJobs],
   );
+}
+
+async function recordNotification(
+  type: SquareNotificationType,
+  job?: { id: string; event_type: string },
+  payload?: SquareSignalPayload,
+  errorCode?: string,
+) {
+  const queueKey = job?.id ?? `${workerId}:${Math.floor(Date.now() / 60_000)}`;
+  const eventKey = `${queueKey}:${type}`;
+  const details = {
+    publicSignalId: payload?.publicSignalId ?? null,
+    symbol: payload?.symbol ?? null,
+    eventType: job?.event_type ?? null,
+    errorCode: errorCode ?? null,
+  };
+  try {
+    await query(
+      `INSERT INTO public.square_notification_events(event_key,event_type,queue_id,worker_id,details)
+       SELECT $1,$2,$3,$4,$5::JSONB
+         FROM public.square_settings settings
+        WHERE settings.id=1
+          AND COALESCE(settings.notification_preferences->>$6,'true')='true'
+       ON CONFLICT(event_key) DO NOTHING`,
+      [eventKey, type, job?.id ?? null, workerId, JSON.stringify(details), notificationPreferences[type]],
+    );
+  } catch (error) {
+    console.error('Square notification event could not be recorded.', error);
+  }
 }
 
 function retryDelay(attempt: number): number {
@@ -69,9 +115,49 @@ async function releaseLease(queueId: string, status: string, reason: string, ret
     `UPDATE public.square_post_queue
         SET status=$2,lease_owner=NULL,lease_until=NULL,error_reason=$3,
             next_attempt_at=COALESCE(to_timestamp($4),next_attempt_at),updated_at=NOW()
-      WHERE id=$1`,
-    [queueId, status, reason, retryAt ?? null],
+      WHERE id=$1 AND status='PROCESSING' AND lease_owner=$5`,
+    [queueId, status, reason, retryAt ?? null, workerId],
   );
+}
+
+async function renewLease(queueId: string): Promise<boolean> {
+  const result = await query(
+    `UPDATE public.square_post_queue
+        SET lease_until=NOW()+INTERVAL '2 minutes',updated_at=NOW()
+      WHERE id=$1 AND status='PROCESSING' AND lease_owner=$2 AND lease_until>NOW()
+      RETURNING id`,
+    [queueId, workerId],
+  );
+  return result.rowCount === 1;
+}
+
+async function markSubmissionStarted(
+  queueId: string,
+  config: WorkerSettings,
+  eventType: SquareEventType,
+  signalStrategy: 'STANDARD' | 'HIGH_RISK' | null,
+  signalSide: 'LONG' | 'SHORT' | null,
+): Promise<boolean> {
+  const result = await query(
+    `UPDATE public.square_post_queue q
+        SET submission_started_at=NOW(),lease_until=NOW()+INTERVAL '2 minutes',updated_at=NOW()
+       FROM public.square_settings settings
+      WHERE q.id=$1 AND q.status='PROCESSING' AND q.lease_owner=$2 AND q.lease_until>NOW()
+        AND settings.id=1 AND settings.emergency_stop=false
+        AND settings.publishing_mode=$3
+        AND (
+          (settings.publishing_mode='AUTOMATIC_PUBLIC_POSTING' AND settings.master_auto_trigger=true)
+          OR (settings.publishing_mode='MANUAL_APPROVAL' AND q.approved_at IS NOT NULL)
+        )
+        AND settings.event_toggles->>$4 IS DISTINCT FROM 'false'
+        AND ($5::TEXT IS NULL OR ($5='STANDARD' AND settings.standard_enabled=true)
+             OR ($5='HIGH_RISK' AND settings.high_risk_enabled=true))
+        AND ($6::TEXT IS NULL OR ($6='LONG' AND settings.long_enabled=true)
+             OR ($6='SHORT' AND settings.short_enabled=true))
+      RETURNING q.id`,
+    [queueId, workerId, config.publishing_mode, eventType, signalStrategy, signalSide],
+  );
+  return result.rowCount === 1;
 }
 
 async function saveHistory(
@@ -87,13 +173,14 @@ async function saveHistory(
   const client = await pool().connect();
   try {
     await client.query('BEGIN');
-    await client.query(
+    const updated = await client.query(
       `UPDATE public.square_post_queue
           SET status=$2,content=$3,latency_ms=$4,lease_owner=NULL,lease_until=NULL,
               error_reason=$5,updated_at=NOW()
-        WHERE id=$1`,
-      [job.id, status, content, latency, errorReason],
+        WHERE id=$1 AND status='PROCESSING' AND lease_owner=$6`,
+      [job.id, status, content, latency, errorReason, workerId],
     );
+    if (updated.rowCount !== 1) throw new Error('Square worker lost its queue lease before recording history.');
     await client.query(
       `INSERT INTO public.square_post_history(
          queue_id,signal_event_id,post_id,public_url,status,content_snapshot,chart_url,latency_ms,error_reason
@@ -121,10 +208,13 @@ export async function processOneSquareJob(): Promise<boolean> {
   let postQuotaReserved = false;
   let mediaQuotaReserved = false;
   let postSubmissionStarted = false;
+  let postRequestResolved = false;
+  let historyRecorded = false;
   let postQuotaDate: string | null = null;
   let mediaQuotaDate: string | null = null;
   let chartFailureReason: string | null = null;
   try {
+    await updateHeartbeat('ONLINE', undefined, 1);
     const settings = await query<WorkerSettings>(`SELECT * FROM public.square_settings WHERE id=1`);
     const config = settings.rows[0];
     if (!config || config.emergency_stop) {
@@ -138,7 +228,8 @@ export async function processOneSquareJob(): Promise<boolean> {
 
     const payload = job.payload as unknown as SquareSignalPayload;
     const eventType = job.event_type as SquareEventType;
-    if (config.event_toggles[eventType] === false
+    if (disabledUntilVerified.has(eventType)
+      || config.event_toggles[eventType] === false
       || (strategy(job.payload) === 'STANDARD' && !config.standard_enabled)
       || (strategy(job.payload) === 'HIGH_RISK' && !config.high_risk_enabled)
       || (side(job.payload) === 'LONG' && !config.long_enabled)
@@ -169,8 +260,8 @@ export async function processOneSquareJob(): Promise<boolean> {
         `UPDATE public.square_post_queue
             SET status='PENDING',lease_owner=NULL,lease_until=NULL,
                 next_attempt_at=NOW()+INTERVAL '30 seconds',error_reason='Auto Trigger is disabled.',updated_at=NOW()
-          WHERE id=$1`,
-        [job.id],
+          WHERE id=$1 AND status='PROCESSING' AND lease_owner=$2`,
+        [job.id, workerId],
       );
       return true;
     }
@@ -187,12 +278,21 @@ export async function processOneSquareJob(): Promise<boolean> {
         `UPDATE public.square_post_queue
             SET status='AWAITING_APPROVAL',content=$2,lease_owner=NULL,lease_until=NULL,
                 error_reason=NULL,updated_at=NOW()
-          WHERE id=$1`,
-        [job.id, text],
+          WHERE id=$1 AND status='PROCESSING' AND lease_owner=$3`,
+        [job.id, text, workerId],
       );
       return true;
     }
     const mustPublish = shouldPublish || (isManual && Boolean(job.approved_at));
+    if (mustPublish && (
+      Boolean(job.payload.fixtureLabel)
+      || job.payload.signalSnapshotSource !== 'public.market_signals'
+      || ![payload.entryPrice, payload.stopLoss, payload.tp1, payload.tp2, payload.tp3]
+        .every((level) => typeof level === 'string' && /^\d+(?:\.\d+)?$/.test(level) && Number(level) > 0)
+    )) {
+      await releaseLease(job.id, 'CANCELLED', 'Publish requires a persisted signal snapshot with exact Entry, SL, TP1, TP2, and TP3 levels.');
+      return true;
+    }
     if (mustPublish) {
       const nextWindow = nextSquarePublishingWindow(config.publishing_schedule);
       if (nextWindow) {
@@ -227,7 +327,12 @@ export async function processOneSquareJob(): Promise<boolean> {
           [job.event_id, config.image_width, config.image_height, digest, chart],
         );
         if (asset.rows[0]) {
-          await query(`UPDATE public.square_post_queue SET chart_asset_id=$2 WHERE id=$1`, [job.id, asset.rows[0].id]);
+          const attached = await query(
+            `UPDATE public.square_post_queue SET chart_asset_id=$2
+              WHERE id=$1 AND status='PROCESSING' AND lease_owner=$3`,
+            [job.id, asset.rows[0].id, workerId],
+          );
+          if (attached.rowCount !== 1) return true;
         }
       } catch (error) {
         chartFailureReason = error instanceof Error
@@ -252,6 +357,7 @@ export async function processOneSquareJob(): Promise<boolean> {
         null,
         chartFailureReason,
       );
+      historyRecorded = true;
       await updateHeartbeat('ONLINE');
       return true;
     }
@@ -263,8 +369,9 @@ export async function processOneSquareJob(): Promise<boolean> {
       await query(
         `UPDATE public.square_post_queue SET status='RETRY_SCHEDULED',
          next_attempt_at=to_timestamp($2),lease_owner=NULL,lease_until=NULL,
-         error_reason='Minimum interval between posts is active.',updated_at=NOW() WHERE id=$1`,
-        [job.id, (lastPostAt + config.minimum_interval_seconds * 1000) / 1000],
+         error_reason='Minimum interval between posts is active.',updated_at=NOW()
+         WHERE id=$1 AND status='PROCESSING' AND lease_owner=$3`,
+        [job.id, (lastPostAt + config.minimum_interval_seconds * 1000) / 1000, workerId],
       );
       return true;
     }
@@ -272,6 +379,7 @@ export async function processOneSquareJob(): Promise<boolean> {
     postQuotaDate = await reserveSquareQuota('POST', 1, finalOutcome);
     if (!postQuotaDate) {
       await releaseLease(job.id, 'QUOTA_HOLD', 'Daily posting quota is exhausted.');
+      await recordNotification('QUOTA_EXHAUSTED', job, payload, 'POST_QUOTA_EXHAUSTED');
       return true;
     }
     postQuotaReserved = true;
@@ -284,15 +392,31 @@ export async function processOneSquareJob(): Promise<boolean> {
         postQuotaReserved = false;
         postQuotaDate = null;
         await releaseLease(job.id, 'QUOTA_HOLD', 'Daily media quota is exhausted.');
+        await recordNotification('QUOTA_EXHAUSTED', job, payload, 'MEDIA_QUOTA_EXHAUSTED');
         return true;
       }
       mediaQuotaReserved = true;
+      if (!(await renewLease(job.id))) {
+        await finalizeSquareQuota('MEDIA', 'RELEASE', mediaQuotaDate);
+        mediaQuotaReserved = false;
+        mediaQuotaDate = null;
+        await finalizeSquareQuota('POST', 'RELEASE', postQuotaDate);
+        postQuotaReserved = false;
+        postQuotaDate = null;
+        return true;
+      }
       const mediaCredential = await getStoredSquareCredential();
       if (!mediaCredential) throw new Error('Binance Square credential is not configured.');
       imageUrl = (await uploadSquareImage(mediaCredential, `smartexit-${payload.publicSignalId}.png`, chart)).uploadedUrl;
       await finalizeSquareQuota('MEDIA', 'SUCCESS', mediaQuotaDate);
       mediaQuotaReserved = false;
       mediaQuotaDate = null;
+    }
+    if (chart && !(await renewLease(job.id))) {
+      await finalizeSquareQuota('POST', 'RELEASE', postQuotaDate);
+      postQuotaReserved = false;
+      postQuotaDate = null;
+      return true;
     }
 
     const credential = await getStoredSquareCredential();
@@ -312,13 +436,14 @@ export async function processOneSquareJob(): Promise<boolean> {
         return true;
       }
     }
-    const finalSettings = await query<{ emergency_stop: boolean; master_auto_trigger: boolean; publishing_mode: string }>(
-      `SELECT emergency_stop,master_auto_trigger,publishing_mode FROM public.square_settings WHERE id=1`,
+    const submissionMarked = await markSubmissionStarted(
+      job.id,
+      config,
+      eventType,
+      strategy(job.payload),
+      side(job.payload),
     );
-    const latest = finalSettings.rows[0];
-    if (!latest || latest.emergency_stop
-      || (latest.publishing_mode === 'AUTOMATIC_PUBLIC_POSTING' && !latest.master_auto_trigger)
-      || latest.publishing_mode !== config.publishing_mode) {
+    if (!submissionMarked) {
       await finalizeSquareQuota('POST', 'RELEASE', postQuotaDate);
       postQuotaReserved = false;
       postQuotaDate = null;
@@ -328,6 +453,7 @@ export async function processOneSquareJob(): Promise<boolean> {
 
     postSubmissionStarted = true;
     const result = await publishSquarePost(credential, text, imageUrl);
+    postRequestResolved = true;
     await finalizeSquareQuota('POST', result.unknownSubmissionOutcome ? 'UNKNOWN' : 'SUCCESS', postQuotaDate);
     postQuotaReserved = false;
     postQuotaDate = null;
@@ -346,45 +472,94 @@ export async function processOneSquareJob(): Promise<boolean> {
       result.publicUrl,
       reason,
     );
+    historyRecorded = true;
     await updateHeartbeat('ONLINE');
+    if (result.unknownSubmissionOutcome) {
+      await recordNotification('PUBLISH_FAILED', job, payload, 'UNKNOWN_SUBMISSION_OUTCOME');
+    } else {
+      await recordNotification('PUBLISH_SUCCEEDED', job, payload);
+    }
     return true;
   } catch (error) {
-    if (mediaQuotaReserved && mediaQuotaDate) await finalizeSquareQuota('MEDIA', 'RELEASE', mediaQuotaDate);
-    if (postQuotaReserved) {
-      if (!postQuotaDate) throw new Error('Post quota reservation date is missing.');
-      await finalizeSquareQuota('POST', postSubmissionStarted ? 'UNKNOWN' : 'RELEASE', postQuotaDate);
+    if (historyRecorded) {
+      const safeReason = 'Worker heartbeat failed after the queue result was stored.';
+      console.error(safeReason, error);
+      try {
+        await updateHeartbeat('DEGRADED', safeReason);
+        await recordNotification('WORKER_FAILED', undefined, undefined, 'HEARTBEAT_UPDATE_FAILED');
+      } catch (heartbeatError) {
+        console.error('Square worker status could not be updated after history was stored.', heartbeatError);
+      }
+      return true;
     }
     const apiError = error instanceof SquareApiError ? error : null;
     const code = apiError?.code ?? 'WORKER_ERROR';
-    const safeReason = postSubmissionStarted && (code === 'NETWORK_ERROR' || code === 'NETWORK_TIMEOUT')
-      ? 'Network outcome is unknown; no automatic retry will be attempted.'
-      : error instanceof Error ? error.message : 'Unknown publishing error.';
     const unknown = postSubmissionStarted && (
-      code === 'NETWORK_TIMEOUT' || code === 'NETWORK_ERROR' || (apiError !== null && apiError.status >= 500)
+      postRequestResolved
+      || apiError === null
+      || apiError.status < 400
+      || apiError.status >= 500
     );
+    if (mediaQuotaReserved && mediaQuotaDate) await finalizeSquareQuota('MEDIA', 'RELEASE', mediaQuotaDate);
+    if (postQuotaReserved) {
+      if (!postQuotaDate) throw new Error('Post quota reservation date is missing.');
+      await finalizeSquareQuota('POST', unknown ? 'UNKNOWN' : 'RELEASE', postQuotaDate);
+    }
+    const safeReason = unknown
+      ? 'Submission outcome is unknown; no automatic retry will be attempted.'
+      : apiError
+        ? `Square API rejected the request (${code}, HTTP ${apiError.status}).`
+        : 'Publishing worker failed before submission.';
     if (unknown) {
       await query(
         `UPDATE public.square_post_queue SET status='UNKNOWN_SUBMISSION_OUTCOME',lease_owner=NULL,
-         lease_until=NULL,error_code=$2,error_reason=$3,updated_at=NOW() WHERE id=$1`,
-        [job.id, code, safeReason],
+         lease_until=NULL,error_code=$2,error_reason=$3,updated_at=NOW()
+         WHERE id=$1 AND status='PROCESSING' AND lease_owner=$4`,
+        [job.id, code, safeReason, workerId],
+      );
+    } else if (apiError && (apiError.status === 401 || apiError.status === 403)) {
+      await query(
+        `UPDATE public.square_post_queue SET status='FAILED',lease_owner=NULL,
+         lease_until=NULL,error_code=$2,error_reason=$3,updated_at=NOW()
+         WHERE id=$1 AND status='PROCESSING' AND lease_owner=$4`,
+        [job.id, code, safeReason, workerId],
       );
     } else {
       await query(
         `UPDATE public.square_post_queue SET status='RETRY_SCHEDULED',lease_owner=NULL,
          lease_until=NULL,next_attempt_at=NOW()+make_interval(secs=>$2),
-         error_code=$3,error_reason=$4,updated_at=NOW() WHERE id=$1`,
-        [job.id, Math.ceil(retryDelay(job.attempt_count) / 1000), code, safeReason],
+         error_code=$3,error_reason=$4,updated_at=NOW()
+         WHERE id=$1 AND status='PROCESSING' AND lease_owner=$5`,
+        [job.id, Math.ceil(retryDelay(job.attempt_count) / 1000), code, safeReason, workerId],
       );
     }
     await updateHeartbeat('DEGRADED', safeReason);
+    await recordNotification('PUBLISH_FAILED', job, job.payload as unknown as SquareSignalPayload, code);
     return true;
   }
 }
 
 export async function runSquarePublisherWorker() {
   await updateHeartbeat('ONLINE');
+  let lastHeartbeat = Date.now();
   while (true) {
-    const processed = await processOneSquareJob();
-    await new Promise((resolve) => setTimeout(resolve, processed ? 250 : 1500));
+    try {
+      const processed = await processOneSquareJob();
+      if (Date.now() - lastHeartbeat >= 15_000) {
+        await updateHeartbeat('ONLINE');
+        lastHeartbeat = Date.now();
+      }
+      await new Promise((resolve) => setTimeout(resolve, processed ? 250 : 1500));
+    } catch (error) {
+      const safeReason = 'Publisher worker loop failed; it will retry after a short delay.';
+      console.error(safeReason, error);
+      try {
+        await updateHeartbeat('DEGRADED', safeReason);
+        await recordNotification('WORKER_FAILED', undefined, undefined, 'WORKER_LOOP_ERROR');
+      } catch (heartbeatError) {
+        console.error('Square worker failure status could not be recorded.', heartbeatError);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+    }
   }
 }

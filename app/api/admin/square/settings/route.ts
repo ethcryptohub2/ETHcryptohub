@@ -44,11 +44,25 @@ const schema = z.object({
   dailyMediaLimit: z.number().int().min(1).max(400),
   reserveFinalOutcomes: z.number().int().min(0).max(100),
   eventToggles: z.record(z.string(), z.boolean()),
+  notificationPreferences: z.object({
+    publish_succeeded: z.boolean(),
+    publish_failed: z.boolean(),
+    quota_exhausted: z.boolean(),
+    worker_failed: z.boolean(),
+  }).strict(),
   publishingSchedule: z.object({
     enabled: z.boolean(),
     daysOfWeek: z.array(z.number().int().min(0).max(6)).max(7),
     startHour: z.number().int().min(0).max(23),
     endHour: z.number().int().min(1).max(24),
+    timeZone: z.string().trim().min(1).max(64).refine((timeZone) => {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone }).format(new Date(0));
+        return true;
+      } catch {
+        return false;
+      }
+    }, 'Enter a valid IANA time zone.'),
   }).strict().superRefine((schedule, context) => {
     if (schedule.startHour >= schedule.endHour) {
       context.addIssue({ code: 'custom', path: ['endHour'], message: 'End hour must be after start hour.' });
@@ -84,6 +98,15 @@ const schema = z.object({
       }
     }
   }
+  for (const name of ['TRAILING_ACTIVATED', 'TRAILING_UPDATED', 'TRAILING_EXIT']) {
+    if (settings.eventToggles[name] === true) {
+      context.addIssue({
+        code: 'custom',
+        path: ['eventToggles', name],
+        message: 'Trailing events remain disabled until their source is verified.',
+      });
+    }
+  }
 });
 
 export async function GET() {
@@ -115,9 +138,9 @@ export async function PUT(request: NextRequest) {
          custom_hashtags_enabled, custom_hashtags, watermark_text, chart_theme, chart_timeframe, candle_count, image_width, image_height,
          chart_failure_behavior, maximum_signal_age_seconds, minimum_interval_seconds,
          daily_post_limit, daily_media_limit, reserve_final_outcomes, event_toggles,
-         publishing_schedule, templates, applied_template_version, updated_at
+         publishing_schedule, templates, notification_preferences, applied_template_version, updated_at
        ) VALUES (
-         1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,
+         1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,
          COALESCE((SELECT applied_template_version FROM public.square_settings WHERE id=1),0)+1,NOW()
        )
        ON CONFLICT(id) DO UPDATE SET
@@ -137,12 +160,14 @@ export async function PUT(request: NextRequest) {
          daily_post_limit=EXCLUDED.daily_post_limit, daily_media_limit=EXCLUDED.daily_media_limit,
          reserve_final_outcomes=EXCLUDED.reserve_final_outcomes, event_toggles=EXCLUDED.event_toggles,
          publishing_schedule=EXCLUDED.publishing_schedule, templates=EXCLUDED.templates,
+         notification_preferences=EXCLUDED.notification_preferences,
          applied_template_version=EXCLUDED.applied_template_version, updated_at=NOW()`,
       [d.masterAutoTrigger,d.emergencyStop,d.publishingMode,d.standardEnabled,d.highRiskEnabled,
        d.longEnabled,d.shortEnabled,d.chartAttachmentEnabled,d.arrowsEnabled,d.automaticCashtags,
        d.customHashtagsEnabled,unique,d.watermarkText,d.chartTheme,d.chartTimeframe,d.candleCount,d.imageWidth,d.imageHeight,
        d.chartFailureBehavior,d.maximumSignalAgeSeconds,d.minimumIntervalSeconds,
-       d.dailyPostLimit,d.dailyMediaLimit,d.reserveFinalOutcomes,d.eventToggles,d.publishingSchedule,d.templates],
+       d.dailyPostLimit,d.dailyMediaLimit,d.reserveFinalOutcomes,d.eventToggles,d.publishingSchedule,d.templates,
+       d.notificationPreferences],
     );
     await query(
       `INSERT INTO public.square_audit_logs(admin_user_id,action,details,ip_address)

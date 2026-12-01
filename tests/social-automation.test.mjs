@@ -57,6 +57,8 @@ test('price formatting preserves practical precision', () => {
   assert.equal(formatPrice('BTCUSDT', 95000), '95000');
   assert.equal(formatPrice('ETHUSDT', 3000), '3000');
   assert.equal(formatPrice('DOGEUSDT', 0.123456), '0.123456');
+  assert.equal(formatPrice('ETHUSDT', '0.123456789012'), '0.123456789012');
+  assert.equal(formatPrice('BTCUSDT', '95000.123456780000'), '95000.12345678');
 });
 
 test('custom templates interpolate supported values and retain mandatory market-safety copy', () => {
@@ -88,7 +90,7 @@ test('custom templates interpolate supported values and retain mandatory market-
   }
 });
 
-test('publishing schedule honors UTC windows and legacy always-on settings', () => {
+test('publishing schedule honors IANA time zones and legacy always-on settings', () => {
   const schedule = { enabled: true, daysOfWeek: [1], startHour: 9, endHour: 17 };
   assert.equal(nextSquarePublishingWindow({ '24x7': true }, new Date('2026-03-02T12:00:00.000Z')), null);
   assert.equal(nextSquarePublishingWindow(schedule, new Date('2026-03-02T12:00:00.000Z')), null);
@@ -98,5 +100,17 @@ test('publishing schedule honors UTC windows and legacy always-on settings', () 
   );
   assert.throws(() => normalizeSquarePublishingSchedule({
     enabled: true, daysOfWeek: [], startHour: 17, endHour: 9,
+  }), /schedule settings are invalid/);
+  const sydneySchedule = { ...schedule, timeZone: 'Australia/Sydney' };
+  assert.equal(nextSquarePublishingWindow(sydneySchedule, new Date('2026-03-02T00:00:00.000Z')), null);
+  assert.equal(
+    nextSquarePublishingWindow(sydneySchedule, new Date('2026-03-02T18:00:00.000Z'))?.toISOString(),
+    '2026-03-08T22:00:00.000Z',
+  );
+  assert.equal(nextSquarePublishingWindow({
+    enabled: true, daysOfWeek: [0], startHour: 2, endHour: 4, timeZone: 'America/New_York',
+  }, new Date('2026-03-08T05:30:00.000Z'))?.toISOString(), '2026-03-15T06:00:00.000Z');
+  assert.throws(() => normalizeSquarePublishingSchedule({
+    ...schedule, timeZone: 'Not/A_Timezone',
   }), /schedule settings are invalid/);
 });

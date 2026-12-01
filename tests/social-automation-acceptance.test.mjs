@@ -24,9 +24,9 @@ const payload = {
   tp2: 104,
   tp3: 106,
   stopLoss: 98,
-  generatedAt: '2026-12-01T00:00:00.000Z',
+  generatedAt: '2026-12-01T00:45:00.000Z',
   expiresAt: '2026-12-01T01:00:00.000Z',
-  eventTimestamp: '2026-12-01T00:00:00.000Z',
+  eventTimestamp: '2026-12-01T00:45:00.000Z',
   fixtureLabel: 'TEST FIXTURE - NOT A LIVE SIGNAL',
   marketObservationOnly: true,
 };
@@ -127,9 +127,9 @@ test('media upload failure is surfaced without publishing the post', async () =>
 
 test('chart export is a 1080 square PNG and rejects out-of-order or malformed candles', async () => {
   const candles = [
-    { openTime: 1, open: 100, high: 102, low: 99, close: 101, volume: 12 },
-    { openTime: 2, open: 101, high: 103, low: 100, close: 102, volume: 18 },
-    { openTime: 3, open: 102, high: 104, low: 101, close: 103, volume: 9 },
+    { openTime: Date.parse('2026-12-01T00:00:00.000Z'), closeTime: Date.parse('2026-12-01T00:14:59.999Z'), open: 100, high: 102, low: 99, close: 101, volume: 12 },
+    { openTime: Date.parse('2026-12-01T00:15:00.000Z'), closeTime: Date.parse('2026-12-01T00:29:59.999Z'), open: 101, high: 103, low: 100, close: 102, volume: 18 },
+    { openTime: Date.parse('2026-12-01T00:30:00.000Z'), closeTime: Date.parse('2026-12-01T00:44:59.999Z'), open: 102, high: 104, low: 101, close: 103, volume: 9 },
   ];
   const image = await generateSignalChart(payload, candles);
   const metadata = await sharp(image).metadata();
@@ -142,18 +142,36 @@ test('chart export is a 1080 square PNG and rejects out-of-order or malformed ca
   assert.match(achievedSvg, /SNAPSHOT/);
   assert.match(achievedSvg, /ILLUSTRATIVE PROJECTION/);
   assert.match(achievedSvg, /Possible LONG/);
+  assert.match(achievedSvg, /<path d="M [^"]+ C [^"]+" fill="none" stroke="#22c55e"/);
+  for (const [label, value] of [['ENTRY', '100'], ['SL', '98'], ['TP1', '102'], ['TP2', '104'], ['TP3', '106']]) {
+    assert.match(achievedSvg, new RegExp(`${label}[^<]*${value}`));
+  }
   const shortSvg = createSignalChartSvg({
     ...payload, side: 'SHORT', stopLoss: 102, tp1: 98, tp2: 96, tp3: 94,
   }, candles);
   assert.match(shortSvg, /Possible SHORT/);
-  assert.match(shortSvg, /stroke="#ef4444"/);
+  const shortLabelY = Number(shortSvg.match(/<text x="[^"]+" y="([0-9.]+)"[^>]*>Possible SHORT<\/text>/)?.[1]);
+  assert.ok(shortLabelY >= 170, 'SHORT annotation must clear the illustrative projection header.');
+  assert.match(shortSvg, /<path d="M [^"]+ C [^"]+" fill="none" stroke="#ef4444"/);
   assert.match(createSignalChartSvg(payload, candles, { watermarkText: 'Fixture Owner' }), /Fixture Owner/);
+  const exactLevelsSvg = createSignalChartSvg({
+    ...payload,
+    entryPrice: '100.12345678',
+    stopLoss: '98.87654321',
+    tp1: '102.00000001',
+    tp2: '104.11111111',
+    tp3: '106.22222222',
+  }, candles);
+  for (const exactLevel of ['ENTRY 100.12345678', 'SL 98.87654321', 'TP1 102.00000001', 'TP2 104.11111111', 'TP3 106.22222222']) {
+    assert.ok(exactLevelsSvg.includes(exactLevel), `Expected exact persisted chart label ${exactLevel}.`);
+  }
   await assert.rejects(generateSignalChart(payload, [candles[1], candles[0]]), /strictly ascending/);
   await assert.rejects(generateSignalChart(payload, [
     { ...candles[0], high: 90 },
     candles[1],
   ]), /OHLCV/);
   await assert.rejects(generateSignalChart({ ...payload, tp2: 99 }, candles), /levels are invalid/);
+  await assert.rejects(generateSignalChart({ ...payload, tp3: null }, candles), /levels are invalid/);
 });
 
 test('candle fetch is bounded to the source event time and preserves OHLCV', async () => {
@@ -210,6 +228,13 @@ test('migration defines transactional outbox, correct BIGINT identity, and worke
   assert.match(sql, /COALESCE\(NEW\.metadata->>'priceSource',''\) <> 'BINANCE_USDM_KLINES_HIGH_LOW'/);
   assert.doesNotMatch(sql, /'eventPrice', NEW\.event_price/);
   assert.doesNotMatch(sql.slice(sql.indexOf('jsonb_build_object('), sql.indexOf('),\n    NEW.event_timestamp')), /actor_user_id|actual_entry_price|actual_exit_price|realized_pnl/);
+  assert.match(sql, /'signalSnapshotSource', 'public\.market_signals'/);
+  for (const key of ['entry_price', 'tp1', 'tp2', 'tp3', 'initial_stop']) {
+    assert.match(sql, new RegExp(`signal\\.${key}::TEXT`));
+  }
+  assert.match(sql, /NEW\.signal_id::TEXT \|\| ':' \|\| mapped_event \|\| ':' \|\|[\s\S]+THEN NEW\.id::TEXT ELSE '1' END/);
+  assert.match(sql, /"TRAILING_ACTIVATED":false/);
+  assert.match(sql, /"TRAILING_EXIT":false/);
   const standardScanner = await fs.readFile(new URL('../lib/notifications.ts', import.meta.url), 'utf8');
   const highRiskScanner = await fs.readFile(new URL('../lib/high-risk-scalping.ts', import.meta.url), 'utf8');
   assert.match(standardScanner, /'NEW_SIGNAL'/);
@@ -239,6 +264,41 @@ test('worker claim prevents concurrent duplicate processing and preserves per-si
   const worker = await fs.readFile(new URL('../workers/square-publisher-worker.ts', import.meta.url), 'utf8');
   assert.match(worker, /persisted\.status !== 'ACTIVE' \|\| persisted\.entry_status !== 'OPEN'/);
   assert.match(worker, /no longer awaiting entry/);
+  assert.match(worker, /disabledUntilVerified\.has\(eventType\)/);
+  assert.match(worker, /job\.payload\.signalSnapshotSource !== 'public\.market_signals'/);
+  assert.match(worker, /markSubmissionStarted\(/);
+  assert.match(worker, /submission_started_at=NOW\(\)/);
+  assert.match(worker, /WHERE id=\$1 AND status='PROCESSING' AND lease_owner=/);
+});
+
+test('lease recovery retries only pre-submission crashes and quarantines ambiguous submissions', async () => {
+  const source = await fs.readFile(new URL('../lib/social-automation/queue-repository.ts', import.meta.url), 'utf8');
+  assert.match(source, /submission_started_at IS NULL THEN 'RETRY_SCHEDULED'/);
+  assert.match(source, /ELSE 'UNKNOWN_SUBMISSION_OUTCOME' END/);
+  assert.match(source, /submission_started_at=NULL,updated_at=NOW\(\)/);
+});
+
+test('outbox maps persisted Standard and High-Risk market observations without execution details or backfill', async () => {
+  const sql = await fs.readFile(new URL('../supabase/migrations/202612010001_binance_square_social_automation.sql', import.meta.url), 'utf8');
+  for (const [source, target] of [
+    ['NEW_SIGNAL', 'ENTRY_READY'],
+    ['SIGNAL_GENERATED', 'ENTRY_READY'],
+    ['ENTRY_REACHED', 'ENTRY_TRIGGERED'],
+    ['TP1_HIT', 'TP1_HIT'],
+    ['TP2_HIT', 'TP2_HIT'],
+    ['TP3_HIT', 'TP3_HIT'],
+    ['STOP_LOSS_HIT', 'SL_HIT'],
+    ['SIGNAL_EXPIRED', 'SIGNAL_EXPIRED'],
+    ['SIGNAL_INVALIDATED', 'SIGNAL_CANCELLED'],
+    ['ENTRY_INVALIDATED', 'SIGNAL_CANCELLED'],
+    ['ENTRY_MISSED', 'SIGNAL_CANCELLED'],
+  ]) {
+    assert.match(sql, new RegExp(`WHEN '${source}' THEN '${target}'`));
+  }
+  assert.match(sql, /'strategy', signal\.scanner_type/);
+  assert.match(sql, /NEW\.event_timestamp < settings\.activation_timestamp/);
+  assert.match(sql, /AFTER INSERT ON public\.signal_events/);
+  assert.doesNotMatch(sql, /INSERT INTO public\.square_signal_events[\s\S]{0,100}SELECT \* FROM public\.signal_events/);
 });
 
 test('quota uses locked atomic reservations and finalizes on the reservation date', async () => {
@@ -255,9 +315,15 @@ test('quota uses locked atomic reservations and finalizes on the reservation dat
 test('worker fails closed on emergency stop and quarantines uncertain post submissions', async () => {
   const source = await fs.readFile(new URL('../workers/square-publisher-worker.ts', import.meta.url), 'utf8');
   assert.match(source, /config\.emergency_stop/);
-  assert.match(source, /latest\.emergency_stop/);
+  assert.match(source, /settings\.emergency_stop=false/);
+  assert.match(source, /settings\.publishing_mode=\$3/);
+  assert.match(source, /settings\.master_auto_trigger=true/);
   assert.match(source, /status='UNKNOWN_SUBMISSION_OUTCOME'/);
   assert.match(source, /postSubmissionStarted/);
+  assert.match(source, /postRequestResolved/);
+  assert.match(source, /recordNotification\('QUOTA_EXHAUSTED'/);
+  assert.match(source, /recordNotification\('PUBLISH_SUCCEEDED'/);
+  assert.match(source, /recordNotification\('PUBLISH_FAILED'/);
 });
 
 test('Admin handlers guard authorization and writes with CSRF', async () => {

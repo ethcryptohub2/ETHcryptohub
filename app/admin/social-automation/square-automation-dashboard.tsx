@@ -38,8 +38,21 @@ type Settings = {
   daily_media_limit: number;
   reserve_final_outcomes: number;
   event_toggles: Record<string, boolean>;
+  notification_preferences: {
+    publish_succeeded: boolean;
+    publish_failed: boolean;
+    quota_exhausted: boolean;
+    worker_failed: boolean;
+  };
   publishing_schedule: PublishingSchedule;
   templates: TemplateSettings;
+};
+
+type NotificationItem = {
+  id: number;
+  event_type: string;
+  details: { publicSignalId?: string | null; symbol?: string | null; errorCode?: string | null };
+  created_at: string;
 };
 
 type QueueItem = {
@@ -97,6 +110,7 @@ export function SquareAutomationDashboard() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [history, setHistory] = useState<QueueItem[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyPage, setHistoryPage] = useState(1);
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>({
@@ -118,18 +132,19 @@ export function SquareAutomationDashboard() {
     const historyParams = historyFilterParams(appliedHistoryFilters);
     historyParams.set('page', String(historyPage));
     historyParams.set('pageSize', '10');
-    const [healthResponse, settingsResponse, queueResponse, historyResponse, credentialResponse] = await Promise.all([
+    const [healthResponse, settingsResponse, queueResponse, historyResponse, credentialResponse, notificationResponse] = await Promise.all([
       fetch('/api/admin/square/health', { cache: 'no-store' }),
       fetch('/api/admin/square/settings', { cache: 'no-store' }),
       fetch('/api/admin/square/queue?page=1&pageSize=10', { cache: 'no-store' }),
       fetch(`/api/admin/square/history?${historyParams.toString()}`, { cache: 'no-store' }),
       fetch('/api/admin/square/credentials', { cache: 'no-store' }),
+      fetch('/api/admin/square/notifications', { cache: 'no-store' }),
     ]);
-    if (![healthResponse, settingsResponse, queueResponse, historyResponse, credentialResponse].every((response) => response.ok)) {
+    if (![healthResponse, settingsResponse, queueResponse, historyResponse, credentialResponse, notificationResponse].every((response) => response.ok)) {
       throw new Error('Square Admin data could not be loaded.');
     }
-    const [health, settingBody, queueBody, historyBody, credentialBody] = await Promise.all([
-      healthResponse.json(), settingsResponse.json(), queueResponse.json(), historyResponse.json(), credentialResponse.json(),
+    const [health, settingBody, queueBody, historyBody, credentialBody, notificationBody] = await Promise.all([
+      healthResponse.json(), settingsResponse.json(), queueResponse.json(), historyResponse.json(), credentialResponse.json(), notificationResponse.json(),
     ]);
     setOverview(health);
     if (settingBody.settings) {
@@ -147,8 +162,20 @@ export function SquareAutomationDashboard() {
     setQueue(queueBody.items ?? []);
     setHistory(historyBody.items ?? []);
     setHistoryTotal(historyBody.total ?? 0);
+    setNotifications(notificationBody.events ?? []);
     setCredential(credentialBody);
   }, [appliedHistoryFilters, historyPage]);
+
+  async function refreshNotifications() {
+    try {
+      const response = await fetch('/api/admin/square/notifications', { cache: 'no-store' });
+      if (!response.ok) throw new Error('Square notification history could not be refreshed.');
+      const body = await response.json() as { events?: NotificationItem[] };
+      setNotifications(body.events ?? []);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Square notification history could not be refreshed.');
+    }
+  }
 
   useEffect(() => {
     const initialize = async () => {
@@ -214,6 +241,7 @@ export function SquareAutomationDashboard() {
         dailyMediaLimit: settings.daily_media_limit,
         reserveFinalOutcomes: settings.reserve_final_outcomes,
         eventToggles: settings.event_toggles,
+        notificationPreferences: settings.notification_preferences,
         publishingSchedule: settings.publishing_schedule,
         templates,
       }),
@@ -304,9 +332,9 @@ export function SquareAutomationDashboard() {
 
   const counters = overview?.counters;
   const historyExportQuery = historyFilterParams(appliedHistoryFilters).toString();
-  const checkbox = (label: string, value: boolean, onChange: (value: boolean) => void) => (
+  const checkbox = (label: string, value: boolean, onChange: (value: boolean) => void, disabled = false) => (
     <label key={label} style={{ display: 'block', margin: '8px 0' }}>
-      <input type="checkbox" checked={value} onChange={(event) => onChange(event.target.checked)} /> {label}
+      <input type="checkbox" checked={value} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /> {label}
     </label>
   );
   return (
@@ -369,7 +397,15 @@ export function SquareAutomationDashboard() {
             {checkbox('LONG', settings.long_enabled, (value) => update('long_enabled', value))}
             {checkbox('SHORT', settings.short_enabled, (value) => update('short_enabled', value))}
             <h3>Event toggles</h3>
-            {EVENT_NAMES.map((name) => checkbox(name, settings.event_toggles[name] ?? false, (value) => update('event_toggles', { ...settings.event_toggles, [name]: value })))}
+            {EVENT_NAMES.map((name) => {
+              const trailing = ['TRAILING_ACTIVATED', 'TRAILING_UPDATED', 'TRAILING_EXIT'].includes(name);
+              return checkbox(
+                trailing ? `${name} (disabled until source verification)` : name,
+                trailing ? false : settings.event_toggles[name] ?? false,
+                (value) => update('event_toggles', { ...settings.event_toggles, [name]: value }),
+                trailing,
+              );
+            })}
           </div>
           <div className="card">
             <h2>Content and Hashtags</h2>
@@ -403,7 +439,7 @@ export function SquareAutomationDashboard() {
             <label>Maximum signal age (seconds) <input type="number" min={30} value={settings.maximum_signal_age_seconds} onChange={(event) => update('maximum_signal_age_seconds', Number(event.target.value))}/></label>
           </div>
           <div className="card">
-            <h2>Publishing schedule (UTC)</h2>
+            <h2>Publishing schedule</h2>
             {checkbox('Restrict publishing to selected hours', settings.publishing_schedule.enabled, (value) => update(
               'publishing_schedule',
               { ...settings.publishing_schedule, enabled: value },
@@ -424,9 +460,34 @@ export function SquareAutomationDashboard() {
                 </label>
               ))}
             </div>
-            <label>Start hour (UTC) <input type="number" min={0} max={23} value={settings.publishing_schedule.startHour} onChange={(event) => update('publishing_schedule', { ...settings.publishing_schedule, startHour: Number(event.target.value) })}/></label>
-            <label>End hour (UTC, exclusive) <input type="number" min={1} max={24} value={settings.publishing_schedule.endHour} onChange={(event) => update('publishing_schedule', { ...settings.publishing_schedule, endHour: Number(event.target.value) })}/></label>
+            <label>IANA time zone <input
+              value={settings.publishing_schedule.timeZone}
+              onChange={(event) => update('publishing_schedule', { ...settings.publishing_schedule, timeZone: event.target.value })}
+              placeholder="UTC or Australia/Sydney"
+            /></label>
+            <label>Start hour (selected time zone) <input type="number" min={0} max={23} value={settings.publishing_schedule.startHour} onChange={(event) => update('publishing_schedule', { ...settings.publishing_schedule, startHour: Number(event.target.value) })}/></label>
+            <label>End hour (selected time zone, exclusive) <input type="number" min={1} max={24} value={settings.publishing_schedule.endHour} onChange={(event) => update('publishing_schedule', { ...settings.publishing_schedule, endHour: Number(event.target.value) })}/></label>
             <p className="muted">Disabled means 24/7. Jobs outside the selected window are deferred; dry runs and manual previews remain available.</p>
+          </div>
+          <div className="card">
+            <h2>Owner notifications</h2>
+            {checkbox('Successful publishing', settings.notification_preferences.publish_succeeded, (value) => update(
+              'notification_preferences',
+              { ...settings.notification_preferences, publish_succeeded: value },
+            ))}
+            {checkbox('Publishing failures and unknown outcomes', settings.notification_preferences.publish_failed, (value) => update(
+              'notification_preferences',
+              { ...settings.notification_preferences, publish_failed: value },
+            ))}
+            {checkbox('Quota exhaustion', settings.notification_preferences.quota_exhausted, (value) => update(
+              'notification_preferences',
+              { ...settings.notification_preferences, quota_exhausted: value },
+            ))}
+            {checkbox('Worker failures', settings.notification_preferences.worker_failed, (value) => update(
+              'notification_preferences',
+              { ...settings.notification_preferences, worker_failed: value },
+            ))}
+            <p className="muted">Events are stored for Admin review; no email, push, or external notification is sent.</p>
           </div>
           <div className="card">
             <h2>Templates and scoped hashtags</h2>
@@ -461,6 +522,21 @@ export function SquareAutomationDashboard() {
         <h2>Worker status</h2>
         {overview?.workers.map((worker, index) => <p key={`${worker.last_seen_at}-${index}`}>{worker.status} · last heartbeat {worker.last_seen_at} {worker.last_error ? `· ${worker.last_error}` : ''}</p>)}
         {!overview?.workers.length && <p className="muted">No worker heartbeat recorded.</p>}
+      </section>
+
+      <section className="card" style={{ marginTop: 20 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <h2>Owner notification history</h2>
+          <button type="button" onClick={() => void refreshNotifications()}>Refresh</button>
+        </div>
+        {!notifications.length && <p className="muted">No notification events recorded.</p>}
+        {notifications.map((item) => (
+          <p key={item.id}>
+            {item.event_type} · {item.details.symbol ?? 'Worker'} {item.details.publicSignalId ?? ''}
+            {item.details.errorCode ? ` · ${item.details.errorCode}` : ''}
+            {' · '}{new Date(item.created_at).toLocaleString()}
+          </p>
+        ))}
       </section>
 
       <section className="card" style={{ marginTop: 20 }}>
