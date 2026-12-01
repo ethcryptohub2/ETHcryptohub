@@ -1,104 +1,107 @@
-# SMARTEXIT Square Acceptance Report
+# SMARTEXIT Binance Square Independent Acceptance Report
 
-## Acceptance status
+## Final status
 
 **NOT READY**
 
-The application changes pass local typecheck, lint, production build, and the available automated suites. Database execution, authenticated Admin E2E, staging deployment, worker operations, owner credentials, and controlled publication have not been accepted. No staging or production changes were made.
+Offline source, migration, and synthetic PostgreSQL acceptance passed after one confirmed queue-status defect was fixed. Staging identity, authenticated browser acceptance, owner-side API eligibility, independent hosting, and actual persisted SmartExit chart acceptance remain unverified. No staging/production system, real credential, public post, or deployment was used.
 
 ## Repository checkpoint
 
-- Feature worktree: `C:\Users\91797\Ethcryptohub-square`
-- Feature branch: `feature/binance-square-social-automation`
-- Continuation starting commit: `f8acb50a61edd474866b80da5f8e9032972d0c7b`
-- Follow-up implementation commit and final working-tree status: recorded in the sanitized Windows diagnostic report after commit.
-- Pre-integration checkpoint: `541415509b5fc6cb9a461b36dcc76265a4edcde4` on `checkpoint/binance-square-pre-integration`
-- Integration baseline: `43f4c267b4efbc9773fd551b46b47d1d93b7e464` on `release/controlled-reconciliation-20261130-184522`
-- Feature merge base equals the integration baseline.
-- Primary checkout `C:\Users\91797\Ethcryptohub` was left untouched.
-- The final diagnostic report records the current follow-up commit and worktree status at generation time.
+- Repository: `C:\Users\91797\Ethcryptohub-square`
+- Branch: `feature/binance-square-social-automation`
+- Audit starting commit: `b27550bbcd413058d4206919a82c02688efdd9c2`
+- Integration baseline and merge base: `43f4c267b4efbc9773fd551b46b47d1d93b7e464`
+- Final correction commit and final working-tree status: recorded in `%TEMP%\SMARTEXIT_SQUARE_FINAL_ACCEPTANCE_REPORT.txt` after commit.
+- No merge, push, deployment, staging write, production access, or historical financial-record modification occurred.
+- Changes to the core reconciliation baseline were not made to scanner, trading, reporting, authentication, or exchange-protection implementations. The Square migration expands the existing signal-event type constraint as an additive change.
+- The last observed Core release reference in the audit notes is `origin/main` at `e4d311c39f0e04ee9e31cd3334e2f3af70448a1e`; it was not refreshed or merged during this audit. Reconfirm the Core tip before any future integration.
 
-## Final local validation
+## Confirmed defect found and corrected
 
-| Command | Actual result |
+`UNKNOWN_SUBMISSION_OUTCOME` is 26 characters, but the queue and post-history `status` columns were `VARCHAR(24)`. Expired post-submission leases therefore failed while trying to quarantine an ambiguous submission; the attempted update itself raised PostgreSQL `22001`, leaving the queue without the required terminal safety state. This was reproduced in an isolated PostgreSQL 17.12 cluster.
+
+The original Square schema now declares both status columns as `VARCHAR(32)`, and additive migration `20261201150000_square_unknown_outcome_status_width.sql` widens both columns for databases that already applied the earlier Square schema. Its read-only verification query checks both columns. The isolated test deliberately narrowed them to the prior 24-character width before applying the correction, then verified that queue recovery and post-history both persist `UNKNOWN_SUBMISSION_OUTCOME`.
+
+## Requirement-by-requirement audit matrix
+
+Status definitions: **PASS** means directly exercised by the listed check; **PARTIAL** means source/tests support it but required end-to-end evidence is missing; **BLOCKED** means owner or external staging access is required.
+
+| Requirement | Source evidence | Actual command / result | Status | Missing evidence / next action |
+|---|---|---|---|---|
+| Preserve the feature branch and isolate it from SmartExit trading | Merge base `43f4c267b4efbc9773fd551b46b47d1d93b7e464`; compare the baseline diff and final Git status. No trading/scanner/protection implementation files are changed by this audit. | `git merge-base HEAD 43f4c267b4efbc9773fd551b46b47d1d93b7e464`; diff inspection; final branch/status in the Windows report. | PASS | None for the offline branch audit. Integration remains a separate owner-approved activity. |
+| Transactional signal outbox, duplicate suppression, no historical backfill | `supabase/migrations/202612010001_binance_square_social_automation.sql:191-299` (source event mapping, activation cutoff, unique event keys, insert triggers); `tests/social-automation-acceptance.test.mjs:320-350`. | Fresh local PostgreSQL 17.12 synthetic cluster: insert then rollback left source signal, source event, Square event, and queue counts at zero; duplicate source event plus one old event yielded only two Square events/queue rows for the two current unique signals. | PASS | Does not prove every live scanner lifecycle transition against real application traffic. |
+| Standard and High-Risk signal mapping and public-only data | Migration `202612010001_binance_square_social_automation.sql:191-270`; worker snapshot checks `workers/square-publisher-worker.ts:240-253, 287-291`. | `npm run test:social-automation` — 31 passed; isolated PostgreSQL test mapped Standard `NEW_SIGNAL` and High-Risk `SIGNAL_GENERATED` to `ENTRY_READY`, suppressed duplicates, and excluded the pre-activation event. | PASS for these fixtures; PARTIAL for all lifecycle paths | Persisted transitions for ENTRY_TRIGGERED, TP1-TP3, SL, expiry, cancellation, and source-specific trailing observations need isolated application-level fixtures. |
+| Price observations versus confirmed fills; exclude private customer execution details | `lib/social-automation/templates.ts:34-103` labels setup/market milestones and explicitly disclaims execution instructions/fills; the outbox payload is sourced from `public.market_signals` in `202612010001_binance_square_social_automation.sql:191-270`. | `npm run test:social-automation` — 31 passed, including observation-only wording tests; PostgreSQL fixture payloads contain public signal fields only. | PASS for source contract and wording | Full text review is still required if future template fields or execution integrations are added. |
+| Queue concurrency, per-signal order, leases, bounded retry, crash recovery | `lib/social-automation/queue-repository.ts:18-59` (`SKIP LOCKED`, ordering, lease recovery); `workers/square-publisher-worker.ts:224-225`. | `npm run test:social-automation` — 31 passed; isolated PostgreSQL 17.12 test used two concurrent claimers, recovered a pre-submission expired lease, and quarantined a post-submission expired lease. | PASS for exercised database cases | A process-kill/restart test on a separately hosted worker remains staging acceptance. |
+| Ambiguous outcomes persist safely and are not retried | `lib/social-automation/queue-repository.ts:20-31`; `workers/square-publisher-worker.ts:461-480, 514-519`; new migration `20261201150000_square_unknown_outcome_status_width.sql:1-9`. | `npm run test:social-automation` — 31 passed; isolated PostgreSQL 17.12: queue and history accepted `UNKNOWN_SUBMISSION_OUTCOME`; no further claim was made for the quarantined job. | PASS | External API/account behavior still requires owner-approved mocked/staging acceptance; no public post was made. |
+| RLS, browser grants, service-role table and sequence permissions | `supabase/migrations/20261201143000_square_force_row_level_security.sql:1-15`; verification SQL in `supabase/verification/20261201143000_square_force_row_level_security.sql`. | Applied four additive Square migrations to a fresh temporary PostgreSQL 17.12 database. Read-only verification: 10/10 tables forced RLS, 0 browser-role table grants, service role table privileges true, notification sequence usage true. | PASS for isolated schema | Staging database identity and its actual grants remain unverified; do not apply migrations without separate authorization. |
+| Migration compatibility and rollback | Four Square migrations are registered in `scripts/validate-migrations.mjs`; new status-width verification in `supabase/verification/20261201150000_square_unknown_outcome_status_width.sql`. | `node --test scripts/validate-migrations.test.mjs` — 12 passed; `npm run validate:migrations` — inventory VALID; all four Square migrations applied to the disposable local cluster. | PASS locally; BLOCKED for staging | No destructive down migration is provided. Rollback is application rollback while retaining additive schema; staging backup/restore must be verified before an authorized apply. |
+| Actual signal-level chart path and future-candle prevention | Snapshot validation `workers/square-publisher-worker.ts:287-314`; event-time candle filtering in `lib/social-automation/chart-data.ts`; renderer validation and labels in `lib/social-automation/charts/chart-generator.ts:18-61, 93-97, 129-215`. | `npm run test:social-automation` — 31 passed; fixture generation asserted 80 candles, exact chronology, and `closeTime <= eventTime`. | PARTIAL | No actual persisted SmartExit snapshot was read or rendered. Keep publishable charts on the worker’s strict persisted-snapshot path; do not treat fixture levels as trade levels. |
+| LONG/SHORT fixture chart visual acceptance | `lib/social-automation/charts/chart-generator.ts:93-97, 129-215`; chart tests in `tests/social-automation-acceptance.test.mjs`. | Both PNGs were regenerated from 80 public Binance USD-M 15-minute candles (2026-11-30 04:15 UTC through 2026-12-01 00:14:59.999 UTC), checked at 1080×1080, and opened for visual inspection. LONG: green upward illustrative arrow; SHORT: red downward illustrative arrow; both show separate signal/candle timeframe labels, axes, levels, projection region, fixture warning, and ETHcryptohub watermark. | PASS for explicitly labeled fixtures | The Entry/SL/TP levels are test-only values, not persisted SmartExit signal levels. Actual signal charts remain blocked on a safely isolated persisted-signal fixture. |
+| Admin dashboard, API authorization, CSRF, validation, secret handling | Admin routes under `app/api/admin/square/`; examples: `settings/route.ts:113-170`, `credentials/route.ts:11-75`, `emergency-stop/route.ts:7-22`, `preview/route.ts:29-90`. | `npm run test:social-automation` — 31 passed, including mocked unauthenticated/customer rejection and settings checks; `npm run build` — exit 0. | PARTIAL | No authenticated Admin browser session, reload/logout persistence, or customer browser rejection E2E was run. Execute `npm run test:admin:e2e` and customer E2E with an owner-provisioned non-production auth fixture. |
+| Settings, templates, hashtags, timezone schedule, and quota controls | `app/api/admin/square/settings/route.ts:10-110, 124-170`; `lib/social-automation/templates.ts:23-103`; schedule and quota code under `lib/social-automation/`. | `npm run test:social-automation` — 31 passed, including template/hashtag/schedule and settings API tests; isolated database quota reservation/exhaustion passed. | PARTIAL | Authenticated UI persistence across reload/logout and worker restart is not evidenced. |
+| Emergency Stop, Auto Trigger, DRY RUN, approval, final dispatch gate | `workers/square-publisher-worker.ts:141-151, 255-258, 287-291`; defaults in `supabase/migrations/202612010001_binance_square_social_automation.sql:3-39`. | `npm run test:social-automation` — 31 passed; isolated worker test persisted a `DRY_RUN` queue/history record. No external dispatch occurred. | PASS for local/mock gates; PARTIAL for staging | Staging recheck immediately before any authorized dispatch remains untested. Auto Trigger is OFF and mode remains DRY RUN. |
+| Notifications and delivery distinction | `workers/square-publisher-worker.ts:46-96, 382-396, 477-490, 537-560`; notification schema in `20261201121919_square_worker_notifications_and_recovery.sql:16-28`. | `npm run test:social-automation` — 31 passed; isolated PostgreSQL notification-event persistence passed. | PARTIAL | Only internal event creation/persistence is verified. No external delivery adapter/channel exists; do not claim notifications were delivered. |
+| Trailing-event hard disable | Worker `workers/square-publisher-worker.ts:46-51, 230-233`; Admin validation `app/api/admin/square/settings/route.ts:101-107`. | `npm run test:social-automation` — 31 passed, including rejection of enabled trailing toggles. | PASS for fail-closed behavior; BLOCKED for publishing | Keep disabled until the real SmartExit trailing lifecycle producer and semantics are verified. |
+| Binance Square endpoint/auth/media contract and account eligibility | `lib/social-automation/square-client.ts:20-110`; pinned upstream contract and limitations in `docs/SQUARE_ARCHITECTURE.md:22-33`. | Mocked API tests in `npm run test:social-automation` — 31 passed (auth error, rate limit, media failure, 504 ambiguity). Current official page was not independently available for a fresh documentation check during this audit. | PARTIAL; account eligibility BLOCKED | Owner must verify Creator Center/API eligibility and current restrictions through official account access. No key was configured and no post was created. |
+| Independent free staging hosting and worker operations | `docs/SQUARE_STAGING_RUNBOOK.md` has preflight and worker acceptance steps. | No Render/Northflank account/service was accessed; no deployment, heartbeat, resource, restart, network, or latency measurement was made. | BLOCKED | Owner must identify an existing eligible free continuous-worker service and authorize inspection. Do not purchase or deploy. |
+
+### Square API route authorization review
+
+Source inspection covered all 13 routes under `app/api/admin/square/`. Read-only handlers call `requireAdmin()`: `chart-preview/route.ts:7`, `connection/route.ts:7`, `health/route.ts:7`, `history/route.ts:15`, `notifications/route.ts:7`, `queue/route.ts:8`, `export/route.ts:13`, and `preview/route.ts:30`. Mutating handlers validate CSRF and require Admin: `approve/route.ts:8-11`, `credentials/route.ts:36-42, 69-72`, `emergency-stop/route.ts:8-11`, `retry/route.ts:8-11`, and `settings/route.ts:124-129`. Query/body validation is present on paginated/search and mutation inputs. Credential responses are masked; writes encrypt the supplied key (`credentials/route.ts:21-24, 39-42, 61`). The route tests are mocked and do not replace authenticated browser acceptance.
+
+## Commands and actual outcomes
+
+| Command | Outcome |
 |---|---|
-| `npm run typecheck` | Exit 0; `tsc --noEmit` passed |
-| `npm run lint` | Exit 0; 0 errors, 12 warnings in pre-existing unrelated files |
-| `npm run build` | Exit 0; optimized Next.js production build completed |
-| `npm run test:exchanges` | Exit 0; 128 files passed, 887 tests, 0 failures |
-| `npm run test:social-automation` | Exit 0; 29 passed, 0 failed |
-| `node --test scripts/validate-migrations.test.mjs` | Exit 0; 12 passed, 0 failed |
-| `npm run validate:migrations` | Exit 0; files and read-only verification inventory valid; database state UNKNOWN |
+| `npm run test:social-automation` | Exit 0; 31 passed, 0 failed |
+| `npm run typecheck` | Exit 0 |
+| `npm run lint` | Exit 0; 0 errors, 12 existing unrelated warnings |
+| `npm run build` | Exit 0; production build completed |
+| `npm run test:exchanges` | Exit 0; 128 files, 887 tests, 886 passed, 1 skipped, 0 failed |
+| `node --test scripts/validate-migrations.test.mjs` | Exit 0; 12 passed |
+| `npm run validate:migrations` | Exit 0; 38 expected migrations and matching verification files valid; database status UNKNOWN because this inventory command does not query a database |
+| Isolated PostgreSQL 17.12 synthetic acceptance | Pass; fresh localhost-only cluster; four Square migrations; rollback, duplicate/historical cutoff, RLS/grants, concurrent claims, lease recovery/quarantine, unknown status persistence, quota, dry-run persistence, and notification persistence verified. Cluster was stopped and temporary files removed. |
 
-The migration command did not query a database. The test suite contains unit/static contract checks, not a real isolated PostgreSQL integration suite.
-
-## Requirement acceptance matrix
-
-| Requirement | Classification | Evidence / remaining work |
-|---|---|---|
-| Preserve both repositories, checkpoint the feature, record branch/SHA/status, identify the intended baseline | **IMPLEMENTED AND VERIFIED** | Feature implementation checkpoint and clean reconciliation baseline were identified; primary checkout was not modified. Follow-up commit and status are dynamically captured in the final diagnostic report. |
-| Resolve the missing Live Trading Admin module without a dummy component or trading activation | **IMPLEMENTED AND VERIFIED** | The clean reconciliation baseline contains the actual module. Integrated typecheck and production build pass; no Live Trading feature was removed or real-money behavior enabled. |
-| Full typecheck, ESLint, production build, exchange regressions, migration validation | **IMPLEMENTED AND VERIFIED** | Exact final outcomes are listed above. ESLint has 12 unrelated warnings and no errors. |
-| Audit the original requirements and classify completion honestly | **IMPLEMENTED AND VERIFIED** | This matrix distinguishes implementation evidence from unverified, partial, and blocked runtime acceptance below. |
-| Standard and High-Risk scanner signal outbox after commit; no historical backfill | **IMPLEMENTED BUT UNVERIFIED** | SQL trigger and scanner source checks are present; activation timestamp prevents earlier events from enqueueing. No database transaction was run to verify commit/rollback behavior or persisted transitions. |
-| ENTRY READY, LONG, SHORT, ENTRY TRIGGERED, TP1/TP2/TP3, SL, expiry, cancellation lifecycle | **IMPLEMENTED BUT UNVERIFIED** | Mappings and copy paths exist; unit/static tests cover parts of the mapping. Actual persisted signal transitions were not exercised. |
-| PENDING/AWAITING ENTRY must not be presented as actionable | **IMPLEMENTED BUT UNVERIFIED** | ENTRY_READY copy says “Awaiting entry”; worker checks current active/open status and freshness. No persisted signal lifecycle E2E was run. |
-| Trailing activation/update/exit must be based on verified market observations | **BLOCKED** | Trigger requires `BINANCE_USDM_KLINES_HIGH_LOW` metadata, but no verified producer for all requested trailing transitions was established. No missing milestone is fabricated. |
-| Exclude private customer executions and distinguish observations from exchange fills | **IMPLEMENTED AND VERIFIED** | Public payload omits customer execution fields; test assertions and template wording state market observation only and no confirmed fill. |
-| Generate accurate LONG/SHORT charts with actual persisted signal levels and no future candles | **PARTIALLY IMPLEMENTED** | Chart code validates OHLCV chronology, event-time-bounds candles, displays levels and illustrative arrows; fixture PNGs use actual candle snapshots. Their trade levels are synthetic fixtures, not persisted signal levels. Actual-signal acceptance remains unverified. |
-| Admin settings: API key, masked state, Auto Trigger, Emergency Stop, Save & Apply, hashtags/cashtags, strategy/direction/event toggles | **IMPLEMENTED BUT UNVERIFIED** | Controls/routes and static auth/CSRF tests exist. No authenticated browser session or persistence test was available. |
-| Admin charts, watermark, preview, queue/history, full CSV, worker status and quota counters | **IMPLEMENTED BUT UNVERIFIED** | UI and guarded routes exist; no authenticated dashboard E2E was performed. |
-| Editable event templates, per-strategy/event hashtags, UTC publishing schedule | **IMPLEMENTED BUT UNVERIFIED** | Admin settings expose validated template/hashtag JSON and a UTC day/hour schedule; the worker enforces the schedule for actual publishing. Unit tests cover token interpolation, mandatory safety copy, scoped tags, and schedule windows. Authenticated persistence and worker/database E2E remain unverified. |
-| Owner notification preferences, Save & Apply, and publishing/worker notification events | **IMPLEMENTED BUT UNVERIFIED** | Settings/API, internal notification history, and successful publish/failure/quota/worker-failure event paths are implemented. The 29-test Square suite includes mocked settings persistence and checks each notification event path. No external delivery channel is configured, and database-backed persistence/delivery remains unverified. |
-| Normal customers rejected by Admin UI/APIs; settings persist across reload/logout/worker restart | **BLOCKED** | Authorization checks are present and tested statically, but no authenticated browser/database environment was available for end-to-end verification. |
-| Comprehensive durable queue, rollback, duplicate, concurrency, leases, crash recovery, quotas, errors, stale/historical events, secrets | **PARTIALLY IMPLEMENTED** | Available tests cover mocked API errors, queue-order/claim SQL shape, quota transaction shape, emergency stop, auth/CSRF and secret response shape. Real DB atomicity, rollback, duplicate race behavior, lease recovery, worker crash recovery, exhaustion, and stale/historical behavior remain unverified or lack focused behavior tests. |
-| Staging migration readiness, backup/rollback review, RLS/permissions/triggers | **BLOCKED** | Inventory and SQL are statically checked. No actual staging project/database was queried, no backup or rollback was verified, and no migration was applied. |
-| Independent free staging worker hosting and operational metrics | **BLOCKED** | No suitable independent continuous-worker target was confirmed. No staging deployment, network test, resource measurement, heartbeat, or restart test was run. |
-| Official Binance API contract and mocked text/media publication | **IMPLEMENTED AND VERIFIED** | Pinned contract documented; mocked text/image upload, auth failure, 429, media failure, and 504 unknown outcome tests pass. |
-| Owner credential readiness and controlled public test post | **BLOCKED** | No credential was requested or configured; account eligibility and public media display are unknown. No public post was created. |
-
-## Charts and signal fixtures
+## Chart evidence
 
 - LONG fixture: `%TEMP%\SMARTEXIT_SQUARE_LONG_FIXTURE_ACCEPTANCE.png`
 - SHORT fixture: `%TEMP%\SMARTEXIT_SQUARE_SHORT_FIXTURE_ACCEPTANCE.png`
-- Each uses 80 real Binance USD-M 15-minute OHLCV candles ending at the 2026-12-01 00:14:59.999 UTC close, immediately before the 00:15 UTC synthetic fixture event. Entry/TP/SL values belong only to the fixture; they are not persisted SmartExit levels and must never be substituted into publishable charts.
-- Both 1080 x 1080 PNGs were opened in Paint and visually inspected. Candle chronology/time axis, price axis, exact fixture levels, volume bars, watermark, fixture notice, distinct projection area, and green-up LONG/red-down SHORT illustrative arrows are visible. A SHORT-label/header collision found in the initial draft was fixed, covered by a regression assertion, and the charts regenerated. Automated tests also verify dimensions, OHLCV validation, event-time bounds, and exact level formatting. This is not actual persisted-signal chart acceptance.
-- Automated chart tests verify PNG dimensions, candle validation, snapshot-time bounds, LONG/SHORT projection labels and colors, watermark, and target marker behavior. Readability was inspected at image size, not through a device/browser E2E. The final Windows diagnostic report lists the exact paths.
+- Both are 1080×1080. Each uses 80 real 15-minute USD-M candles from Binance from 2026-11-30 04:15 UTC through 2026-12-01 00:14:59.999 UTC. The final candle close is 59520.70 for BTCUSDT and 1661.15 for ETHUSDT; chart signal time is 2026-12-01 00:15 UTC.
+- The fixture Entry/SL/TP levels remain illustrative. Both images are explicitly marked `TEST FIXTURE - NOT A LIVE SIGNAL`; neither is a persisted SmartExit signal chart or suitable for publishing.
+- Visual inspection found legible level labels/price and time axes, candlesticks/volume, distinct projection area, green-up LONG and red-down SHORT arrows, and ETHcryptohub watermark. Direction arrows are explicitly illustrative.
 
-## Admin and worker acceptance
+## Migration and rollback state
 
-- Admin routes call `requireAdmin`; mutating settings/credential routes check CSRF. Static tests verify the guards and secret masking behavior.
-- The production build includes `/admin/social-automation` and the Square Admin API routes.
-- No authenticated local Admin UI session was exercised; no logout/reload persistence or customer-account rejection E2E was performed. Mocked Admin/API tests pass, including customer rejection and settings/notification API behavior.
-- No database-backed worker was started. Worker heartbeat, restart recovery, queue latency, database connectivity, and publishing dry-run latency are **not measured**. The worker now writes internal notification events for successful publishing, publishing failure, quota exhaustion, and worker failure; end-to-end notification persistence is still unverified.
-- The health response must not be interpreted as a measured duplicate counter; the uninstrumented zero-valued field was removed.
+- Four Square migrations now exist: base schema/outbox, worker notifications/recovery, forced RLS, and unknown-outcome status width.
+- All were applied only to an ephemeral synthetic PostgreSQL 17.12 cluster. No existing local application database, Staging, or Production was targeted.
+- No staging identity, backup, restore, or rollback was verified. Do not run these migrations outside the isolated test until the Staging project/database is positively identified and separately authorized.
+- Preserve the additive schema on application rollback; do not drop tables/columns or alter historical signals/trades.
 
-## Migration and deployment state
+## Offline and staging readiness
 
-- Migration inventory: **VALID**.
-- Database migration state: **UNKNOWN**; no database was queried.
-- Staging identity/production separation: **NOT VERIFIED in this continuation**.
-- Backup/rollback: **NOT VERIFIED**.
-- Migration application: **NOT PERFORMED**.
-- Hosting: no eligible independent free worker environment established; no staging deployment performed.
+- **Offline engineering:** source and automated checks pass; isolated PostgreSQL acceptance passes; one confirmed defect was corrected. Actual persisted-signal charts and authenticated browser E2E remain incomplete. Overall **NOT READY**.
+- **Staging:** **NOT READY / BLOCKED**. No staging project/database, backup, host eligibility, deployment, or owner authorization was verified.
+- No live credentials, paid services, public Square posts, or real-money trading actions were used.
 
-## Binance API readiness
+## Non-merging integration plan
 
-- Official contract version and media restrictions are recorded in `docs/SQUARE_ARCHITECTURE.md`.
-- Mocked media upload and text publication pass. HTTP 504 is quarantined as `UNKNOWN_SUBMISSION_OUTCOME`, never automatically retried.
-- No API key was configured, logged, or requested over chat.
-- No owner-side account eligibility check or public controlled test was performed.
+1. Reconfirm the current Core release tip and compare its changes with the recorded integration baseline; do not assume the noted `origin/main` SHA is still current.
+2. Obtain staging-only database and hosting authorization, verify a restorable backup, and apply only the reviewed additive Square migrations.
+3. Keep the Square publisher process separate from trading workers; configure staging mode as DRY RUN with Auto Trigger OFF and no Square key.
+4. Run authenticated Admin/customer E2E and real persisted-signal lifecycle/chart fixtures using synthetic staging data only.
+5. Review the resulting diff and regression suite, then prepare a separate integration PR/branch. No merge, push, or deployment is authorized by this audit.
 
-## Remaining owner actions
+## Exact remaining owner actions
 
-1. Provide an explicitly authorized **Staging-only** database/project identity and confirm it is not Production; approve migration application only after backup and rollback review.
-2. Approve an independent staging worker target (no paid services) and deployment. Keep Auto Trigger OFF and DRY RUN enabled.
-3. Configure `SQUARE_CREDENTIAL_ENCRYPTION_KEY` and the Binance Square API key through the secure server/Admin configuration path only; do not send secrets in chat.
-4. Confirm Creator Center/account eligibility and approve one clearly labeled chart test post only after mocked and staging acceptance.
-5. Decide whether and where owner notifications should be delivered; provide a verified source for trailing lifecycle observations, or leave those event toggles off.
+1. Identify and authorize the Staging-only project/database; independently prove it is not Production; approve a restorable backup and only then separately approve applying the reviewed additive migrations.
+2. Provide access to an existing free continuous-worker hosting service or its service limits for evaluation. Keep the Square worker separate from the trading worker.
+3. Provide a secure, non-production authenticated Admin test environment for browser acceptance; do not send passwords, API keys, or encryption keys in chat.
+4. Verify Binance Creator Center/API eligibility and current posting/media restrictions owner-side; approve any controlled public test separately. No public test is authorized by this report.
+5. Decide the external owner-notification delivery channel. Keep trailing events hard-disabled until a verified signal source is demonstrated.
 
-## Timing and final status
+## Timing
 
-- Actual elapsed time across the original implementation and summarized prior session is unavailable in this continuation’s retained timing data; it is not estimated as a measured duration.
-- Remaining engineering estimate: **4–6 hours** for database-backed integration, authenticated E2E, staging worker evaluation, and operational acceptance, excluding owner authorization/credential setup and any external service delays.
-- Final status: **NOT READY**.
+- Actual elapsed audit time is unavailable from the retained session timing data; no measured duration is claimed.
+- Remaining engineering estimate, excluding owner approvals/access and external service delays: **3–5 hours** for authenticated browser acceptance, a reviewed staging worker evaluation, and live signal-fixture acceptance after the required isolated staging/test environment is supplied.

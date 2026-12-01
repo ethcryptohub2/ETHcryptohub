@@ -318,6 +318,7 @@ export async function processOneSquareJob(): Promise<boolean> {
           theme: config.chart_theme,
           arrows: config.arrows_enabled,
           watermarkText: config.watermark_text,
+          candleTimeframe: config.chart_timeframe,
         });
         const digest = createHash('sha256').update(chart).digest('hex');
         const asset = await query<{ id: string }>(

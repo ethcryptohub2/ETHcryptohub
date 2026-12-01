@@ -68,6 +68,7 @@ export async function GET(request: NextRequest) {
         theme: item.chart_theme,
         arrows: item.arrows_enabled,
         watermarkText: item.watermark_text,
+        candleTimeframe: item.chart_timeframe,
       });
       chartDataUrl = `data:image/png;base64,${image.toString('base64')}`;
     }

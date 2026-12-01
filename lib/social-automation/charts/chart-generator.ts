@@ -18,7 +18,14 @@ function escapeXml(value: string): string {
 export function createSignalChartSvg(
   payload: SquareSignalPayload,
   candles: Candle[],
-  options: { width?: number; height?: number; theme?: 'dark' | 'light'; arrows?: boolean; watermarkText?: string } = {},
+  options: {
+    width?: number;
+    height?: number;
+    theme?: 'dark' | 'light';
+    arrows?: boolean;
+    watermarkText?: string;
+    candleTimeframe?: string;
+  } = {},
 ): string {
   if (candles.length < 2) throw new Error('No valid candlestick history is available.');
   for (const candle of candles) {
@@ -83,10 +90,11 @@ export function createSignalChartSvg(
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
     <rect width="${width}" height="${height}" fill="${background}"/>
     <text x="${left}" y="48" fill="${text}" font-family="Arial" font-size="34" font-weight="700">ETHcryptohub · SmartExit</text>
-    <text x="${left}" y="82" fill="${text}" font-family="Arial" font-size="22">${escapeXml(payload.symbol)} · ${escapeXml(payload.timeframe)} · ${payload.side} · ${escapeXml(payload.strategy)}</text>
+    <text x="${left}" y="82" fill="${text}" font-family="Arial" font-size="22">${escapeXml(payload.symbol)} · ${payload.side} · ${escapeXml(payload.strategy)}</text>
     <text x="${width-right}" y="82" fill="${text}" font-family="Arial" font-size="15" text-anchor="end">${escapeXml(payload.publicSignalId)}</text>`;
+  svg += `<text x="${left}" y="108" fill="${text}" font-family="Arial" font-size="15">Signal TF: ${escapeXml(payload.timeframe)} · Candle TF: ${escapeXml(options.candleTimeframe ?? payload.timeframe)}</text>`;
   if (payload.fixtureLabel) {
-    svg += `<text x="${left}" y="108" fill="#f59e0b" font-family="Arial" font-size="15" font-weight="700">${escapeXml(payload.fixtureLabel)}</text>`;
+    svg += `<text x="${width-right}" y="108" fill="#f59e0b" font-family="Arial" font-size="15" font-weight="700" text-anchor="end">${escapeXml(payload.fixtureLabel)}</text>`;
   }
   svg += `<rect x="${projectionLeft}" y="${top}" width="${plotWidth-historyWidth}" height="${priceHeight}" fill="${options.theme === 'light' ? '#eaf2fb' : '#101e32'}" opacity="0.88"/>
     <text x="${projectionLeft+12}" y="${top+25}" fill="${text}" font-family="Arial" font-size="15">ILLUSTRATIVE PROJECTION</text>`;
@@ -211,7 +219,14 @@ export function createSignalChartSvg(
 export async function generateSignalChart(
   payload: SquareSignalPayload,
   candles: Candle[],
-  options: { width?: number; height?: number; theme?: 'dark' | 'light'; arrows?: boolean; watermarkText?: string } = {},
+  options: {
+    width?: number;
+    height?: number;
+    theme?: 'dark' | 'light';
+    arrows?: boolean;
+    watermarkText?: string;
+    candleTimeframe?: string;
+  } = {},
 ): Promise<Buffer> {
   return sharp(Buffer.from(createSignalChartSvg(payload, candles, options))).png().toBuffer();
 }

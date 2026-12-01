@@ -64,7 +64,7 @@ CREATE INDEX IF NOT EXISTS square_signal_events_signal_idx ON public.square_sign
 CREATE TABLE IF NOT EXISTS public.square_post_queue (
   id BIGSERIAL PRIMARY KEY,
   signal_event_id BIGINT NOT NULL REFERENCES public.square_signal_events(id) ON DELETE CASCADE,
-  status VARCHAR(24) NOT NULL DEFAULT 'PENDING'
+  status VARCHAR(32) NOT NULL DEFAULT 'PENDING'
     CHECK (status IN ('PENDING','PROCESSING','PUBLISHED','DRY_RUN','AWAITING_APPROVAL','FAILED','RETRY_SCHEDULED','QUOTA_HOLD','STALE','CANCELLED','UNKNOWN_SUBMISSION_OUTCOME')),
   attempt_count INTEGER NOT NULL DEFAULT 0,
   next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS public.square_post_history (
   signal_event_id BIGINT NOT NULL REFERENCES public.square_signal_events(id) ON DELETE CASCADE,
   post_id TEXT,
   public_url TEXT,
-  status VARCHAR(24) NOT NULL,
+  status VARCHAR(32) NOT NULL,
   content_snapshot TEXT,
   chart_url TEXT,
   latency_ms INTEGER,

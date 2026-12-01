@@ -12,7 +12,7 @@ The worker requires a continuously running Node.js process, PostgreSQL connectiv
 - Confirm the deployment uses staging-only database credentials and has no Production connection string in its environment.
 - Confirm the selected host can run `node --import tsx scripts/square-publisher-worker.mjs` as a persistent background process on its free tier, including outbound HTTPS, available memory/CPU, restart policy, and `sharp` native compatibility.
 - Keep secrets in the host's protected environment/secret store. Required secrets are not collected or configured by this runbook.
-- Review both Square migrations and the matching read-only SQL under `supabase/verification/` before any authorized staging application.
+- Review all four additive Square migrations and the matching read-only SQL under `supabase/verification/` before any authorized staging application.
 - Take and verify a restorable staging backup before applying migrations. Do not include production data or modify historical signals/trades.
 
 ## Staging migration gate
@@ -20,7 +20,7 @@ The worker requires a continuously running Node.js process, PostgreSQL connectiv
 1. Stop any Square worker and confirm no Square job is being processed.
 2. Verify the database endpoint is the authorized Staging endpoint, not Production.
 3. Apply only the reviewed additive Square migrations after separate authorization. Migration application is not authorized by this document.
-4. Run each matching verification SQL file read-only. Confirm RLS is enabled, browser roles have no table grants, `service_role` has required privileges, queue and notification columns/constraints exist, and all trailing toggles are false.
+4. Run each matching verification SQL file read-only. Confirm RLS is enabled, browser roles have no table grants, `service_role` has required privileges, queue and notification columns/constraints exist, both queue/history status columns are at least 32 characters wide, and all trailing toggles are false.
 5. Confirm the settings singleton is `DRY_RUN` with Auto Trigger off before starting a worker. Do not seed or backfill queue events from historical signal rows.
 6. On any mismatch, stop and retain the evidence; do not attempt an improvised repair or touch historical financial records.
 

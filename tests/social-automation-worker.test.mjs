@@ -87,6 +87,7 @@ function createState() {
     historyQueries: [],
     quotaFinalizations: [],
     chartPayload: null,
+    chartOptions: null,
     candleEventTime: null,
     settingsReadError: null,
     failNextDegradedHeartbeat: false,
@@ -142,9 +143,10 @@ Module._load = function loadWorkerFixture(request, parent, isMain) {
   }
   if (request.endsWith('/chart-generator')) {
     return {
-      async generateSignalChart(payload, candles) {
+      async generateSignalChart(payload, candles, options) {
         assert.equal(candles.length, 2);
         state.chartPayload = payload;
+        state.chartOptions = options;
         return Buffer.from('mock-chart-png');
       },
     };
@@ -190,6 +192,7 @@ test('worker uses persisted chart levels and enforces publication, recovery, and
   assert.equal(state.chartPayload.tp2, '104.11111111');
   assert.equal(state.chartPayload.tp3, '106.22222222');
   assert.equal(state.chartPayload.stopLoss, '98.87654321');
+  assert.equal(state.chartOptions.candleTimeframe, '15m');
   assert.equal(state.candleEventTime, Date.parse('2026-12-01T00:45:00.000Z'));
   assert.ok(state.historyQueries.some(({ sql }) => sql.includes('INSERT INTO public.square_post_history')));
   assert.ok(state.queries.some(({ sql, values }) =>

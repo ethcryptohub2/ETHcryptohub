@@ -143,6 +143,7 @@ test('chart export is a 1080 square PNG and rejects out-of-order or malformed ca
   assert.match(achievedSvg, /ILLUSTRATIVE PROJECTION/);
   assert.match(achievedSvg, /Possible LONG/);
   assert.match(achievedSvg, /<path d="M [^"]+ C [^"]+" fill="none" stroke="#22c55e"/);
+  assert.match(achievedSvg, /Signal TF: 15m · Candle TF: 15m/);
   for (const [label, value] of [['ENTRY', '100'], ['SL', '98'], ['TP1', '102'], ['TP2', '104'], ['TP3', '106']]) {
     assert.match(achievedSvg, new RegExp(`${label}[^<]*${value}`));
   }
@@ -153,6 +154,12 @@ test('chart export is a 1080 square PNG and rejects out-of-order or malformed ca
   const shortLabelY = Number(shortSvg.match(/<text x="[^"]+" y="([0-9.]+)"[^>]*>Possible SHORT<\/text>/)?.[1]);
   assert.ok(shortLabelY >= 170, 'SHORT annotation must clear the illustrative projection header.');
   assert.match(shortSvg, /<path d="M [^"]+ C [^"]+" fill="none" stroke="#ef4444"/);
+  const mismatchedTimeframesSvg = createSignalChartSvg(
+    { ...payload, timeframe: '1h' },
+    candles,
+    { candleTimeframe: '15m' },
+  );
+  assert.match(mismatchedTimeframesSvg, /Signal TF: 1h · Candle TF: 15m/);
   assert.match(createSignalChartSvg(payload, candles, { watermarkText: 'Fixture Owner' }), /Fixture Owner/);
   const exactLevelsSvg = createSignalChartSvg({
     ...payload,
@@ -241,6 +248,22 @@ test('migration defines transactional outbox, correct BIGINT identity, and worke
   assert.match(highRiskScanner, /'SIGNAL_GENERATED'/);
 });
 
+test('follow-up migration forces RLS on Square tables and verifies privileged access', async () => {
+  const migration = await fs.readFile(
+    new URL('../supabase/migrations/20261201143000_square_force_row_level_security.sql', import.meta.url),
+    'utf8',
+  );
+  const verification = await fs.readFile(
+    new URL('../supabase/verification/20261201143000_square_force_row_level_security.sql', import.meta.url),
+    'utf8',
+  );
+  assert.equal((migration.match(/FORCE ROW LEVEL SECURITY/g) ?? []).length, 10);
+  assert.match(verification, /relforcerowsecurity/);
+  assert.match(verification, /service_role_bypasses_rls/);
+  assert.match(verification, /service_role_has_required_sequence_usage/);
+  assert.match(verification, /browser_roles_have_no_table_grants/);
+});
+
 test('Square API errors do not retain arbitrary remote response text', async () => {
   const previous = globalThis.fetch;
   globalThis.fetch = async () => jsonResponse({ code: 'not-a-safe-code', message: 'mock-secret-value' }, 401);
@@ -276,6 +299,21 @@ test('lease recovery retries only pre-submission crashes and quarantines ambiguo
   assert.match(source, /submission_started_at IS NULL THEN 'RETRY_SCHEDULED'/);
   assert.match(source, /ELSE 'UNKNOWN_SUBMISSION_OUTCOME' END/);
   assert.match(source, /submission_started_at=NULL,updated_at=NOW\(\)/);
+});
+
+test('queue and history status columns can persist the ambiguous submission outcome', async () => {
+  const migration = await fs.readFile(
+    new URL('../supabase/migrations/202612010001_binance_square_social_automation.sql', import.meta.url),
+    'utf8',
+  );
+  const statusWidthMigration = await fs.readFile(
+    new URL('../supabase/migrations/20261201150000_square_unknown_outcome_status_width.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(migration, /status VARCHAR\(32\) NOT NULL DEFAULT 'PENDING'/);
+  assert.match(migration, /status VARCHAR\(32\) NOT NULL,\s+content_snapshot TEXT/);
+  assert.match(statusWidthMigration, /square_post_queue\s+ALTER COLUMN status TYPE VARCHAR\(32\)/);
+  assert.match(statusWidthMigration, /square_post_history\s+ALTER COLUMN status TYPE VARCHAR\(32\)/);
 });
 
 test('outbox maps persisted Standard and High-Risk market observations without execution details or backfill', async () => {
