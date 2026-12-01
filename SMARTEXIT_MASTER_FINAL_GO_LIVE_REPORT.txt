@@ -1,12 +1,17 @@
-SMARTEXIT MASTER FINAL GO-LIVE REPORT — AI PROVIDER ADDENDUM
+SMARTEXIT MASTER FINAL GO-LIVE REPORT — FINAL CONTINUATION
 
 OVERALL STATUS: NOT READY
 
 Release candidate:
   Branch: release/master-final-integration-20261201
-  HEAD at implementation checkpoint: 850e253e0cd00cdbc5afb547cc61e82fcdb44f73
+  AI implementation commit: 850e253e0cd00cdbc5afb547cc61e82fcdb44f73
+  Previous report checkpoint: b3c6adea35b2a1df7102e2a4b85648a7fc08a5e0
+  Verified restore checkpoint commit: 39464d0
+  Final report revision: committed separately after this restore checkpoint
   Pre-change release baseline: 9f67ab92f24a6aebe8353d0dc86be381cc491606
-  Worktree: uncommitted changes present; no commit, push, merge, or deployment
+  Current branch: release/master-final-integration-20261201
+  Worktree before final report checkpoint: report updates only
+  No push, merge, Staging migration, or deployment was performed.
   Full report: docs/SMARTEXIT_MASTER_FINAL_GO_LIVE_REPORT.md
 
 SAFETY STATE
@@ -15,6 +20,7 @@ SAFETY STATE
   Global request, token, and spend limits default: 0
   Real API calls made during this work: none
   Actual API expenses attributable to this work: $0.00
+  Total additional cost: $0.00; no paid API or hosting resource was created.
   Credentials configured or disclosed: none
   Provider keys must only be configured through the secure Admin interface;
   never send keys through chat.
@@ -82,7 +88,11 @@ ADMIN AND USAGE DASHBOARD
   AI usage endpoint is Admin-only and supports date-filtered CSV summaries.
   Estimated cost and provider-reported cost are labeled separately in storage;
   neither is verified billing evidence.
-  Authenticated Admin browser persistence/logout testing: NOT RUN.
+  Authenticated Admin browser persistence/logout testing: BLOCKED. A read-only
+  browser GET to https://cryptohub.vercel.app/admin returned the Vercel
+  "Deployment temporarily paused" page (HTTP 402) before the application loaded.
+  The provider-card error route, response, deployed SHA and server logs therefore
+  remain unknown; no cause is guessed.
   Customer browser rejection testing: NOT RUN.
   Provider quota remaining and account availability: NOT VERIFIED live.
 
@@ -97,8 +107,14 @@ DATABASE
   service-role and sequence grants, fail-closed defaults, provider seeds, and
   append-only audit behavior. The temporary cluster was stopped and removed.
   Existing PostgreSQL services and application databases were not contacted.
-  SmartExit Staging and Production migration state: UNKNOWN. No migration was
-  applied to either environment; no financial records were modified.
+  Staging backup snapshot restore: PASS locally for public and
+  supabase_migrations: 83 tables / 113,232 rows, 27 ledger entries, zero FK
+  violations, RLS on 83 tables / FORCE RLS on six. Thirteen repository
+  migrations are absent from this snapshot ledger and one applied ledger entry
+  has no matching migration source in this worktree. This is snapshot evidence,
+  not the live Staging ledger.
+  Live Staging and Production migration state: UNKNOWN. No migration was applied
+  to either environment; no financial records were modified.
 
 STAGING BACKUP AND RESTORE
   Archive: C:\Users\91797\AppData\Local\SmartExit\Backups\34FR7R6-
@@ -110,12 +126,30 @@ STAGING BACKUP AND RESTORE
   Decrypted archive SHA256: MATCH
   Manifest and decrypted size: 11,197,035 bytes
   pg_restore archive TOC: PASS, 1,437 entries.
-  Required public, migration-ledger, critical-table, sequence and extension
-  entries were found, including citext and pgcrypto.
-  A loopback-only public/migration-ledger restore rehearsal did not complete
-  within the safety window and was stopped; its disposable cluster was removed.
-  Actual restored-table row-count parity remains BLOCKED. No application/Staging
-  database was written and no backup was deleted or modified.
+  Dedicated script: scripts\restore-staging-backup-local.ps1
+  Actual command:
+    powershell -NoProfile -File scripts\restore-staging-backup-local.ps1
+  Result: PASS, isolated PostgreSQL 17 restore of public and
+    supabase_migrations; no live application or hosted database connection.
+  Cluster used SCRAM, a random temporary password, no recreated postgres role,
+    scrubbed PG* environment, and localhost-only binding. Schema restore,
+    transactional data restore, verification, and shutdown passed separately.
+  Restored public schema: 83 tables; exact aggregate row count 113,232.
+  Critical counts include users=12, ai_provider_configs=5,
+    market_signals=3,878, signal_events=13,581, trade_executions=700,
+    trade_lifecycle_events=2,123, admin_exchange_audit_log=9,
+    binance_demo_reconciliation_records=6,880, trades=0.
+  Foreign-key anti-join audit: zero violations. RLS enabled on all 83 public
+  tables; six tables have FORCE ROW LEVEL SECURITY. Synthetic auth.role()/jwt()
+  helpers were used only to restore/test the public schema.
+  Migration ledger: 27 rows. Comparison to 39 repository migrations found
+  13 repository files absent from this snapshot ledger and one ledger entry
+  (20261129082513_user_live_trading_access) with no matching source file in
+  this worktree. This is snapshot evidence only, not the live Staging ledger.
+  Managed Supabase Auth/Storage and their internal data were not reproduced.
+  Decrypted archive and disposable cluster were removed; no listener or process
+  remains. The encrypted backup was read-only and preserved.
+  Sanitized run evidence: %TEMP%\smartexit-local-restore-log-407912472e4b4f7088d2ccd8943216fe\steps.log
 
 VALIDATION
   npm run typecheck: PASS
@@ -126,29 +160,41 @@ VALIDATION
   Focused AI tests: PASS, 47 passed, 0 failed
   node --test scripts/validate-migrations.test.mjs: PASS, 12 passed
   npm run validate:migrations: PASS for inventory only, 39 migration/verification
-    pairs; database status remains UNKNOWN
+    pairs; 3 additional verification fixture files are not migration pairs.
+  powershell -NoProfile -File scripts\restore-staging-backup-local.ps1:
+    PASS; isolated PostgreSQL 17 restore, complete public row-count report,
+    migration-ledger comparison, FK audit and cleanup.
+  Browser GET https://cryptohub.vercel.app/admin: HTTP 402, Vercel deployment
+    paused page; the app and AI provider routes did not load.
 
 REMAINING OWNER ACTIONS
-  1. Confirm a non-Production Staging database identity and a verified,
-     restorable Staging backup; separately authorize any Staging migration.
-  2. Provide isolated non-production Admin and customer test identities for
-     authenticated browser acceptance.
-  3. Verify provider account eligibility, current pricing/free terms, and model
-     choices through official provider documentation/account settings.
-  4. Keep external calls disabled until free eligibility or an approved spend
-     limit and explicit owner authorization are established.
-  5. Confirm an existing eligible free worker host separate from the trading
-     worker. No worker was deployed and no resource was created.
-  6. Approve deployment only through the defined Staging gates. No Production
-     deployment or public post is authorized by this report.
+  1. Restore/authorize the paused Vercel deployment or provide the correct
+     authenticated non-production Admin URL, isolated Admin/customer test
+     identities, and the supplied screen recording/network evidence.
+  2. Separately authorize a read-only query of live Staging identity and migration
+     ledger. Do not apply migrations until the 13 pending files and unmatched
+     user_live_trading_access ledger entry are reconciled and Staging release
+     gates are approved.
+  3. Verify provider account eligibility, zero-cost quota and current model
+     terms; authorize only explicitly free API requests. Do not send API keys
+     in chat.
+  4. Choose/approve an actual notification delivery channel and prove delivery.
+  5. Confirm an eligible zero-additional-cost separate worker host or approve the
+     Windows Task Scheduler worker. No worker was deployed or resource created.
+  6. Approve Staging browser acceptance, migration and deployment only after
+     prerequisites pass. No Production deployment or public post is authorized.
 
 REMAINING ENGINEERING
-  Estimate: 8-12 engineering hours after isolated test identities and a suitable
-  separate worker host are available. Includes missing advisory-role inputs,
-  structured supervisor reporting, authenticated Admin/customer browser
-  acceptance, remaining synthetic lifecycle/chart fixtures, authorized
-  Staging migration verification, and worker recovery/health acceptance.
-  Provider account eligibility and hosting approval delays are excluded.
+  Remaining direct engineering estimate: 16-27 hours after the deployment is
+  available and required test identities/authorization are provided. Breakdown:
+  AI event inputs plus structured signal-referenced supervisor UI/report: 6-10h;
+  persisted Square lifecycle/chart fixtures and visual acceptance: 3-5h;
+  separate Windows worker scheduling/restart/heartbeat/retry/log rotation: 3-5h;
+  notification delivery adapter and verified acceptance: 1-3h; authenticated
+  browser, migration and deployment acceptance: 3-4h. Owner/provider approval,
+  deployment restoration, eligibility and hosting delays are excluded.
+  Measured restore iteration: 14m15s from first restore attempt to final verified
+  local restore. Total session elapsed time was not reliably captured.
 
 OFFLINE READINESS: PARTIAL
 STAGING READINESS: NOT READY
