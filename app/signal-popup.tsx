@@ -394,7 +394,6 @@ export function SignalPopupOverlay({
 
   // Listen for the custom window event emitted by the SSE stream handler
   useEffect(() => {
-
     const handler = (item: SignalPopupItem) => {
       if (item && (item.event_type === 'NEW_SIGNAL' || item.event_type === 'SIGNAL_GENERATED')) {
         addToQueue(item);
