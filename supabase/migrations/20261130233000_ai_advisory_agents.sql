@@ -64,3 +64,20 @@ GRANT USAGE, SELECT ON SEQUENCE
 
 COMMENT ON TABLE public.ai_advisory_agents IS
   'Offline advisory configuration only. No trading permissions.';
+
+-- Restrict inherited/default application privileges.
+REVOKE ALL PRIVILEGES
+ON TABLE public.ai_advisory_agents
+FROM service_role;
+
+REVOKE ALL PRIVILEGES
+ON TABLE public.ai_advisory_agent_audit
+FROM service_role;
+
+GRANT SELECT, INSERT, UPDATE
+ON TABLE public.ai_advisory_agents
+TO service_role;
+
+GRANT SELECT, INSERT
+ON TABLE public.ai_advisory_agent_audit
+TO service_role;
