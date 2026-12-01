@@ -1,0 +1,30 @@
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    if (process.env.VERCEL === '1' || process.env.DISABLE_BACKGROUND_SCANNER === 'true') {
+      return;
+    }
+    try {
+      const { ensureBinanceCooldownHydrated } = await import('./lib/binance-rate-limit-db');
+      const cb = await ensureBinanceCooldownHydrated();
+      const { startFiveMinuteScheduler, startDemoAutomationLoop, triggerCoordinatedV2Scan } = await import('./lib/scanner-scheduler');
+      startFiveMinuteScheduler();
+      startDemoAutomationLoop();
+
+      if (cb.state !== 'OPEN') {
+        const { getEnabledScannerSymbols } = await import('./lib/scanner-coins');
+        const { binanceWsKlineEngine } = await import('./lib/ws-kline-engine');
+        const symbols = await getEnabledScannerSymbols().catch(() => []);
+        if (symbols.length > 0) {
+          binanceWsKlineEngine.start(symbols, '15m');
+        }
+        if (process.env.DISABLE_STARTUP_SCAN !== 'true') {
+          setTimeout(() => {
+            void triggerCoordinatedV2Scan({ timeframe: '15m', deliverNotifications: true }).catch(() => {});
+          }, 8_000);
+        }
+      }
+    } catch (err) {
+      console.warn('[Instrumentation] Scanner boot initialization deferred:', err instanceof Error ? err.message : err);
+    }
+  }
+}

@@ -182,18 +182,89 @@ export async function getNotificationPreferences(userId: number) {
     [userId],
   );
   if (!result.rows[0]) {
-    // Match the defaults in 202611060002_signal_notifications.sql.
     return {
-      push_enabled: false, sound_enabled: false,
+      push_enabled: false, sound_enabled: true,
       long_enabled: true, short_enabled: true, high_conviction_enabled: true,
       tp1_enabled: true, tp2_enabled: true, tp3_enabled: true,
       stop_loss_enabled: true, expiry_enabled: true,
-      minimum_setup_score: 60, alarm_volume: 0.7, quiet_hours_enabled: false,
+      minimum_setup_score: 60, alarm_volume: 0.8, quiet_hours_enabled: false,
       quiet_hours_start: '22:00', quiet_hours_end: '07:00',
       quiet_hours_timezone: 'UTC', do_not_disturb: false,
     };
   }
   return { ...result.rows[0], alarm_volume: Number(result.rows[0].alarm_volume) };
+}
+
+export interface ExtendedAlarmPreferences {
+  duration: 3 | 5 | 10 | 'full';
+  ringtone?: 'coin-drop' | 'sharp-bell' | 'digital-beep' | 'high-conviction-siren' | 'custom-mp3';
+  master_enabled: boolean;
+  standard_strategy_enabled: boolean;
+  high_risk_strategy_enabled: boolean;
+  repeated_trade_enabled: boolean;
+  trade_execution_enabled: boolean;
+  exchange_failure_enabled: boolean;
+}
+
+export function defaultExtendedAlarmPreferences(): ExtendedAlarmPreferences {
+  return {
+    duration: 5,
+    ringtone: 'custom-mp3',
+    master_enabled: true,
+    standard_strategy_enabled: true,
+    high_risk_strategy_enabled: true,
+    repeated_trade_enabled: true,
+    trade_execution_enabled: true,
+    exchange_failure_enabled: true,
+  };
+}
+
+export async function getExtendedAlarmPreferences(userId: number): Promise<ExtendedAlarmPreferences> {
+  const defaults = defaultExtendedAlarmPreferences();
+  try {
+    const res = await query<{ value_json: Partial<ExtendedAlarmPreferences> }>(
+      `SELECT value_json FROM public.app_settings WHERE key = $1`,
+      [`user_alarm_prefs:${userId}`],
+    );
+    const stored = res.rows[0]?.value_json;
+    if (!stored) return defaults;
+    return {
+      duration: stored.duration === 3 || stored.duration === 5 || stored.duration === 10 || stored.duration === 'full' ? stored.duration : defaults.duration,
+      ringtone: stored.ringtone && ['coin-drop', 'sharp-bell', 'digital-beep', 'high-conviction-siren', 'custom-mp3'].includes(stored.ringtone) ? stored.ringtone : defaults.ringtone,
+      master_enabled: typeof stored.master_enabled === 'boolean' ? stored.master_enabled : defaults.master_enabled,
+      standard_strategy_enabled: typeof stored.standard_strategy_enabled === 'boolean' ? stored.standard_strategy_enabled : defaults.standard_strategy_enabled,
+      high_risk_strategy_enabled: typeof stored.high_risk_strategy_enabled === 'boolean' ? stored.high_risk_strategy_enabled : defaults.high_risk_strategy_enabled,
+      repeated_trade_enabled: typeof stored.repeated_trade_enabled === 'boolean' ? stored.repeated_trade_enabled : defaults.repeated_trade_enabled,
+      trade_execution_enabled: typeof stored.trade_execution_enabled === 'boolean' ? stored.trade_execution_enabled : defaults.trade_execution_enabled,
+      exchange_failure_enabled: typeof stored.exchange_failure_enabled === 'boolean' ? stored.exchange_failure_enabled : defaults.exchange_failure_enabled,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export async function updateExtendedAlarmPreferences(
+  userId: number,
+  partial: Partial<ExtendedAlarmPreferences>,
+): Promise<ExtendedAlarmPreferences> {
+  const current = await getExtendedAlarmPreferences(userId);
+  const next: ExtendedAlarmPreferences = {
+    duration: partial.duration !== undefined ? partial.duration : current.duration,
+    ringtone: partial.ringtone !== undefined ? partial.ringtone : current.ringtone,
+    master_enabled: partial.master_enabled !== undefined ? partial.master_enabled : current.master_enabled,
+    standard_strategy_enabled: partial.standard_strategy_enabled !== undefined ? partial.standard_strategy_enabled : current.standard_strategy_enabled,
+    high_risk_strategy_enabled: partial.high_risk_strategy_enabled !== undefined ? partial.high_risk_strategy_enabled : current.high_risk_strategy_enabled,
+    repeated_trade_enabled: partial.repeated_trade_enabled !== undefined ? partial.repeated_trade_enabled : current.repeated_trade_enabled,
+    trade_execution_enabled: partial.trade_execution_enabled !== undefined ? partial.trade_execution_enabled : current.trade_execution_enabled,
+    exchange_failure_enabled: partial.exchange_failure_enabled !== undefined ? partial.exchange_failure_enabled : current.exchange_failure_enabled,
+  };
+  await query(
+    `INSERT INTO public.app_settings (key, value_json, updated_at)
+     VALUES ($1, $2::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+    [`user_alarm_prefs:${userId}`, JSON.stringify(next)],
+  );
+  return next;
 }
 
 function stableSignalKey(candidate: MarketScannerCandidate) {
@@ -466,6 +537,7 @@ async function dispatchSignalEvents(settings: NotificationSystemSettings) {
     id: string;
     signal_id: string;
     event_type: string;
+    actor_user_id: number | null;
     payload: Record<string, unknown>;
     symbol: string;
     side: string;
@@ -477,7 +549,7 @@ async function dispatchSignalEvents(settings: NotificationSystemSettings) {
     tp3: string;
     legacy_signal_event: boolean;
   }>(
-    `SELECT e.id, e.signal_id, e.event_type, e.payload, s.symbol, s.side, s.setup_score,
+    `SELECT e.id, e.signal_id, e.event_type, e.actor_user_id, e.payload, s.symbol, s.side, s.setup_score,
             s.entry_price, s.initial_stop, s.tp1, s.tp2, s.tp3,
             e.event_type = 'SIGNAL_GENERATED' AND EXISTS (
               SELECT 1 FROM public.signal_events legacy
@@ -489,7 +561,9 @@ async function dispatchSignalEvents(settings: NotificationSystemSettings) {
       ORDER BY e.id ASC LIMIT 100`,
   );
   for (const event of events.rows) {
-    if (!settings.enabled || event.legacy_signal_event || event.event_type === 'ENTRY_OPEN') {
+    const personalRecord = event.event_type === 'ENTRY_MARKED_AS_ENTERED' || event.event_type === 'TRADE_CLOSED';
+    if (!settings.enabled || event.legacy_signal_event || event.event_type === 'ENTRY_OPEN' ||
+        (personalRecord && event.actor_user_id == null)) {
       await query('UPDATE public.signal_events SET processed_at = NOW() WHERE id = $1', [event.id]);
       continue;
     }
@@ -497,7 +571,7 @@ async function dispatchSignalEvents(settings: NotificationSystemSettings) {
     const users = await query<NotificationPreferences & { user_id: number }>(
       `SELECT u.id AS user_id,
               COALESCE(p.push_enabled, FALSE) AS push_enabled,
-              COALESCE(p.sound_enabled, FALSE) AS sound_enabled,
+              COALESCE(p.sound_enabled, TRUE) AS sound_enabled,
               COALESCE(p.long_enabled, TRUE) AS long_enabled,
               COALESCE(p.short_enabled, TRUE) AS short_enabled,
               COALESCE(p.high_conviction_enabled, TRUE) AS high_conviction_enabled,
@@ -517,8 +591,10 @@ async function dispatchSignalEvents(settings: NotificationSystemSettings) {
          LEFT JOIN public.user_notification_preferences p ON p.user_id = u.id
          JOIN public.subscriptions entitlement ON entitlement.user_id = u.id
         WHERE u.is_active = 1 AND u.is_email_verified = 1
+          AND ($1::INTEGER IS NULL OR u.id = $1)
           AND (entitlement.premium_expires_at > NOW()
             OR (entitlement.premium_started_at IS NULL AND entitlement.trial_expires_at > NOW()))`,
+      [event.actor_user_id ?? null],
     );
 
     for (const user of users.rows) {
@@ -551,6 +627,31 @@ async function dispatchSignalEvents(settings: NotificationSystemSettings) {
   } catch (error) {
     console.error('Signal events were saved, but push delivery processing failed:', error instanceof Error ? error.message : 'Unknown error');
   }
+}
+
+export async function getVapidKeys(): Promise<{ publicKey: string; privateKey: string; subject: string } | null> {
+  const envPublic = process.env.VAPID_PUBLIC_KEY;
+  const envPrivate = process.env.VAPID_PRIVATE_KEY;
+  const envSubject = process.env.VAPID_SUBJECT ?? 'mailto:security@ethcryptohub.com';
+  if (envPublic && envPrivate) {
+    return { publicKey: envPublic, privateKey: envPrivate, subject: envSubject };
+  }
+  try {
+    const res = await query<{ value_json: { publicKey: string; privateKey: string; subject?: string } }>(
+      `SELECT value_json FROM public.app_settings WHERE key = 'vapid_keys'`,
+    );
+    const row = res.rows[0]?.value_json;
+    if (row?.publicKey && row?.privateKey) {
+      return {
+        publicKey: row.publicKey,
+        privateKey: row.privateKey,
+        subject: row.subject ?? envSubject,
+      };
+    }
+  } catch {
+    // Database query error fallback
+  }
+  return null;
 }
 
 async function deliverPendingPushes() {
@@ -600,8 +701,12 @@ async function deliverPendingPushes() {
          SELECT d.notification_id, d.subscription_id
            FROM public.push_delivery_attempts d
            JOIN public.user_signal_notifications n ON n.id = d.notification_id
+           JOIN public.signal_events e ON e.id = n.event_id
+           JOIN public.push_subscriptions p ON p.id = d.subscription_id AND p.user_id = n.user_id
            JOIN public.subscriptions entitlement ON entitlement.user_id = n.user_id
           WHERE d.attempts < 4
+            AND (e.actor_user_id = n.user_id OR
+              (e.actor_user_id IS NULL AND e.event_type NOT IN ('ENTRY_MARKED_AS_ENTERED', 'TRADE_CLOSED')))
             AND (entitlement.premium_expires_at > NOW()
               OR (entitlement.premium_started_at IS NULL AND entitlement.trial_expires_at > NOW()))
             AND (
@@ -646,14 +751,16 @@ async function deliverPendingPushes() {
                 COALESCE(pref.do_not_disturb, FALSE) AS do_not_disturb
            FROM public.push_delivery_attempts d
            JOIN public.user_signal_notifications n ON n.id = d.notification_id
-           JOIN public.push_subscriptions p ON p.id = d.subscription_id
+           JOIN public.push_subscriptions p ON p.id = d.subscription_id AND p.user_id = n.user_id
            JOIN public.signal_events e ON e.id = n.event_id
            JOIN public.market_signals s ON s.id = n.signal_id
            LEFT JOIN public.user_notification_preferences pref ON pref.user_id = n.user_id
           WHERE (d.notification_id, d.subscription_id) IN (
             SELECT item.notification_id, item.subscription_id
             FROM jsonb_to_recordset($1::JSONB) AS item(notification_id BIGINT, subscription_id BIGINT)
-          )`,
+          )
+            AND (e.actor_user_id = n.user_id OR
+              (e.actor_user_id IS NULL AND e.event_type NOT IN ('ENTRY_MARKED_AS_ENTERED', 'TRADE_CLOSED')))`,
         [JSON.stringify(keys)],
       );
       deliveries = rows.rows;
@@ -667,13 +774,11 @@ async function deliverPendingPushes() {
   }
 
   if (!deliveries.length) return;
-  const publicKey = process.env.VAPID_PUBLIC_KEY;
-  const privateKey = process.env.VAPID_PRIVATE_KEY;
-  const subject = process.env.VAPID_SUBJECT ?? 'mailto:security@ethcryptohub.com';
-  if (!publicKey || !privateKey) {
+  const vapidKeys = await getVapidKeys();
+  if (!vapidKeys) {
     await query(
       `UPDATE public.push_delivery_attempts SET status = 'FAILED',
-         last_error = 'VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not configured.', updated_at = NOW()
+         last_error = 'VAPID keys are not configured.', updated_at = NOW()
        WHERE status = 'SENDING' AND (notification_id, subscription_id) IN (
          SELECT item.notification_id, item.subscription_id
          FROM jsonb_to_recordset($1::JSONB) AS item(notification_id BIGINT, subscription_id BIGINT)
@@ -686,6 +791,7 @@ async function deliverPendingPushes() {
     console.error('Web Push delivery skipped because VAPID keys are not configured.');
     return;
   }
+  const { publicKey, privateKey, subject } = vapidKeys;
 
   try {
     setVapidDetails(subject, publicKey, privateKey);
@@ -932,3 +1038,60 @@ export async function getNotificationAdminStats(page: number) {
 export function signalKeyForCandidate(candidate: MarketScannerCandidate) {
   return stableSignalKey(candidate);
 }
+
+export async function publishExecutionNotification(params: {
+  userId: number;
+  signalId: string | number;
+  eventType: 'CONFIRMED_DEMO_EXECUTION' | 'TRADE_FILLED' | 'EXCHANGE_FAILURE' | 'EXECUTION_REJECTED' | 'PROTECTION_FAILED';
+  symbol: string;
+  side: string;
+  price?: number | string | null;
+  message?: string;
+  metadata?: Record<string, unknown>;
+}) {
+  try {
+    const idempotencyKey = `exec:${params.userId}:${params.signalId}:${params.eventType}:${Date.now()}`;
+    const payload = {
+      symbol: params.symbol,
+      side: params.side,
+      price: params.price,
+      message: params.message,
+      ...(params.metadata || {}),
+    };
+
+    const eventRes = await query<{ id: string }>(
+      `INSERT INTO public.signal_events (
+         signal_id, idempotency_key, event_type, payload, event_price, event_timestamp, actor_user_id
+       ) VALUES ($1, $2, $3, $4::jsonb, $5, NOW(), $6)
+       ON CONFLICT (idempotency_key) DO NOTHING
+       RETURNING id`,
+      [params.signalId, idempotencyKey, params.eventType, JSON.stringify(payload), params.price ? Number(params.price) : null, params.userId],
+    );
+    const eventId = eventRes.rows[0]?.id;
+    if (!eventId) return;
+
+    const notifRes = await query<{ id: string }>(
+      `INSERT INTO public.user_signal_notifications (user_id, signal_id, event_id, created_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (user_id, event_id) DO NOTHING
+       RETURNING id`,
+      [params.userId, params.signalId, eventId],
+    );
+    const notifId = notifRes.rows[0]?.id;
+
+    if (notifId) {
+      await query(
+        `INSERT INTO public.push_delivery_attempts (notification_id, subscription_id)
+         SELECT $1, p.id FROM public.push_subscriptions p
+          JOIN public.user_notification_preferences pref ON pref.user_id = p.user_id
+         WHERE p.user_id = $2 AND pref.push_enabled = TRUE AND pref.do_not_disturb = FALSE
+         ON CONFLICT (notification_id, subscription_id) DO NOTHING`,
+        [notifId, params.userId],
+      );
+      void deliverPendingPushes().catch(() => {});
+    }
+  } catch (err) {
+    console.error('Failed to publish execution notification:', err instanceof Error ? err.message : err);
+  }
+}
+

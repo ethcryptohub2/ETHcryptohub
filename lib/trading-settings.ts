@@ -86,21 +86,23 @@ export async function updateTradingSettings(
   if (activeSettings.active_environment !== environment) {
     throw new Error('The active environment changed. Reload trading settings and retry.');
   }
+  const demoExecMode = settings.execution_mode === 'AUTOMATIC' ? 'AUTOMATIC' : 'CONFIRM';
+  const liveUpdateCol = environment === 'LIVE' ? 'EXCLUDED.execution_mode' : 'user_trading_settings.live_execution_mode';
+  const demoUpdateCol = environment === 'DEMO' ? 'EXCLUDED.demo_execution_mode' : 'user_trading_settings.demo_execution_mode';
+
   await query(
     `INSERT INTO public.user_trading_settings (
        user_id, order_size_mode, fixed_notional_usdt, risk_percentage,
        default_leverage, execution_mode, demo_execution_mode, live_execution_mode, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6,
-               CASE WHEN $6 = 'AUTOMATIC' THEN 'AUTOMATIC' ELSE 'CONFIRM' END,
-               'CONFIRM', NOW())
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'CONFIRM', NOW())
      ON CONFLICT (user_id) DO UPDATE SET
        order_size_mode = EXCLUDED.order_size_mode,
        fixed_notional_usdt = EXCLUDED.fixed_notional_usdt,
        risk_percentage = EXCLUDED.risk_percentage,
        default_leverage = EXCLUDED.default_leverage,
        execution_mode = EXCLUDED.execution_mode,
-       live_execution_mode = CASE WHEN user_trading_settings.active_environment = $7 AND $7 = 'LIVE' THEN EXCLUDED.execution_mode ELSE user_trading_settings.live_execution_mode END,
-       demo_execution_mode = CASE WHEN user_trading_settings.active_environment = $7 AND $7 = 'DEMO' THEN EXCLUDED.demo_execution_mode ELSE user_trading_settings.demo_execution_mode END,
+       live_execution_mode = ${liveUpdateCol},
+       demo_execution_mode = ${demoUpdateCol},
        updated_at = NOW()`,
     [
       userId,
@@ -109,7 +111,7 @@ export async function updateTradingSettings(
       settings.risk_percentage,
       settings.default_leverage,
       settings.execution_mode,
-      environment,
+      demoExecMode,
     ],
   );
   return getTradingSettings(userId);
@@ -121,16 +123,16 @@ export async function setAutoTradeEnabled(userId: number, environment: TradingEn
        user_id, demo_auto_trade_enabled, demo_kill_switch_enabled,
        live_auto_trade_enabled, live_kill_switch_enabled, live_trading_acknowledged_at
      ) VALUES (
-       $1, CASE WHEN $2 = 'DEMO' THEN $3 ELSE FALSE END, FALSE,
-       CASE WHEN $2 = 'LIVE' THEN $3 ELSE FALSE END, FALSE,
-       CASE WHEN $2 = 'LIVE' AND $3 THEN NOW() ELSE NULL END
+       $1, CASE WHEN $2::TEXT = 'DEMO' THEN $3::BOOLEAN ELSE FALSE END, FALSE,
+       CASE WHEN $2::TEXT = 'LIVE' THEN $3::BOOLEAN ELSE FALSE END, FALSE,
+       CASE WHEN $2::TEXT = 'LIVE' AND $3::BOOLEAN THEN NOW() ELSE NULL END
      )
      ON CONFLICT (user_id) DO UPDATE SET
-       demo_auto_trade_enabled = CASE WHEN $2 = 'DEMO' THEN $3 ELSE user_trading_settings.demo_auto_trade_enabled END,
-       demo_kill_switch_enabled = CASE WHEN $2 = 'DEMO' AND $3 THEN FALSE ELSE user_trading_settings.demo_kill_switch_enabled END,
-       live_auto_trade_enabled = CASE WHEN $2 = 'LIVE' THEN $3 ELSE user_trading_settings.live_auto_trade_enabled END,
-       live_kill_switch_enabled = CASE WHEN $2 = 'LIVE' AND $3 THEN FALSE ELSE user_trading_settings.live_kill_switch_enabled END,
-       live_trading_acknowledged_at = CASE WHEN $2 = 'LIVE' AND $3 THEN NOW() ELSE user_trading_settings.live_trading_acknowledged_at END,
+       demo_auto_trade_enabled = CASE WHEN $2::TEXT = 'DEMO' THEN $3::BOOLEAN ELSE user_trading_settings.demo_auto_trade_enabled END,
+       demo_kill_switch_enabled = CASE WHEN $2::TEXT = 'DEMO' AND $3::BOOLEAN THEN FALSE ELSE user_trading_settings.demo_kill_switch_enabled END,
+       live_auto_trade_enabled = CASE WHEN $2::TEXT = 'LIVE' THEN $3::BOOLEAN ELSE user_trading_settings.live_auto_trade_enabled END,
+       live_kill_switch_enabled = CASE WHEN $2::TEXT = 'LIVE' AND $3::BOOLEAN THEN FALSE ELSE user_trading_settings.live_kill_switch_enabled END,
+       live_trading_acknowledged_at = CASE WHEN $2::TEXT = 'LIVE' AND $3::BOOLEAN THEN NOW() ELSE user_trading_settings.live_trading_acknowledged_at END,
        updated_at = NOW()`,
     [userId, environment, enabled],
   );
@@ -144,13 +146,13 @@ export async function activateKillSwitch(userId: number, environment: TradingEnv
          user_id, demo_auto_trade_enabled, demo_kill_switch_enabled,
          live_auto_trade_enabled, live_kill_switch_enabled
        ) VALUES (
-         $1, FALSE, $2 = 'DEMO', FALSE, $2 = 'LIVE'
+         $1, FALSE, $2::TEXT = 'DEMO', FALSE, $2::TEXT = 'LIVE'
        )
        ON CONFLICT (user_id) DO UPDATE SET
-         demo_auto_trade_enabled = CASE WHEN $2 = 'DEMO' THEN FALSE ELSE user_trading_settings.demo_auto_trade_enabled END,
-         demo_kill_switch_enabled = CASE WHEN $2 = 'DEMO' THEN TRUE ELSE user_trading_settings.demo_kill_switch_enabled END,
-         live_auto_trade_enabled = CASE WHEN $2 = 'LIVE' THEN FALSE ELSE user_trading_settings.live_auto_trade_enabled END,
-         live_kill_switch_enabled = CASE WHEN $2 = 'LIVE' THEN TRUE ELSE user_trading_settings.live_kill_switch_enabled END,
+         demo_auto_trade_enabled = CASE WHEN $2::TEXT = 'DEMO' THEN FALSE ELSE user_trading_settings.demo_auto_trade_enabled END,
+         demo_kill_switch_enabled = CASE WHEN $2::TEXT = 'DEMO' THEN TRUE ELSE user_trading_settings.demo_kill_switch_enabled END,
+         live_auto_trade_enabled = CASE WHEN $2::TEXT = 'LIVE' THEN FALSE ELSE user_trading_settings.live_auto_trade_enabled END,
+         live_kill_switch_enabled = CASE WHEN $2::TEXT = 'LIVE' THEN TRUE ELSE user_trading_settings.live_kill_switch_enabled END,
          updated_at = NOW()
        RETURNING user_id
      )

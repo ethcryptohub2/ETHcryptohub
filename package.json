@@ -8,10 +8,15 @@
     "dev": "next dev",
     "prebuild": "node scripts/validate-deployment-env.mjs",
     "build": "next build",
-    "start": "next start",
+    "start": "next start -H 0.0.0.0",
+    "start:render": "node scripts/start-render-combined.mjs",
+    "worker:demo": "node --import tsx scripts/demo-trading-worker.mjs",
+    "worker:demo:safe": "node --import tsx scripts/demo-trading-worker.mjs --safe-mode",
+    "worker:square": "node --import tsx scripts/square-publisher-worker.mjs",
+    "test:social-automation": "node --import tsx --test tests/social-automation*.test.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint app lib",
-    "test:exchanges": "node --test lib/exchanges/*.test.mjs lib/*.test.mjs lib/intelligence/*.test.mjs scripts/*.test.mjs",
+    "test:exchanges": "node scripts/run-exchange-regression.mjs",
     "test:intelligence": "node --test lib/intelligence/*.test.mjs",
     "replay:intelligence": "node scripts/replay-intelligence.mjs",
     "setup:test-auth": "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts\\auth-e2e.ps1 -Mode setup",
@@ -26,6 +31,11 @@
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.119.0",
+    "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@types/web-push": "^3.6.4",
     "bcryptjs": "^3.0.3",
     "fast-xml-parser": "^5.12.0",
     "next": "^16.4.5",
@@ -33,18 +43,15 @@
     "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "sharp": "^0.35.6",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
     "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
-    "@types/node": "^26.6.6",
-    "@types/pg": "^8.23.1",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
-    "@types/web-push": "^3.6.4",
     "eslint": "^9.39.5",
-    "eslint-config-next": "^16.4.5",
-    "typescript": "^5.9.3"
+    "eslint-config-next": "^16.4.5"
   }
 }

@@ -482,18 +482,26 @@ export async function saveScannerCandidates(candidates: MarketScannerCandidate[]
 }
 
 export async function upsertScannerCandidates(client: PoolClient, candidates: MarketScannerCandidate[]) {
+  if (candidates.length === 0) return;
+  const symbols: string[] = [];
+  const timeframes: string[] = [];
+  const payloads: string[] = [];
   for (const candidate of candidates) {
-    await client.query(
-      `INSERT INTO public.scanner_candidate_snapshots
-        (symbol, timeframe, exchange, candidate_json, scanned_at)
-       VALUES ($1, $2, 'BINANCE', $3::jsonb, NOW())
-       ON CONFLICT (symbol, timeframe) DO UPDATE SET
-         exchange = EXCLUDED.exchange,
-         candidate_json = EXCLUDED.candidate_json,
-         scanned_at = EXCLUDED.scanned_at`,
-      [candidate.symbol, candidate.timeframe, JSON.stringify(candidate)],
-    );
+    symbols.push(candidate.symbol);
+    timeframes.push(candidate.timeframe);
+    payloads.push(JSON.stringify(candidate));
   }
+  await client.query(
+    `INSERT INTO public.scanner_candidate_snapshots
+      (symbol, timeframe, exchange, candidate_json, scanned_at)
+     SELECT u.symbol, u.timeframe, 'BINANCE', u.candidate_json, NOW()
+     FROM unnest($1::text[], $2::text[], $3::jsonb[]) AS u(symbol, timeframe, candidate_json)
+     ON CONFLICT (symbol, timeframe) DO UPDATE SET
+       exchange = EXCLUDED.exchange,
+       candidate_json = EXCLUDED.candidate_json,
+       scanned_at = EXCLUDED.scanned_at`,
+    [symbols, timeframes, payloads],
+  );
 }
 
 type ScannerUniverseInput = {
@@ -543,7 +551,9 @@ export async function getSavedScannerUniverse(input: ScannerUniverseInput) {
          AND ($5::text IS NULL OR candidate_json->'marketRank' ? $5)
      ), result_page AS (
        SELECT * FROM matching
-        ORDER BY CASE WHEN $2 = 'saved' THEN scanned_at END DESC NULLS LAST, symbol
+        ORDER BY CASE WHEN $2 = 'saved' AND candidate_json->>'status' = 'READY' THEN 0 ELSE 1 END,
+                 CASE WHEN $2 = 'saved' THEN scanned_at END DESC NULLS LAST,
+                 symbol
         LIMIT $6 OFFSET $7
      )
      SELECT (SELECT count(*)::int FROM matching) AS matching_count,

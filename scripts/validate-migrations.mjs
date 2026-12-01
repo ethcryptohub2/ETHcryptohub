@@ -4,7 +4,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const EXPECTED_MIGRATIONS = [
+  '202611050001_initial_schema.sql',
+  '202611050002_smartexit.sql',
+  '202611050003_nextjs_auth.sql',
+  '202611060001_market_research.sql',
+  '202611060002_signal_notifications.sql',
+  '202611060003_scanner_coin_management.sql',
+  '202611060004_subscriptions.sql',
+  '202611070001_high_risk_scalping.sql',
+  '202611070002_signal_history_performance.sql',
   '202611070003_news_platform.sql',
+  '202611070004_seed_news_sources.sql',
+  '202611090001_enable_trusted_news_autopublishing.sql',
+  '202611090002_news_article_images.sql',
   '202611100001_live_futures_trading.sql',
   '202611100002_binance_demo_environments.sql',
   '202611100003_multi_exchange_foundation.sql',
@@ -17,12 +29,25 @@ export const EXPECTED_MIGRATIONS = [
   '202611110006_multi_exchange_execution_defaults_disabled.sql',
   '202611110007_admin_demo_exchange_neutral.sql',
   '202611140001_password_recovery.sql',
+  '202611270001_execution_notification_event_types.sql',
+  '202611280001_trade_performance_reporting.sql',
+  '202611290001_trade_lifecycle_events.sql',
+  '202611290002_adaptive_profit_protection.sql',
+  '202611290004_signal_seen_state.sql',
+  '202611290005_ai_provider_configs.sql',
+  '20261130031500_notification_sound_default_on.sql',
+  '20261130060000_demo_reconciliation_symbol_identity.sql',
+  '20261130233000_ai_advisory_agents.sql',
+  '202612010001_binance_square_social_automation.sql',
+  '20261201121919_square_worker_notifications_and_recovery.sql',
+  '20261201143000_square_force_row_level_security.sql',
+  '20261201150000_square_unknown_outcome_status_width.sql',
 ];
 
 export const EXPECTED_VERIFICATION_FILES = EXPECTED_MIGRATIONS.map((name) => name);
 
-const migrationPattern = /^(\d{12})_.+\.sql$/;
-const localDatabaseVersions = EXPECTED_MIGRATIONS.map((name) => name.slice(0, 12));
+const migrationPattern = /^(\d{12,14})_.+\.sql$/;
+const localDatabaseVersions = EXPECTED_MIGRATIONS.map((name) => name.slice(0, name.indexOf('_')));
 
 export function queryLocalMigrationStatus(run = spawnSync) {
   const expectedVersions = localDatabaseVersions.map((version) => `'${version}'`).join(', ');
@@ -31,7 +56,7 @@ export function queryLocalMigrationStatus(run = spawnSync) {
     // MCP may assign a 14-digit application-time version and retain the
     // reviewed filename prefix in name. Normalize without repairing the ledger.
     `SELECT COALESCE(json_agg(DISTINCT migration_version ORDER BY migration_version), '[]'::json)::text`,
-    'FROM (SELECT COALESCE(substring(name FROM \'^([0-9]{12})_\'), version::text) AS migration_version',
+    'FROM (SELECT COALESCE(substring(name FROM \'^([0-9]{12,14})_\'), version::text) AS migration_version',
     'FROM supabase_migrations.schema_migrations) AS normalized',
     `WHERE migration_version IN (${expectedVersions});`,
     'COMMIT;',
@@ -152,7 +177,7 @@ function printReport(report, localStatus = null) {
   console.log(`Migration files: ${report.valid ? 'VALID' : 'INVALID'}`);
   console.log(localStatus?.message ?? report.migrationStatusMessage);
   for (const name of report.expected) {
-    const version = name.slice(0, 12);
+    const version = name.slice(0, name.indexOf('_'));
     const status = localStatus
       ? localStatus.status === 'UNKNOWN'
         ? 'UNKNOWN'

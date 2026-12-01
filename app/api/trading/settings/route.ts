@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { NextRequest } from 'next/server';
 import { AuthError, requireUser } from '../../../../lib/auth';
 import { validCsrf } from '../../../../lib/http';
+import { LiveAccessError, requireLiveEligibility } from '../../../../lib/live-trading-access';
 import { getTradingSettings, setActiveTradingEnvironment, updateTradingSettings } from '../../../../lib/trading-settings';
 
 export const runtime = 'nodejs';
@@ -40,10 +41,11 @@ export async function POST(request: NextRequest) {
     if (parsed.data.environment === 'LIVE' && parsed.data.confirmLive !== true) {
       return Response.json({ error: 'Explicit confirmation is required before switching to Live Trading.' }, { status: 422 });
     }
+    if (parsed.data.environment === 'LIVE') await requireLiveEligibility(user.id);
     const data = await setActiveTradingEnvironment(user.id, parsed.data.environment);
     return Response.json({ data }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
-    const status = error instanceof AuthError ? error.status : 503;
+    const status = error instanceof AuthError || error instanceof LiveAccessError ? error.status : 503;
     return Response.json({ error: error instanceof Error ? error.message : 'Trading environment could not be changed.' }, { status });
   }
 }
@@ -55,10 +57,11 @@ export async function PUT(request: NextRequest) {
     const body: unknown = await request.json().catch(() => null);
     const parsed = schema.safeParse(body);
     if (!parsed.success) return Response.json({ error: 'Trading settings are invalid.' }, { status: 422 });
+    if (parsed.data.environment === 'LIVE') await requireLiveEligibility(user.id);
     const data = await updateTradingSettings(user.id, parsed.data.environment, parsed.data);
     return Response.json({ data }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
-    const status = error instanceof AuthError ? error.status : 503;
+    const status = error instanceof AuthError || error instanceof LiveAccessError ? error.status : 503;
     return Response.json({ error: error instanceof Error ? error.message : 'Trading settings could not be saved.' }, { status });
   }
 }

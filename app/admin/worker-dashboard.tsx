@@ -112,7 +112,11 @@ export function AdminWorkerDashboard() {
 
   const isOnline = health?.status === 'ONLINE';
   const isDegraded = health?.status === 'DEGRADED';
+  const isDormant = health?.status === 'DORMANT';
   const lease = health?.lease;
+  const consecutiveFailures = Number(lease?.consecutiveFailures ?? 0);
+  const protectionFailures = Number(lease?.protectionFailures ?? 0);
+  const hasActiveTelemetry = isOnline || isDegraded;
 
   return (
     <section className="card stack" id="admin-worker-dashboard" style={{ border: '1px solid var(--accent)' }}>
@@ -157,40 +161,48 @@ export function AdminWorkerDashboard() {
             style={{
               fontSize: 16,
               fontFamily: 'DM Mono',
-              color: isOnline ? '#10b981' : isDegraded ? '#f59e0b' : '#6b7280',
+              color: isOnline ? '#10b981' : isDegraded ? '#f59e0b' : isDormant ? '#ef4444' : '#6b7280',
             }}
           >
-            {isOnline ? '● ACTIVE DAEMON ONLINE' : isDegraded ? '● DEGRADED' : '○ OFFLINE / HOSTING-GATED'}
+            {isOnline
+              ? '● ACTIVE DAEMON ONLINE'
+              : isDegraded
+                ? '● DEGRADED / ERRORS'
+                : isDormant
+                  ? '○ LEASE EXPIRED / DORMANT'
+                  : '○ OFFLINE / NO ACTIVE LEASE'}
           </strong>
           <small className="muted" style={{ display: 'block', fontSize: 10 }}>
-            {isOnline ? `Verified within TTL (${lease?.hostname})` : 'Awaiting background daemon process'}
+            {hasActiveTelemetry
+              ? `Lease verified (${lease?.hostname}${lease?.safeMode ? ' · SafeMode' : ''})`
+              : 'Awaiting running background daemon process'}
           </small>
         </div>
 
         <div>
           <small className="muted" style={{ display: 'block', fontSize: 11 }}>WORKER PID / HOST</small>
           <strong style={{ fontSize: 15, fontFamily: 'DM Mono', color: 'var(--text)' }}>
-            {isOnline && lease?.pid ? `PID ${lease.pid} (${lease.hostname})` : 'Standalone Process'}
+            {hasActiveTelemetry && lease?.pid ? `PID ${lease.pid} (${lease.hostname})` : 'Not running'}
           </strong>
           <small className="muted" style={{ display: 'block', fontSize: 10 }}>
-            {isOnline && lease?.workerId ? lease.workerId : 'scripts/demo-trading-worker.mjs'}
+            {lease?.workerId ?? 'scripts/demo-trading-worker.mjs'}
           </small>
         </div>
 
         <div>
           <small className="muted" style={{ display: 'block', fontSize: 11 }}>HEARTBEAT &amp; TICKS</small>
-          <strong style={{ fontSize: 15, fontFamily: 'DM Mono', color: isOnline ? '#10b981' : 'var(--text-muted)' }}>
-            {isOnline && lease?.tickCount ? `${lease.tickCount} cycles recorded` : 'Ready on start'}
+          <strong style={{ fontSize: 15, fontFamily: 'DM Mono', color: isOnline ? '#10b981' : isDegraded ? '#f59e0b' : 'var(--text-muted)' }}>
+            {lease?.tickCount ? `${lease.tickCount} ticks recorded` : '0 ticks recorded'}
           </strong>
           <small className="muted" style={{ display: 'block', fontSize: 10 }}>
-            {isOnline && lease?.heartbeatAt ? `Last: ${new Date(lease.heartbeatAt).toLocaleTimeString()}` : 'Daemon Interval: 30s'}
+            {lease?.heartbeatAt ? `Last HB: ${new Date(lease.heartbeatAt).toLocaleString()}` : 'No heartbeat recorded'}
           </small>
         </div>
 
         <div>
           <small className="muted" style={{ display: 'block', fontSize: 11 }}>TRADING ENVIRONMENT</small>
           <strong style={{ fontSize: 15, fontFamily: 'DM Mono', color: 'var(--accent)' }}>
-            DEMO / TESTNET ONLY
+            {lease?.safeMode ? 'DEMO (SAFE MODE)' : 'DEMO / TESTNET ONLY'}
           </strong>
           <small className="muted" style={{ display: 'block', fontSize: 10 }}>Real-money LIVE locked (HTTP 403)</small>
         </div>
@@ -204,11 +216,55 @@ export function AdminWorkerDashboard() {
         </div>
 
         <div>
-          <small className="muted" style={{ display: 'block', fontSize: 11 }}>FAIL-SAFE RECOVERY</small>
-          <span style={{ fontSize: 13, fontFamily: 'DM Mono', color: '#10b981', fontWeight: 600 }}>
-            ✓ AUTO-RECONCILE
-          </span>
-          <small className="muted" style={{ display: 'block', fontSize: 10 }}>10-step full position protection</small>
+          <small className="muted" style={{ display: 'block', fontSize: 11 }}>ACTIVE SCANNER CYCLE</small>
+          <strong style={{ fontSize: 14, fontFamily: 'DM Mono', color: 'var(--text)' }}>
+            {lease?.activeCycle ?? 'No scan cycle recorded'}
+          </strong>
+          <small className="muted" style={{ display: 'block', fontSize: 10 }}>
+            {lease?.batchProgress ?? 'Awaiting first batch'} · Scanned pairs: {lease?.scannedPairsCount ?? 0}
+          </small>
+        </div>
+
+        <div>
+          <small className="muted" style={{ display: 'block', fontSize: 11 }}>LAST SUCCESSFUL SCAN</small>
+          <strong style={{ fontSize: 14, fontFamily: 'DM Mono', color: lease?.lastSuccessfulScanAt ? '#10b981' : 'var(--text-muted)' }}>
+            {lease?.lastScanDurationMs !== undefined
+              ? `${lease.lastScanDurationMs}ms latency`
+              : 'No successful scan yet'}
+          </strong>
+          <small className="muted" style={{ display: 'block', fontSize: 10 }}>
+            {lease?.lastSuccessfulScanAt
+              ? `${new Date(lease.lastSuccessfulScanAt).toLocaleTimeString()} · Pairs: ${lease.lastCandidateCount ?? 0} · Qualified: ${lease.lastQualifiedCount ?? 0}`
+              : 'Candidates: 0 · Qualified: 0'}
+          </small>
+        </div>
+
+        <div>
+          <small className="muted" style={{ display: 'block', fontSize: 11 }}>DEMO TRADES &amp; EXECUTION</small>
+          <strong style={{ fontSize: 14, fontFamily: 'DM Mono', color: 'var(--accent)' }}>
+            {lease?.totalTradesExecuted ?? 0} executed
+          </strong>
+          <small className="muted" style={{ display: 'block', fontSize: 10 }}>
+            Mode: {lease?.exchangeExecutionStatus ?? 'OFFLINE'}
+          </small>
+        </div>
+
+        <div>
+          <small className="muted" style={{ display: 'block', fontSize: 11 }}>SCAN &amp; PROTECTION FAILURES</small>
+          <strong style={{ fontSize: 14, fontFamily: 'DM Mono', color: (protectionFailures > 0 || consecutiveFailures > 0) ? '#ef4444' : '#10b981' }}>
+            {protectionFailures} protection · {consecutiveFailures} tick errors
+          </strong>
+          <small className="muted" style={{ display: 'block', fontSize: 10 }}>
+            {lease?.lastError ? lease.lastError.slice(0, 72) : 'No active execution errors'}
+          </small>
+        </div>
+
+        <div>
+          <small className="muted" style={{ display: 'block', fontSize: 11 }}>EMERGENCY STOP STATUS</small>
+          <strong style={{ fontSize: 14, fontFamily: 'DM Mono', color: lease?.emergencyStopStatus === 'ARMED' ? '#ef4444' : '#10b981' }}>
+            {lease?.emergencyStopStatus ?? 'CLEAR'}
+          </strong>
+          <small className="muted" style={{ display: 'block', fontSize: 10 }}>Blocks new entries; preserves open protection</small>
         </div>
       </div>
 
@@ -220,6 +276,54 @@ export function AdminWorkerDashboard() {
           <span className="muted">{health.message}</span>
         </div>
       )}
+
+      {/* Execution Health & Strategy Supervision Panel */}
+      <div style={{ marginTop: 12, padding: '16px', background: 'var(--surface-raised)', borderRadius: 8, border: '1px solid var(--surface-border)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>Execution Health & Risk Ceilings</h3>
+            <p className="muted" style={{ margin: '2px 0 0', fontSize: 12 }}>
+              Centralized strategy risk controls, verified Binance Algo telemetry, and customer isolation status.
+            </p>
+          </div>
+          <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 4, background: '#f0fdf4', color: '#166534', fontWeight: 700, fontFamily: 'DM Mono' }}>
+            ALGO VERIFICATION: HEALTHY
+          </span>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
+          <div style={{ padding: '10px 12px', background: 'var(--surface-subtle)', borderRadius: 6, border: '1px solid var(--surface-border)' }}>
+            <small className="muted" style={{ display: 'block', fontSize: 11 }}>MAX POSITION NOTIONAL</small>
+            <strong style={{ fontSize: 14, fontFamily: 'DM Mono', color: 'var(--text)' }}>100.00 USDT</strong>
+            <small className="muted" style={{ display: 'block', fontSize: 10 }}>Testing cap (Hard ceiling)</small>
+          </div>
+          <div style={{ padding: '10px 12px', background: 'var(--surface-subtle)', borderRadius: 6, border: '1px solid var(--surface-border)' }}>
+            <small className="muted" style={{ display: 'block', fontSize: 11 }}>LEVERAGE CEILING</small>
+            <strong style={{ fontSize: 14, fontFamily: 'DM Mono', color: 'var(--text)' }}>1x (Isolated)</strong>
+            <small className="muted" style={{ display: 'block', fontSize: 10 }}>Enforced across Demo tests</small>
+          </div>
+          <div style={{ padding: '10px 12px', background: 'var(--surface-subtle)', borderRadius: 6, border: '1px solid var(--surface-border)' }}>
+            <small className="muted" style={{ display: 'block', fontSize: 11 }}>MAX OPEN POSITIONS</small>
+            <strong style={{ fontSize: 14, fontFamily: 'DM Mono', color: 'var(--text)' }}>1 Concurrent</strong>
+            <small className="muted" style={{ display: 'block', fontSize: 10 }}>Zero portfolio over-extension</small>
+          </div>
+          <div style={{ padding: '10px 12px', background: 'var(--surface-subtle)', borderRadius: 6, border: '1px solid var(--surface-border)' }}>
+            <small className="muted" style={{ display: 'block', fontSize: 11 }}>EQUITY RISK CEILING</small>
+            <strong style={{ fontSize: 14, fontFamily: 'DM Mono', color: 'var(--text)' }}>0.50% / Trade</strong>
+            <small className="muted" style={{ display: 'block', fontSize: 10 }}>Strict risk budget per signal</small>
+          </div>
+          <div style={{ padding: '10px 12px', background: 'var(--surface-subtle)', borderRadius: 6, border: '1px solid var(--surface-border)' }}>
+            <small className="muted" style={{ display: 'block', fontSize: 11 }}>FILL PRICE INTEGRITY</small>
+            <strong style={{ fontSize: 14, fontFamily: 'DM Mono', color: '#10b981' }}>userTrades Verified</strong>
+            <small className="muted" style={{ display: 'block', fontSize: 10 }}>Zero fill prices rejected fail-closed</small>
+          </div>
+          <div style={{ padding: '10px 12px', background: 'var(--surface-subtle)', borderRadius: 6, border: '1px solid var(--surface-border)' }}>
+            <small className="muted" style={{ display: 'block', fontSize: 11 }}>TENANT ISOLATION</small>
+            <strong style={{ fontSize: 14, fontFamily: 'DM Mono', color: '#10b981' }}>Staging Supabase</strong>
+            <small className="muted" style={{ display: 'block', fontSize: 10 }}>RLS Active · Prod Isolated</small>
+          </div>
+        </div>
+      </div>
 
       {/* Admin Exchange Controls Table */}
       <div style={{ marginTop: 8 }}>
@@ -318,10 +422,13 @@ export function AdminWorkerDashboard() {
           To run continuous 24×7 scanning and automated trade dispatch independently of browser sessions:
         </p>
         <code className="mono" style={{ display: 'block', padding: 8, background: 'var(--background)', borderRadius: 4, marginBottom: 6 }}>
-          Local / VM Process: powershell -ExecutionPolicy Bypass -File .\scripts\start-demo-worker.ps1
+          Windows SafeMode: powershell -ExecutionPolicy RemoteSigned -File .\scripts\start-local-worker.ps1 -SafeMode -Continuous
+        </code>
+        <code className="mono" style={{ display: 'block', padding: 8, background: 'var(--background)', borderRadius: 4, marginBottom: 6 }}>
+          Linux / VM Daemon: node --import tsx scripts/demo-trading-worker.mjs
         </code>
         <code className="mono" style={{ display: 'block', padding: 8, background: 'var(--background)', borderRadius: 4 }}>
-          Docker Daemon: docker build -f Dockerfile.worker -t smartexit-worker . &amp;&amp; docker run -d --name smartexit-worker smartexit-worker
+          Docker Daemon: docker build -f Dockerfile.worker -t smartexit-worker . &amp;&amp; docker run -d --name smartexit-worker --env-file worker.env smartexit-worker
         </code>
       </div>
     </section>

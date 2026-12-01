@@ -49,6 +49,17 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  if (process.env.SMARTEXIT_BACKEND_URL?.trim()) {
+    const { forwardRequestToBackend, shouldForwardToBackend } = await import('../../../lib/backend-proxy');
+    if (shouldForwardToBackend()) {
+      const forwarded = await forwardRequestToBackend(
+        request,
+        `${request.nextUrl.pathname}${request.nextUrl.search}`,
+      );
+      if (forwarded) return forwarded;
+    }
+  }
+
   const parsed = querySchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
   if (!parsed.success || (parsed.data.coverage !== 'saved' && parsed.data.rank)) {
     return NextResponse.json({ error: 'Choose a supported timeframe, coverage and symbol prefix.' }, { status: 422, headers: noStore });
@@ -57,32 +68,36 @@ export async function GET(request: NextRequest) {
   configuration.maxAgeSeconds = Math.min(configuration.maxAgeSeconds, recommendedMaxAgeSeconds(configuration.timeframe));
 
   try {
-    let universe = await getSavedScannerUniverse({
+    const universe = await getSavedScannerUniverse({
       timeframe: configuration.timeframe, coverage, symbol, rank, page, limit: configuration.limit,
       maxAgeSeconds: configuration.maxAgeSeconds,
     });
     const now = Date.now();
-    const forceRefresh = request.nextUrl.searchParams.get('refresh') === 'true';
-    const isStale = !universe.saved_count || !universe.recent_until.some(expiry => expiry >= now);
-    let scanDurationMs: number | null = null;
+    const scanDurationMs: number | null = null;
 
-    if (forceRefresh || (isStale && coverage === 'saved')) {
-      const lastScanTime = Date.parse(universe.latest_saved_at ?? '');
-      const elapsedSinceLastScan = Number.isFinite(lastScanTime) ? now - lastScanTime : Infinity;
-      if (forceRefresh || elapsedSinceLastScan > 45_000) {
-        try {
-          const scanStart = Date.now();
-          const { runSignalScan } = await import('../../../lib/signal-scan');
-          await runSignalScan(configuration.timeframe, { executeAutomaticTrades: false, deliverNotifications: false });
-          scanDurationMs = Date.now() - scanStart;
-          universe = await getSavedScannerUniverse({
-            timeframe: configuration.timeframe, coverage, symbol, rank, page, limit: configuration.limit,
-            maxAgeSeconds: configuration.maxAgeSeconds,
-          });
-        } catch (scanErr) {
-          console.warn('Auto/on-demand signal scan notice:', scanErr instanceof Error ? scanErr.message : scanErr);
-        }
+    let cbStatus: { state: string; cooldownUntil: number | null; reason: string | null; usedWeight1m?: number; weightLimit1m?: number } = { state: 'CLOSED', cooldownUntil: null, reason: null };
+    let v2State: Record<string, unknown> | null = null;
+    try {
+      const { ensureBinanceCooldownHydrated } = await import('../../../lib/binance-rate-limit-db');
+      cbStatus = await ensureBinanceCooldownHydrated(now);
+      const { getScannerV2State, isBackgroundScannerEnabled, startFiveMinuteScheduler } = await import('../../../lib/scanner-scheduler');
+      if (isBackgroundScannerEnabled()) {
+        startFiveMinuteScheduler();
       }
+      v2State = (await getScannerV2State()) as unknown as Record<string, unknown>;
+    } catch {
+      // Fallback when running under isolated unit-test stubs
+    }
+
+    let rotationState: Record<string, unknown> | null = null;
+    try {
+      const { query } = await import('../../../lib/db');
+      const rotRes = await query<{ value_json: Record<string, unknown> }>(
+        `SELECT value_json FROM public.app_settings WHERE key = 'scanner_rotation_state'`,
+      );
+      rotationState = rotRes.rows[0]?.value_json ?? null;
+    } catch {
+      // non-blocking
     }
 
     let settings = defaultNotificationSystemSettings();
@@ -148,17 +163,44 @@ export async function GET(request: NextRequest) {
         ({ symbol, baseAsset, eligible, watchlist, savedScanAt })),
       candidates: displayedCandidates,
     };
+    const isGlobalCooldown = v2State ? v2State.state === 'RATE_LIMIT_COOLDOWN' : cbStatus.state === 'OPEN';
     return NextResponse.json({
       data: result,
       diagnostics: {
         discoveredCount: universe.eligible_count,
         eligibleCount: universe.eligible_count,
-        scannedCount: displayedCandidates.length,
+        scannedCount: typeof v2State?.successfulCount === 'number' && typeof v2State?.failedCount === 'number'
+          ? v2State.successfulCount + v2State.failedCount
+          : Number(rotationState?.lastScannedCount ?? displayedCandidates.length),
+        successfulCount: typeof v2State?.successfulCount === 'number'
+          ? v2State.successfulCount
+          : Number(rotationState?.lastSuccessfulCount ?? displayedCandidates.length),
+        failedCount: typeof v2State?.failedCount === 'number'
+          ? v2State.failedCount
+          : Number(rotationState?.lastFailedCount ?? 0),
+        skippedCount: typeof v2State?.skippedCount === 'number'
+          ? v2State.skippedCount
+          : Number(rotationState?.lastSkippedCount ?? 0),
         rejectedCount: Math.max(0, universe.matching_count - ready.length),
         qualifiedCount: ready.length,
-        scanDurationMs,
-        lastScanTimestamp: universe.latest_saved_at,
+        scanDurationMs: scanDurationMs ?? (typeof v2State?.durationMs === 'number' ? v2State.durationMs : typeof rotationState?.lastDurationMs === 'number' ? rotationState.lastDurationMs : null),
+        lastScanTimestamp: typeof v2State?.lastSuccessfulScanAt === 'string' ? v2State.lastSuccessfulScanAt : universe.latest_saved_at,
+        batchIndex: typeof v2State?.completedBatches === 'number'
+          ? v2State.completedBatches
+          : typeof rotationState?.lastBatchIndex === 'number' ? rotationState.lastBatchIndex : 1,
+        totalBatches: typeof v2State?.totalBatches === 'number' && v2State.totalBatches > 0
+          ? v2State.totalBatches
+          : typeof rotationState?.lastTotalBatches === 'number'
+            ? rotationState.lastTotalBatches
+            : Math.max(1, Math.ceil(universe.eligible_count / 32)),
+        cycleId: typeof v2State?.cycleId === 'string' ? v2State.cycleId : typeof rotationState?.cycleId === 'string' ? rotationState.cycleId : 'CYCLE-1',
       },
+      circuitBreaker: {
+        state: isGlobalCooldown ? 'OPEN' : 'CLOSED',
+        cooldownUntil: isGlobalCooldown ? (typeof v2State?.cooldownUntil === 'number' ? v2State.cooldownUntil : cbStatus.cooldownUntil) : null,
+        reason: isGlobalCooldown ? 'Market data temporarily unavailable. Automatic recovery in progress.' : null,
+      },
+      v2State,
       signalMetadata: { signals: signalMap, serverNow: new Date(serverNow).toISOString() },
       ...(notificationWarning ? { notificationWarning } : {}),
     }, { headers: noStore });

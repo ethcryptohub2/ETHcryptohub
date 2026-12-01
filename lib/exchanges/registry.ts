@@ -25,7 +25,7 @@ const noUnverifiedTradingCapabilities: ExchangeCapabilities = {
   safePositionClose: false,
 };
 
-const bybitDemoCapabilities: ExchangeCapabilities = {
+const fullDemoCapabilities: ExchangeCapabilities = {
   connectionTest: true,
   balance: true,
   instruments: true,
@@ -40,6 +40,8 @@ const bybitDemoCapabilities: ExchangeCapabilities = {
   safePositionClose: true,
 };
 
+const bybitDemoCapabilities: ExchangeCapabilities = fullDemoCapabilities;
+
 export const EXCHANGE_REGISTRY: Record<ExchangeId, ExchangeDefinition> = {
   BINANCE: {
     id: 'BINANCE',
@@ -47,20 +49,7 @@ export const EXCHANGE_REGISTRY: Record<ExchangeId, ExchangeDefinition> = {
     environments: ['DEMO', 'LIVE'],
     baseUrls: { DEMO: 'https://demo-fapi.binance.com', LIVE: 'https://fapi.binance.com' },
     requiredCredentialFields: ['apiKey', 'apiSecret'],
-    capabilities: {
-      connectionTest: true,
-      balance: true,
-      instruments: true,
-      ticker: true,
-      positions: true,
-      orders: true,
-      leverage: true,
-      marketOrders: true,
-      limitOrders: true,
-      cancelOrders: true,
-      positionTakeProfitStopLoss: true,
-      safePositionClose: true,
-    },
+    capabilities: fullDemoCapabilities,
     customerTradingReady: true,
   },
   BYBIT: {

@@ -12,6 +12,10 @@ export type StrategyProfile = {
   risk_percentage: string;
   order_size_mode: 'FIXED' | 'RISK_BASED';
   fixed_notional_usdt: string;
+  max_notional_usdt?: string;
+  sl_mode?: 'BASELINE' | 'ATR' | 'MARKET_STRUCTURE' | 'ADAPTIVE_SMART';
+  adaptive_protection_enabled?: boolean;
+  trailing_protection_enabled?: boolean;
   leverage: number;
   max_open_positions: number | null;
   max_daily_loss_percent: string | null;
@@ -73,7 +77,12 @@ export async function getStrategyProfiles(userId: number): Promise<StrategyProfi
   await ensureUserProfiles(userId);
   const result = await query<StrategyRow>(
     `SELECT strategy, exchange, environment, enabled, execution_mode, risk_percentage::TEXT,
-            order_size_mode, fixed_notional_usdt::TEXT, leverage, max_open_positions,
+            order_size_mode, fixed_notional_usdt::TEXT,
+            COALESCE(max_notional_usdt, 100.00)::TEXT AS max_notional_usdt,
+            COALESCE(sl_mode, 'ADAPTIVE_SMART') AS sl_mode,
+            COALESCE(adaptive_protection_enabled, true) AS adaptive_protection_enabled,
+            COALESCE(trailing_protection_enabled, true) AS trailing_protection_enabled,
+            leverage, max_open_positions,
             max_daily_loss_percent::TEXT, auto_execution_enabled, emergency_stop_enabled, updated_at
        FROM public.user_strategy_settings
       WHERE user_id = $1
@@ -95,12 +104,17 @@ export async function saveStrategyProfile(userId: number, profile: StrategyProfi
   if (profile.enabled && (!profile.max_open_positions || !profile.max_daily_loss_percent)) {
     throw new StrategySettingsError('Set both maximum concurrent positions and maximum daily loss before enabling this strategy.', 422);
   }
-  const existing = await query<{ enabled: boolean; emergency_stop_enabled: boolean }>(
-    `SELECT enabled, emergency_stop_enabled FROM public.user_strategy_settings
+  const existing = await query<{
+    enabled: boolean;
+    emergency_stop_enabled: boolean;
+    auto_execution_enabled: boolean;
+  }>(
+    `SELECT enabled, emergency_stop_enabled, auto_execution_enabled FROM public.user_strategy_settings
       WHERE user_id = $1 AND strategy = $2`,
     [userId, profile.strategy],
   );
   const wasEnabled = existing.rows[0]?.enabled ?? false;
+  const wasAutoEnabled = existing.rows[0]?.auto_execution_enabled ?? false;
   if (profile.enabled && !wasEnabled && !confirmations.confirmEnable) {
     throw new StrategySettingsError('Explicit confirmation is required to enable this strategy.', 422);
   }
@@ -112,15 +126,17 @@ export async function saveStrategyProfile(userId: number, profile: StrategyProfi
   if (profile.environment === 'LIVE' && (profile.enabled || profile.auto_execution_enabled)) {
     throw new StrategySettingsError('Live strategy execution remains strictly locked.', 403);
   }
-  if (profile.auto_execution_enabled && !confirmations.confirmAutomatic) {
+  // Require explicit confirmation when newly enabling automatic Demo execution
+  if (profile.auto_execution_enabled && !wasAutoEnabled && !confirmations.confirmAutomatic) {
     throw new StrategySettingsError('Explicit confirmation is required to enable automatic Demo execution.', 422);
   }
   const result = await query<StrategyRow>(
     `INSERT INTO public.user_strategy_settings (
        user_id, strategy, exchange, environment, enabled, execution_mode, risk_percentage,
-       order_size_mode, fixed_notional_usdt, leverage, max_open_positions,
+       order_size_mode, fixed_notional_usdt, max_notional_usdt, sl_mode, adaptive_protection_enabled,
+       trailing_protection_enabled, leverage, max_open_positions,
        max_daily_loss_percent, auto_execution_enabled, emergency_stop_enabled, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW())
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW())
      ON CONFLICT (user_id, strategy) DO UPDATE SET
        exchange = EXCLUDED.exchange,
        environment = EXCLUDED.environment,
@@ -129,6 +145,10 @@ export async function saveStrategyProfile(userId: number, profile: StrategyProfi
        risk_percentage = EXCLUDED.risk_percentage,
        order_size_mode = EXCLUDED.order_size_mode,
        fixed_notional_usdt = EXCLUDED.fixed_notional_usdt,
+       max_notional_usdt = EXCLUDED.max_notional_usdt,
+       sl_mode = EXCLUDED.sl_mode,
+       adaptive_protection_enabled = EXCLUDED.adaptive_protection_enabled,
+       trailing_protection_enabled = EXCLUDED.trailing_protection_enabled,
        leverage = EXCLUDED.leverage,
        max_open_positions = EXCLUDED.max_open_positions,
        max_daily_loss_percent = EXCLUDED.max_daily_loss_percent,
@@ -136,12 +156,22 @@ export async function saveStrategyProfile(userId: number, profile: StrategyProfi
        emergency_stop_enabled = EXCLUDED.emergency_stop_enabled,
        updated_at = NOW()
      RETURNING strategy, exchange, environment, enabled, execution_mode, risk_percentage::TEXT,
-       order_size_mode, fixed_notional_usdt::TEXT, leverage, max_open_positions,
+       order_size_mode, fixed_notional_usdt::TEXT,
+       COALESCE(max_notional_usdt, 100.00)::TEXT AS max_notional_usdt,
+       COALESCE(sl_mode, 'ADAPTIVE_SMART') AS sl_mode,
+       COALESCE(adaptive_protection_enabled, true) AS adaptive_protection_enabled,
+       COALESCE(trailing_protection_enabled, true) AS trailing_protection_enabled,
+       leverage, max_open_positions,
        max_daily_loss_percent::TEXT, auto_execution_enabled, emergency_stop_enabled, updated_at`,
     [
       userId, profile.strategy, profile.exchange, profile.environment,
       profile.enabled, profile.execution_mode, profile.risk_percentage,
-      profile.order_size_mode, profile.fixed_notional_usdt, profile.leverage,
+      profile.order_size_mode, profile.fixed_notional_usdt,
+      profile.max_notional_usdt ?? '100.00',
+      profile.sl_mode ?? 'ADAPTIVE_SMART',
+      profile.adaptive_protection_enabled ?? true,
+      profile.trailing_protection_enabled ?? true,
+      profile.leverage,
       profile.max_open_positions, profile.max_daily_loss_percent,
       profile.auto_execution_enabled, profile.emergency_stop_enabled,
     ],
@@ -169,7 +199,7 @@ export async function requireExecutableStrategy(
   if (profile.max_open_positions === null || profile.max_daily_loss_percent === null) {
     throw new StrategySettingsError(`${strategy} requires configured position and daily-loss limits.`, 409);
   }
-  if (mode !== profile.execution_mode) {
+  if (mode === 'AUTOMATIC' && profile.execution_mode !== 'AUTOMATIC') {
     throw new StrategySettingsError(`Execution mode does not match the ${strategy} profile.`, 409);
   }
   if (mode === 'AUTOMATIC' && !profile.auto_execution_enabled) {

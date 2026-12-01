@@ -10,6 +10,7 @@ type DemoBalance = {
   unrealizedPnl: string;
   asset: string;
   lastUpdatedAt: string | null;
+  synchronizedAt?: string;
 };
 
 export function BinanceForm() {
@@ -39,6 +40,7 @@ export function BinanceForm() {
             environmentConfirmationRequired?: boolean;
             signedReadEnabled?: boolean;
             updatedAt?: string | null;
+            lastVerifiedAt?: string | null;
           };
           error?: string;
         };
@@ -48,9 +50,7 @@ export function BinanceForm() {
           setEnvironmentConfirmationRequired(body.data.environmentConfirmationRequired ?? false);
           setSignedReadEnabled(body.data.signedReadEnabled === true);
           setStorageReady(true);
-          if (body.data.updatedAt) {
-            setLastVerifiedAt(body.data.updatedAt);
-          }
+          setLastVerifiedAt(body.data.lastVerifiedAt ?? null);
         }
       })
       .catch((reason: unknown) => {
@@ -116,7 +116,7 @@ export function BinanceForm() {
 
   async function submit(event: FormEvent, action: 'save' | 'test' | 'remove') {
     event.preventDefault();
-    if (!storageReady || busy || (action === 'save' && !confirmed) || (action === 'test' && !signedReadEnabled)) return;
+    if (busy || (action === 'save' && !confirmed)) return;
     setBusy(true);
     setMessage('');
     setError('');
@@ -134,7 +134,7 @@ export function BinanceForm() {
         }),
       });
       const body = (await response.json()) as {
-        data?: { configured?: boolean; connected?: boolean; environment?: Environment };
+        data?: { configured?: boolean; connected?: boolean; environment?: Environment; lastVerifiedAt?: string };
         code?: string;
         error?: string;
       };
@@ -164,17 +164,32 @@ export function BinanceForm() {
         setApiKey('');
         setApiSecret('');
         setConfirmed(false);
-        setLastVerifiedAt(new Date().toISOString());
+        setLastVerifiedAt(null);
       }
       const label = environment === 'DEMO' ? 'Demo' : 'Live';
       if (action === 'test') {
         if (body.data?.connected !== true) throw new Error('Binance returned no account verification result.');
-        setLastVerifiedAt(new Date().toISOString());
-        setMessage(`✓ ${label} Binance account-read permission verified. Virtual balance accessible. No orders were placed.`);
+        setLastVerifiedAt(body.data.lastVerifiedAt ?? null);
+        setBalanceError('');
+        setMessage(`✓ ${label} Binance account-read permission verified. No orders were placed.`);
+        try {
+          const balanceResponse = await fetch('/api/binance/futures/balance?environment=DEMO', { cache: 'no-store' });
+          const balance = (await balanceResponse.json()) as { data?: DemoBalance; error?: string };
+          if (!balanceResponse.ok || !balance.data) {
+            throw new Error(balance.error ?? 'Binance Demo balance snapshot unavailable.');
+          }
+          setDemoBalance(balance.data);
+        } catch (reason) {
+          setDemoBalance(null);
+          setBalanceError(reason instanceof Error ? reason.message : 'Balance unavailable');
+        }
       } else if (action === 'remove') {
         setMessage(`${label} credentials removed.`);
       } else {
         setMessage(`${label} credentials encrypted and saved with AES-256-GCM.`);
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('smartexit-exchange-credential-synced'));
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Binance request failed.');
@@ -224,7 +239,7 @@ export function BinanceForm() {
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <span className="mono" style={{ fontWeight: 600, color: 'var(--accent)' }}>
-              BINANCE FUTURES DEMO &amp; TESTNET SANDBOX
+              BINANCE FUTURES DEMO SANDBOX
             </span>
             <span
               style={{
@@ -237,11 +252,11 @@ export function BinanceForm() {
                 color: configured ? '#166534' : 'var(--text-muted)',
               }}
             >
-              {configured
+              {!storageReady ? 'STATUS UNAVAILABLE' : configured
                 ? lastVerifiedAt
-                  ? '✓ CONNECTED & VERIFIED'
-                  : '● CONFIGURED'
-                : '○ NOT CONFIGURED'}
+                  ? 'ACCOUNT READ VERIFIED'
+                  : 'KEYS SAVED'
+                : 'NO CONFIRMED KEYS'}
             </span>
           </div>
           <p className="muted" style={{ margin: 0, fontSize: 13 }}>
@@ -279,7 +294,7 @@ export function BinanceForm() {
             }}
           >
             <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-              ○ <strong>Not Connected:</strong> No Binance Demo credentials are saved yet.
+              {storageReady ? 'No confirmed Binance Demo credentials are saved.' : 'Binance Demo credential status is unavailable.'}
             </span>
             <small className="muted">Enter API key and secret below to connect virtual sandbox</small>
           </div>
@@ -316,8 +331,8 @@ export function BinanceForm() {
             <div>
               <small className="muted" style={{ display: 'block', fontSize: 11 }}>POSITIONS &amp; SYNC</small>
               <span style={{ fontSize: 12, fontFamily: 'DM Mono', color: 'var(--text-muted)' }}>
-                {openPositionsCount !== null ? `${openPositionsCount} open · ` : ''}
-                {demoBalance.lastUpdatedAt ? new Date(demoBalance.lastUpdatedAt).toLocaleTimeString() : 'Live'}
+                {openPositionsCount !== null ? `${openPositionsCount} open` : 'Position count unavailable'}
+                {demoBalance.synchronizedAt ? ` · Balance read at ${new Date(demoBalance.synchronizedAt).toLocaleTimeString()}` : ''}
               </span>
             </div>
           </div>
@@ -339,7 +354,7 @@ export function BinanceForm() {
             </div>
             <p className="muted" style={{ margin: 0, fontSize: 13 }}>
               {balanceError
-                ? `Connection status: ${balanceError}`
+                ? `Balance unavailable: ${balanceError}`
                 : 'Awaiting balance synchronization from Binance Demo API. Click "Test Demo Account Access" below to request an instant connection check.'}
             </p>
           </div>
@@ -385,16 +400,12 @@ export function BinanceForm() {
             className={environmentConfirmationRequired ? 'scanner-warning' : 'muted'}
             role={environmentConfirmationRequired ? 'status' : undefined}
           >
-            {!storageReady
-              ? error
-                ? 'Credential entry is blocked.'
-                : 'Checking whether credential storage is available…'
-              : environmentConfirmationRequired
+            {environmentConfirmationRequired
               ? 'A legacy credential exists for Demo, but its original environment cannot be verified. Re-enter the matching Demo credential before using it.'
               : configured
               ? 'Demo credentials are encrypted and stored; secret values cannot be viewed.'
-              : 'No Demo credentials are saved yet.'}
-            {storageReady && ' Keep withdrawals disabled on the exchange API key.'}
+              : 'Enter your Binance Futures Demo API key and secret below. Virtual funds only.'}
+            {' Keep withdrawals disabled on the exchange API key.'}
           </p>
 
           {message && <p className="success" role="status">{message}</p>}
@@ -405,12 +416,12 @@ export function BinanceForm() {
             <input
               type="password"
               autoComplete="off"
-              disabled={busy || !storageReady}
+              disabled={busy}
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               minLength={20}
               maxLength={128}
-              placeholder="Paste Binance Futures Demo / Testnet API Key"
+              placeholder="Paste Binance Futures Demo API Key"
               required
             />
           </label>
@@ -419,12 +430,12 @@ export function BinanceForm() {
             <input
               autoComplete="new-password"
               type="password"
-              disabled={busy || !storageReady}
+              disabled={busy}
               value={apiSecret}
               onChange={(e) => setApiSecret(e.target.value)}
               minLength={20}
               maxLength={128}
-              placeholder="Paste Binance Futures Demo / Testnet API Secret"
+              placeholder="Paste Binance Futures Demo API Secret"
               required
             />
           </label>
@@ -432,17 +443,17 @@ export function BinanceForm() {
             <input
               type="checkbox"
               checked={confirmed}
-              disabled={busy || !storageReady}
+              disabled={busy}
               onChange={(event) => setConfirmed(event.target.checked)}
             />{' '}
             I confirm these keys were issued for Binance Demo / Virtual Funds.
           </label>
           <div className="links">
-            <button disabled={busy || !storageReady || !confirmed}>Save Encrypted Keys</button>
+            <button disabled={busy || !confirmed || !apiKey || !apiSecret}>Save Encrypted Keys</button>
             <button
               type="button"
               className="button-secondary"
-              disabled={busy || !storageReady || !configured || !signedReadEnabled}
+              disabled={busy || !configured}
               onClick={(event) => void submit(event, 'test')}
             >
               Test Demo Account Access

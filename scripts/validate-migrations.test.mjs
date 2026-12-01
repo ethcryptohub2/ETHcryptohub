@@ -85,7 +85,7 @@ test('local database verification is read-only and restricted to localhost', () 
     options = spawnOptions;
     return {
       status: 0,
-      stdout: `${JSON.stringify(EXPECTED_MIGRATIONS.map((name) => name.slice(0, 12)))}\n`,
+      stdout: `${JSON.stringify(EXPECTED_MIGRATIONS.map((name) => name.slice(0, name.indexOf('_'))))}\n`,
     };
   });
 
@@ -116,7 +116,7 @@ test('localhost ledger query normalizes MCP filename identities without changing
   const result = queryLocalMigrationStatus((command, args) => {
     assert.equal(command, 'psql');
     const sql = args.at(-1);
-    assert.match(sql, /substring\(name FROM '\^\(\[0-9\]\{12\}\)_'\)/);
+    assert.match(sql, /substring\(name FROM '\^\(\[0-9\]\{12,14\}\)_'\)/);
     assert.match(sql, /COALESCE\(substring/);
     assert.match(sql, /version::text/);
     assert.match(sql, /WHERE migration_version IN/);
@@ -126,6 +126,19 @@ test('localhost ledger query normalizes MCP filename identities without changing
   assert.equal(result.status, 'MISSING');
   assert.deepEqual(result.appliedVersions, ['202611100002']);
   assert.ok(result.missingVersions.includes('202611100003'));
+});
+
+test('migration validator accepts fourteen-digit timestamp migrations and checks exact versions', async () => {
+  await withDirectory(async (directory, verificationDirectory) => {
+    await writeExpectedFiles(directory, verificationDirectory);
+    const report = await validateMigrations(directory, verificationDirectory);
+    assert.equal(report.valid, true);
+    assert.ok(EXPECTED_MIGRATIONS.includes('20261130031500_notification_sound_default_on.sql'));
+    assert.deepEqual(EXPECTED_MIGRATIONS.map((name) => name.slice(0, name.indexOf('_'))).filter((version) => version.length === 14), [
+      '20261130031500', '20261130060000', '20261130233000', '20261201121919', '20261201143000',
+      '20261201150000',
+    ]);
+  });
 });
 
 test('migration validator rejects duplicate versions and malformed migration names', async () => {

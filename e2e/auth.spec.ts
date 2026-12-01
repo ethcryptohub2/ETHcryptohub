@@ -7,7 +7,7 @@ type Identity = {
   role: TestRole;
 };
 
-const defaultPreviewUrl = 'https://cryptohub-git-functional-staging-eth-cryptohub.vercel.app';
+const defaultPreviewUrl = process.env.SMARTEXIT_TEST_BASE_URL ?? 'https://smartexit-staging.onrender.com';
 
 function credentials(role: TestRole) {
   const prefix = role === 'admin' ? 'SMARTEXIT_ADMIN_TEST' : 'SMARTEXIT_USER_TEST';
@@ -44,9 +44,9 @@ async function openLoginPage(page: Page) {
     landedUrl.protocol !== 'https:' ||
     hostname === 'cryptohub.vercel.app' ||
     hostname === 'cryptohub.app' ||
-    !hostname.endsWith('.vercel.app')
+    (!hostname.endsWith('.vercel.app') && !hostname.endsWith('.onrender.com') && !hostname.endsWith('.code.run'))
   ) {
-    throw new Error('The configured target is not an HTTPS Vercel Preview. Production is not an E2E target.');
+    throw new Error('The configured target is not an HTTPS staging environment. Production is not an E2E target.');
   }
 
   const origin = landedUrl.origin;
@@ -65,14 +65,24 @@ async function openLoginPage(page: Page) {
 }
 
 async function submitLogin(page: Page, email: string, password: string) {
-  await page.locator('input[name="email"]').fill(email);
-  await page.locator('input[name="password"]').fill(password);
-  const responsePromise = page.waitForResponse((response) =>
-    response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === '/api/auth/login',
-  );
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  return responsePromise;
+  const emailInput = page.locator('input[name="email"]');
+  const passwordInput = page.locator('input[name="password"]');
+  const submitButton = page.getByRole('button', { name: 'Sign in' });
+
+  await emailInput.waitFor({ state: 'visible' });
+  await emailInput.fill(email);
+  await passwordInput.waitFor({ state: 'visible' });
+  await passwordInput.fill(password);
+  await expect(passwordInput).toHaveValue(password);
+
+  const [response] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api/auth/login',
+    ),
+    submitButton.click(),
+  ]);
+  return response;
 }
 
 async function getIdentity(page: Page, origin: string) {
@@ -88,7 +98,7 @@ async function signIn(page: Page, origin: string, role: TestRole) {
   const response = await submitLogin(page, account.email.toUpperCase(), account.password);
   expect(response.status()).toBe(200);
   await expect(page).toHaveURL(/\/dashboard(?:\?.*)?$/);
-  await expect(page.getByRole('heading', { name: 'Market intelligence dashboard.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Trading Dashboard/i })).toBeVisible();
 
   const identity = await getIdentity(page, origin);
   expect(identity.role).toBe(role);
@@ -97,6 +107,16 @@ async function signIn(page: Page, origin: string, role: TestRole) {
 }
 
 async function revokeSession(page: Page, origin: string) {
+  const hasSessionCookie = (await page.context().cookies(origin))
+    .some((cookie) => cookie.name === 'ethcryptohub_session');
+  if (!hasSessionCookie) {
+    const identityResponse = await page.request.get(`${origin}/api/auth/me`);
+    if (identityResponse.ok()) {
+      const identityBody = await identityResponse.json() as { data: Identity | null };
+      if (identityBody.data === null) return;
+    }
+  }
+
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const csrfResponse = await page.request.get(`${origin}/api/csrf`);
@@ -234,9 +254,13 @@ test('admin: login persists across refresh and logout invalidates the session', 
     expect(sessionCookie?.secure).toBe(true);
 
     await page.reload();
-    await expect(page.getByRole('heading', { name: 'Market intelligence dashboard.' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Trading Dashboard/i })).toBeVisible();
     expect((await getIdentity(page, origin)).role).toBe('admin');
 
+    const accountButton = page.getByLabel('Account');
+    if (await accountButton.isVisible()) {
+      await accountButton.click();
+    }
     const logoutButton = page.getByRole('button', { name: 'Log out' }).first();
     await expect(logoutButton).toBeVisible();
     await logoutButton.click();
@@ -253,7 +277,7 @@ test('admin: invalid password is rejected without creating a session', async ({ 
   const response = await submitLogin(page, account.email, 'invalid-e2e-password');
 
   expect(response.status()).toBe(401);
-  await expect(page.getByRole('alert')).toHaveText('Email or password is incorrect.');
+  await expect(page.locator('p[role="alert"]')).toHaveText('Email or password is incorrect.');
   expect((await page.context().cookies(origin))
     .some((cookie) => cookie.name === 'ethcryptohub_session')).toBe(false);
 });
@@ -261,8 +285,137 @@ test('admin: invalid password is rejected without creating a session', async ({ 
 test('admin: authorized account reaches the Admin dashboard and API', async ({ page }) => {
   await withSignedInPage(page, 'admin', async (origin) => {
     await page.goto(`${origin}/admin`, { waitUntil: 'domcontentloaded' });
-    await expect(page.getByRole('heading', { name: 'Command center.' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Admin Command Center/i })).toBeVisible();
     expect((await page.request.get(`${origin}/api/admin/users`)).status()).toBe(200);
+    const squarePage = await page.goto(`${origin}/admin/social-automation`, { waitUntil: 'domcontentloaded' });
+    expect(squarePage?.status()).toBe(200);
+    await expect(page.getByRole('heading', { name: 'Binance Square' })).toBeVisible();
+    expect((await page.request.get(`${origin}/api/admin/square/settings`)).status()).toBe(200);
+    expect((await page.request.get(`${origin}/api/admin/square/notifications`)).status()).toBe(200);
+  });
+});
+
+test('admin: explicit Render Demo reconciliation acceptance', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_RUN_DEMO_RECONCILIATION !== 'true');
+  test.setTimeout(120_000);
+  await withSignedInPage(page, 'admin', async (origin) => {
+    expect(origin).toBe('https://smartexit-staging.onrender.com');
+    const csrf = await page.request.get(`${origin}/api/csrf`);
+    expect(csrf.ok()).toBe(true);
+    const token = (await csrf.json()).data?.csrfToken;
+    expect(typeof token === 'string').toBe(true);
+    const response = await page.request.post(`${origin}/api/admin/trade-performance/reconcile`, {
+      headers: { Origin: origin, 'X-CSRF-Token': token },
+      data: { fullBackfill: false },
+      timeout: 75_000,
+    });
+    console.log(`Demo reconciliation HTTP ${response.status()}`);
+    expect(response.ok()).toBe(true);
+    const { data } = await response.json();
+    console.log(`Demo reconciliation ok=${data?.ok === true}, stale=${data?.isStale === true}, matched=${Number(data?.reconciledCount ?? 0)}`);
+    expect(data?.ok).toBe(true);
+    expect(data?.isStale).toBe(false);
+  });
+});
+
+test('admin: Staging reporting and maintenance acceptance', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  test.setTimeout(100_000);
+  await withSignedInPage(page, 'admin', async (origin) => {
+    expect(origin).toBe('https://smartexit-staging.onrender.com');
+    const report = await page.goto(`${origin}/admin/trade-performance`, { waitUntil: 'domcontentloaded' });
+    expect(report?.status()).toBe(200);
+    console.log('Admin report HTTP 200');
+    const csv = await page.request.get(`${origin}/api/admin/trade-performance/export?reportType=daily&dateFilter=LAST_7_DAYS`, { timeout: 20_000 });
+    expect(csv.status()).toBe(200);
+    expect((await csv.text()).split(/\r?\n/, 1)[0].includes('Closed Trades Missing Verified Financial Evidence')).toBe(true);
+    console.log('Daily CSV evidence header verified');
+    const csrf = await page.request.get(`${origin}/api/csrf`);
+    const token = (await csrf.json()).data?.csrfToken;
+    const reconcile = await page.request.post(`${origin}/api/admin/trade-performance/reconcile`, {
+      headers: { Origin: origin, 'X-CSRF-Token': token }, data: { fullBackfill: false },
+      timeout: 20_000,
+    });
+    expect(reconcile.status()).toBe(200);
+    const { data } = await reconcile.json();
+    expect(data?.ok).toBe(false);
+    expect(data?.staleReason).toBe('Financial reconciliation is paused for maintenance.');
+    console.log('Maintenance lock verified');
+  });
+});
+
+test('user: Staging reporting and scanner acceptance', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  await withSignedInPage(page, 'user', async (origin) => {
+    expect(origin).toBe('https://smartexit-staging.onrender.com');
+    expect((await page.request.get(`${origin}/api/admin/trade-performance/export?reportType=daily`)).status()).toBe(403);
+    const response = await page.goto(`${origin}/scanner`, { waitUntil: 'domcontentloaded' });
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole('tab', { name: /Standard Signals/i })).toHaveAttribute('aria-selected', 'true');
+    const highRisk = page.getByRole('tab', { name: /High-Risk Scalping/i });
+    await highRisk.click();
+    await expect(highRisk).toHaveAttribute('aria-selected', 'true');
+  });
+});
+
+test('user: Staging NEW counter response acceptance', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  await withSignedInPage(page, 'user', async (origin) => {
+    expect(origin).toBe('https://smartexit-staging.onrender.com');
+    const response = await page.request.get(`${origin}/api/notifications/seen`);
+    expect(response.status()).toBe(200);
+    const { unseenCount, unseenSignals } = await response.json();
+    expect(Number.isSafeInteger(unseenCount) && unseenCount >= 0).toBe(true);
+    expect(Array.isArray(unseenSignals)).toBe(true);
+    const ids = unseenSignals.map((entry: { signal_id: number | string }) => String(entry.signal_id));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.length).toBe(Math.min(20, unseenCount));
+  });
+});
+
+test('user: Staging notification siren and acknowledgement browser fixture', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  await withSignedInPage(page, 'user', async (origin, identity) => {
+    expect(origin).toBe('https://smartexit-staging.onrender.com');
+    await page.addInitScript(({ userId }) => {
+      localStorage.setItem('ethcryptohub-notification-preferences', JSON.stringify({
+        userId, master_enabled: true, sound_enabled: true, high_risk_strategy_enabled: true, ringtone: 'custom-mp3',
+      }));
+      localStorage.removeItem('ethcryptohub-active-alarm');
+      HTMLMediaElement.prototype.play = function () {
+        if (this.src.endsWith('/audio/alarm_tone.mp3')) sessionStorage.setItem('fixture-siren-requested', 'yes');
+        return Promise.resolve();
+      };
+    }, { userId: identity.id });
+    let acknowledged = false;
+    const fixture = {
+      id: 987001, signal_id: 987001, symbol: 'FIXTUREUSDT', side: 'LONG', scanner_type: 'HIGH_RISK',
+      created_at: new Date().toISOString(), generated_at: new Date().toISOString(),
+    };
+    await page.route('**/api/notifications/seen', async (route) => {
+      if (route.request().method() === 'POST') {
+        expect(route.request().postDataJSON().signalId).toBe(fixture.signal_id);
+        acknowledged = true;
+        return route.fulfill({ json: { ok: true } });
+      }
+      return route.fulfill({ json: {
+        unseenCount: acknowledged ? 0 : 1, unseenSignals: acknowledged ? [] : [fixture],
+      } });
+    });
+    await page.route('**/api/notifications/stream', (route) =>
+      route.fulfill({ contentType: 'text/event-stream', body: ': fixture heartbeat\n\n' }));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const popup = page.getByRole('alertdialog', { name: /FIXTUREUSDT/i });
+    await expect(popup).toBeVisible();
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('fixture-siren-requested'))).toBe('yes');
+    await popup.getByRole('button', { name: 'Dismiss signal notification' }).click();
+    await expect(popup).toHaveCount(0);
+    expect(acknowledged).toBe(true);
+    // Clear browser dedup state. The fixture server must still suppress the acknowledged signal.
+    await page.evaluate(() => sessionStorage.clear());
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(popup).toHaveCount(0);
+    expect(await page.evaluate(() => sessionStorage.getItem('fixture-siren-requested'))).toBeNull();
   });
 });
 
@@ -276,9 +429,13 @@ test('user: login persists across refresh and logout invalidates the session', a
     expect(sessionCookie?.secure).toBe(true);
 
     await page.reload();
-    await expect(page.getByRole('heading', { name: 'Market intelligence dashboard.' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Trading Dashboard/i })).toBeVisible();
     expect((await getIdentity(page, origin)).role).toBe('user');
 
+    const accountButton = page.getByLabel('Account');
+    if (await accountButton.isVisible()) {
+      await accountButton.click();
+    }
     const logoutButton = page.getByRole('button', { name: 'Log out' }).first();
     await expect(logoutButton).toBeVisible();
     await logoutButton.click();
@@ -294,6 +451,10 @@ test('user: Admin routes and APIs reject the non-admin account', async ({ page }
     await page.goto(`${origin}/admin`, { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/dashboard(?:\?.*)?$/);
     expect((await page.request.get(`${origin}/api/admin/users`)).status()).toBe(403);
+    expect((await page.request.get(`${origin}/api/admin/square/settings`)).status()).toBe(403);
+    expect((await page.request.get(`${origin}/api/admin/square/notifications`)).status()).toBe(403);
+    await page.goto(`${origin}/admin/social-automation`, { waitUntil: 'domcontentloaded' });
+    await expect(page).toHaveURL(/\/dashboard(?:\?.*)?$/);
   });
 });
 

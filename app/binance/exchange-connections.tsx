@@ -9,6 +9,10 @@ type EnvironmentOption = {
   supported: boolean;
   available: boolean;
   customerTradingReady: boolean;
+  configured?: boolean;
+  configuredAccounts?: number;
+  lastVerifiedAt?: string | null;
+  userAutoTradeEnabled?: boolean;
 };
 type ExchangeOption = { exchange: string; name: string; environments: EnvironmentOption[] };
 type CredentialStatus = {
@@ -18,6 +22,27 @@ type CredentialStatus = {
   lastVerifiedAt: string | null;
   updatedAt: string | null;
 };
+
+function getExchangeBadge(status?: { configured?: boolean; lastVerifiedAt?: string | null }) {
+  if (status?.configured && status.lastVerifiedAt) {
+    return { label: 'ACCOUNT READ VERIFIED', color: '#15803d', bg: '#f0fdf4' };
+  }
+  const label = !status ? 'STATUS UNAVAILABLE' :
+    status.configured ? 'KEYS SAVED' : 'NO CONFIRMED KEYS';
+  return { label, color: 'var(--text-muted)', bg: 'var(--surface-raised)' };
+}
+
+const sandboxProviders = [
+  { id: 'BINANCE', name: 'Binance', environment: 'DEMO' },
+  { id: 'BYBIT', name: 'Bybit', environment: 'DEMO' },
+  { id: 'OKX', name: 'OKX', environment: 'DEMO' },
+  { id: 'BITGET', name: 'Bitget', environment: 'DEMO' },
+  { id: 'GATE', name: 'Gate.io', environment: 'TESTNET' },
+] as const;
+
+function sandboxEnvironment(exchange: ExchangeOption) {
+  return exchange.environments.find((environment) => environment.environment === (exchange.exchange === 'GATE' ? 'TESTNET' : 'DEMO'));
+}
 
 async function getCsrfToken() {
   const response = await fetch('/api/csrf', { cache: 'no-store' });
@@ -67,6 +92,8 @@ function GenericExchangeCredentials({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+
+  const badgeInfo = getExchangeBadge(status ?? undefined);
 
   useEffect(() => {
     let active = true;
@@ -125,6 +152,9 @@ function GenericExchangeCredentials({
             ? `${name} ${environment} credentials removed.`
             : `${name} ${environment} credentials encrypted and saved with AES-256-GCM.`,
       );
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('smartexit-exchange-credential-synced'));
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : `${name} ${environment} request failed.`);
     } finally {
@@ -159,20 +189,16 @@ function GenericExchangeCredentials({
               fontSize: 11,
               fontWeight: 600,
               fontFamily: 'DM Mono',
-              backgroundColor: status?.configured ? '#f0fdf4' : 'var(--surface-raised)',
-              color: status?.configured ? '#166534' : 'var(--text-muted)',
+              backgroundColor: badgeInfo.bg,
+              color: badgeInfo.color,
             }}
           >
-            {status?.configured
-              ? status.lastVerifiedAt
-                ? '✓ CONNECTED & VERIFIED'
-                : '● CONFIGURED'
-              : '○ NOT CONFIGURED'}
+            {badgeInfo.label}
           </span>
         </div>
         <h3 style={{ margin: '4px 0 0' }}>{name} {environment} API Configuration</h3>
         <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-          {status?.configured
+          {!status ? 'Credential status is unavailable until the account check completes.' : status.configured
             ? `Configured ${status.maskedApiKey ?? ''} · ${status.lastVerifiedAt ? `Last verified ${new Date(status.lastVerifiedAt).toLocaleString()}` : 'Not tested yet'}`
             : status?.environmentConfirmationRequired
               ? `A legacy credential exists. Re-enter a dedicated ${name} ${environment} key before connecting.`
@@ -193,6 +219,7 @@ function GenericExchangeCredentials({
       <label>
         {name} {environment} API Key
         <input
+          type="password"
           autoComplete="off"
           value={apiKey}
           minLength={8}
@@ -263,71 +290,71 @@ function GenericExchangeCredentials({
 }
 
 export function ExchangeConnections() {
-  const [exchanges, setExchanges] = useState<ExchangeOption[]>([
-    {
-      exchange: 'BINANCE',
-      name: 'Binance',
-      environments: [
-        { environment: 'DEMO', enabled: true, supported: true, available: true, customerTradingReady: true },
-        { environment: 'LIVE', enabled: false, supported: true, available: false, customerTradingReady: false },
-      ],
-    },
-    { exchange: 'BYBIT', name: 'Bybit', environments: [{ environment: 'DEMO', enabled: true, supported: true, available: true, customerTradingReady: true }] },
-    { exchange: 'OKX', name: 'OKX', environments: [{ environment: 'DEMO', enabled: true, supported: true, available: true, customerTradingReady: true }] },
-    { exchange: 'BITGET', name: 'Bitget', environments: [{ environment: 'DEMO', enabled: true, supported: true, available: true, customerTradingReady: true }] },
-    { exchange: 'GATE', name: 'Gate.io', environments: [{ environment: 'TESTNET', enabled: true, supported: true, available: true, customerTradingReady: true }] },
-  ]);
-  const [selected, setSelected] = useState('BINANCE');
+  const [exchanges, setExchanges] = useState<ExchangeOption[]>([]);
+  const [selected, setSelected] = useState<(typeof sandboxProviders)[number]['id']>('BINANCE');
   const [error, setError] = useState('');
   const [activeMode, setActiveMode] = useState<'demo' | 'live'>('demo');
-  const [exchangeSwitches, setExchangeSwitches] = useState<Record<string, boolean>>(() => {
-    if (typeof window === 'undefined') {
-      return { BINANCE: true, BYBIT: true, OKX: false, BITGET: false, GATE: true };
-    }
-    try {
-      const stored = window.localStorage.getItem('smartexit_exchange_switches');
-      if (stored) return JSON.parse(stored);
-    } catch {}
-    return { BINANCE: true, BYBIT: true, OKX: false, BITGET: false, GATE: true };
-  });
+  const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
 
-  const toggleExchangeSwitch = (exchangeId: string) => {
-    setExchangeSwitches((prev) => {
-      const next = { ...prev, [exchangeId]: !prev[exchangeId] };
-      try {
-        localStorage.setItem('smartexit_exchange_switches', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-  };
+  async function toggleExchangeSwitch(exchange: string, environment: 'DEMO' | 'TESTNET', currentValue: boolean | undefined) {
+    if (pendingSwitch || currentValue === undefined) return;
+    setPendingSwitch(exchange);
+    try {
+      const csrfToken = await getCsrfToken();
+      const response = await fetch('/api/exchanges', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ exchange, environment, enabled: !currentValue }),
+      });
+      const body = (await response.json()) as { data?: { autoTradeEnabled?: boolean }; error?: string };
+      const saved = body.data?.autoTradeEnabled;
+      if (!response.ok || typeof saved !== 'boolean') {
+        throw new Error(body.error ?? 'Could not save the automatic execution preference.');
+      }
+      setExchanges((providers) => providers.map((provider) => provider.exchange !== exchange ? provider : {
+        ...provider,
+        environments: provider.environments.map((option) => option.environment !== environment ? option : {
+          ...option,
+          userAutoTradeEnabled: saved,
+        }),
+      }));
+      setError('');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not save the automatic execution preference.');
+    } finally {
+      setPendingSwitch(null);
+    }
+  }
 
   useEffect(() => {
-    let active = true;
-    void fetch('/api/exchanges', { cache: 'no-store' })
-      .then(async (response) => {
+    const controller = new AbortController();
+    async function readProviders() {
+      try {
+        const response = await fetch('/api/exchanges', { cache: 'no-store', signal: controller.signal });
         const body = (await response.json()) as { data?: ExchangeOption[]; error?: string };
-        const providerList = body.data;
-        if (!response.ok || !providerList) throw new Error(body.error ?? 'Exchange list unavailable.');
-        if (active) {
-          setExchanges(providerList);
-          setSelected((previous) =>
-            providerList.some((item) => item.exchange === previous) ? previous : 'BINANCE',
-          );
+        if (!response.ok || !body.data) throw new Error(body.error ?? 'Exchange list unavailable.');
+        if (!controller.signal.aborted) {
+          setExchanges(body.data);
           setError('');
         }
-      })
-      .catch((reason: unknown) => {
-        if (active) setError(reason instanceof Error ? reason.message : 'Exchange list unavailable.');
-      });
+      } catch (reason) {
+        if (!controller.signal.aborted) {
+          setExchanges([]);
+          setError(reason instanceof Error ? reason.message : 'Exchange list unavailable.');
+        }
+      }
+    }
+    const handleCredentialSync = () => { void readProviders(); };
+    handleCredentialSync();
+    window.addEventListener('smartexit-exchange-credential-synced', handleCredentialSync);
     return () => {
-      active = false;
+      controller.abort();
+      window.removeEventListener('smartexit-exchange-credential-synced', handleCredentialSync);
     };
   }, []);
 
-  const chosen = exchanges.find((exchange) => exchange.exchange === selected);
-  const demo = chosen?.environments.find(
-    (environment) => environment.environment === 'DEMO' || environment.environment === 'TESTNET',
-  );
+  const environments = new Map(exchanges.map((exchange) => [exchange.exchange, sandboxEnvironment(exchange)] as const));
+  const chosen = sandboxProviders.find((exchange) => exchange.id === selected)!;
 
   return (
     <section className="stack">
@@ -364,7 +391,7 @@ export function ExchangeConnections() {
             </span>
           </div>
           <small className="muted" style={{ fontSize: 12 }}>
-            Execute directly on remote exchange Demo/Testnet APIs across 5 connected providers. Zero internal simulation.
+            Manage sandbox credentials and verify account access on supported providers.
           </small>
         </div>
 
@@ -408,24 +435,16 @@ export function ExchangeConnections() {
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
           <div>
-            <strong style={{ fontSize: 14, display: 'block' }}>Multi-Exchange Execution Switches</strong>
+            <strong style={{ fontSize: 14, display: 'block' }}>Automatic Execution Preferences</strong>
             <small className="muted" style={{ fontSize: 12 }}>
-              Enable or disable parallel execution independently for each exchange. Qualified signals fan out to ALL active destinations.
+              These saved preferences apply only when the provider and automatic execution are enabled by the platform.
             </small>
-          </div>
-          <div className="mono" style={{ fontSize: 11, background: 'var(--surface)', padding: '4px 10px', borderRadius: 6, border: '1px solid var(--surface-border)' }}>
-            Active: <strong style={{ color: 'var(--accent)' }}>{Object.values(exchangeSwitches).filter(Boolean).length} / 5</strong> · Aggregate Risk Cap: <strong>5.0%</strong>
           </div>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
-          {[
-            { id: 'BINANCE', name: 'Binance Futures Demo', env: 'DEMO' },
-            { id: 'BYBIT', name: 'Bybit Demo', env: 'DEMO' },
-            { id: 'OKX', name: 'OKX Demo', env: 'DEMO' },
-            { id: 'BITGET', name: 'Bitget Demo', env: 'DEMO' },
-            { id: 'GATE', name: 'Gate.io Futures', env: 'TESTNET' },
-          ].map((item) => {
-            const isEnabled = Boolean(exchangeSwitches[item.id]);
+          {sandboxProviders.map((item) => {
+            const preference = environments.get(item.id)?.userAutoTradeEnabled;
+            const isEnabled = preference === true;
             return (
               <div
                 key={item.id}
@@ -442,11 +461,14 @@ export function ExchangeConnections() {
               >
                 <div>
                   <strong style={{ fontSize: 12, display: 'block' }}>{item.id}</strong>
-                  <small className="muted" style={{ fontSize: 10 }}>{item.env}</small>
+                  <small className="muted" style={{ fontSize: 10 }}>{item.environment}</small>
                 </div>
                 <button
                   type="button"
-                  onClick={() => toggleExchangeSwitch(item.id)}
+                  aria-label={`${item.name} automatic execution preference`}
+                  aria-pressed={preference}
+                  disabled={pendingSwitch !== null || preference === undefined}
+                  onClick={() => void toggleExchangeSwitch(item.id, item.environment, preference)}
                   style={{
                     padding: '4px 8px',
                     fontSize: 10,
@@ -459,7 +481,7 @@ export function ExchangeConnections() {
                     color: isEnabled ? '#fff' : 'var(--text-muted)',
                   }}
                 >
-                  {isEnabled ? '● ON' : '○ OFF'}
+                  {pendingSwitch === item.id ? 'Saving…' : preference === undefined ? 'Unavailable' : isEnabled ? 'ON' : 'OFF'}
                 </button>
               </div>
             );
@@ -532,12 +554,16 @@ export function ExchangeConnections() {
       {activeMode !== 'live' && (
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>
-            {exchanges.map((exchange) => {
-              const isSelected = exchange.exchange === selected;
-              const isSupported = exchange.environments.some((env) => env.supported);
+            {sandboxProviders.map((exchange) => {
+              const isSelected = exchange.id === selected;
+              const envOption = environments.get(exchange.id);
+              const cardBadge = getExchangeBadge(envOption);
+              const tradeStatus = !envOption ? 'Provider status unavailable' :
+                envOption.available && envOption.customerTradingReady ? 'Provider enabled for customer trading' :
+                  'Customer trading unavailable';
               return (
                 <button
-                  key={exchange.exchange}
+                  key={exchange.id}
                   type="button"
                   className="card"
                   style={{
@@ -552,11 +578,11 @@ export function ExchangeConnections() {
                     gap: 6,
                     color: 'inherit',
                   }}
-                  onClick={() => setSelected(exchange.exchange)}
+                  onClick={() => setSelected(exchange.id)}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span className="mono" style={{ color: isSelected ? 'var(--accent)' : 'var(--text-muted)' }}>
-                      {exchange.exchange}
+                      {exchange.id}
                     </span>
                     <span
                       style={{
@@ -565,15 +591,15 @@ export function ExchangeConnections() {
                         fontSize: 10,
                         fontWeight: 600,
                         fontFamily: 'DM Mono',
-                        backgroundColor: isSupported ? '#f0fdf4' : 'var(--surface-raised)',
-                        color: isSupported ? '#166534' : 'var(--text-muted)',
+                        backgroundColor: cardBadge.bg,
+                        color: cardBadge.color,
                       }}
                     >
-                      {exchange.exchange === 'GATE' ? 'TESTNET READY' : 'DEMO READY'}
+                      {cardBadge.label}
                     </span>
                   </div>
                   <strong style={{ fontSize: 16 }}>{exchange.name}</strong>
-                  <small className="muted">USDⓈ-M Perpetual Futures</small>
+                  <small className="muted">{exchange.environment} · {tradeStatus}</small>
                 </button>
               );
             })}
@@ -584,22 +610,14 @@ export function ExchangeConnections() {
           {/* Selected Exchange Form */}
           {selected === 'BINANCE' ? (
             <BinanceForm />
-          ) : demo?.available ? (
+          ) : (
             <GenericExchangeCredentials
+              key={selected}
               exchange={selected}
-              name={chosen?.name ?? selected}
-              environment={(demo.environment as 'DEMO' | 'TESTNET') ?? 'DEMO'}
+              name={chosen.name}
+              environment={chosen.environment}
               requiresPassphrase={selected === 'OKX' || selected === 'BITGET'}
             />
-          ) : (
-            <div className="card" style={{ padding: '24px', textAlign: 'center' }}>
-              <h3 style={{ margin: '0 0 8px' }}>{chosen?.name} Configuration</h3>
-              <p className="muted" style={{ margin: 0 }}>
-                {demo?.supported
-                  ? 'This exchange adapter is available. Configure Demo or Testnet keys to begin authenticated exchange execution.'
-                  : 'Adapter implementation is ready. The administrator manages tenant activation.'}
-              </p>
-            </div>
           )}
         </>
       )}

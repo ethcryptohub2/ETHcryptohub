@@ -2,13 +2,14 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { LogoutButton } from './logout-button';
 import { PanelNotifications } from './panel-notifications';
 import { ThemeToggle } from './theme-toggle';
 import { Breadcrumbs } from './breadcrumbs';
+import { SignalPopupOverlay } from './signal-popup';
 
-type PanelUser = { role: 'user' | 'admin'; email: string } | null;
+type PanelUser = { id: number; role: 'user' | 'admin'; email: string } | null;
 type Subscription = {
   status: 'FREE_TRIAL' | 'PREMIUM_ACTIVE' | 'TRIAL_EXPIRED' | 'PREMIUM_EXPIRED';
   hasPremiumAccess: boolean;
@@ -37,6 +38,20 @@ function membershipLabel(subscription: Subscription) {
     label: `${isPremium ? 'Premium' : 'Free trial'} · ${remaining}`,
     className: isPremium ? days <= 7 ? 'is-expiring' : 'is-premium' : 'is-free',
     title: `${isPremium ? 'Premium access' : 'Free trial'} until ${new Date(expiry).toLocaleString()}.`,
+  };
+}
+
+function defaultEnvironmentLabel(): { text: string; title: string; isError?: boolean } {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+  if (supabaseUrl.includes('kafsdnzzjawikoavkhvm')) {
+    return {
+      text: 'Production · Mumbai',
+      title: 'Production Cluster: Mumbai (bom1) · Connected to Supabase ap-south-1',
+    };
+  }
+  return {
+    text: 'Staging · Sydney',
+    title: 'Staging Preview: Sydney (ap-southeast-2) · Connected to Supabase ghecpkpaxbrvehquhzkr',
   };
 }
 
@@ -129,6 +144,7 @@ export function PanelNavigation() {
   const [user, setUser] = useState<PanelUser>(null);
   const [newsUnread, setNewsUnread] = useState(0);
   const [signalUnread, setSignalUnread] = useState(0);
+  const [newSignalCount, setNewSignalCount] = useState(0);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [subscriptionUnavailable, setSubscriptionUnavailable] = useState(false);
   const [openPanel, setOpenPanel] = useState<HeaderPanel | null>(null);
@@ -146,6 +162,45 @@ export function PanelNavigation() {
   const notificationTrigger = useRef<HTMLButtonElement>(null);
   const menuOpen = openPanel === 'navigation';
   const unread = newsUnread + signalUnread;
+  const [envLabel, setEnvLabel] = useState<{ text: string; title: string; isError?: boolean }>(defaultEnvironmentLabel);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/environment', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error || 'Server environment validation failed');
+        }
+        return res.json() as Promise<{ ok: boolean; label?: string; status?: string; region?: string; projectRef?: string; error?: string }>;
+      })
+      .then((data) => {
+        if (!active) return;
+        if (data.ok && data.label) {
+          setEnvLabel({
+            text: data.label,
+            title: `Verified Server Environment: ${data.status} · Region: ${data.region || 'default'} · Project: ${data.projectRef || 'connected'}`,
+          });
+        } else {
+          setEnvLabel({
+            text: 'Config Inconsistent (Fail-Closed)',
+            title: data.error || 'Environment mismatch detected by server-side safety checks',
+            isError: true,
+          });
+        }
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setEnvLabel({
+          text: 'Config Inconsistent (Fail-Closed)',
+          title: err instanceof Error ? err.message : 'Environment probe rejected',
+          isError: true,
+        });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const sidebarCollapsed = useSyncExternalStore(
     subscribeToSidebar,
     getSidebarSnapshot,
@@ -158,6 +213,9 @@ export function PanelNavigation() {
     pathname.startsWith('/scanner') ||
     pathname.startsWith('/signals') ||
     pathname.startsWith('/positions') ||
+    pathname.startsWith('/trades') ||
+    pathname.startsWith('/notifications') ||
+    pathname.startsWith('/profile') ||
     pathname.startsWith('/news') ||
     pathname.startsWith('/settings') ||
     pathname.startsWith('/binance') ||
@@ -236,6 +294,11 @@ export function PanelNavigation() {
     };
     window.addEventListener('news-unread-count', updateUnread);
     return () => window.removeEventListener('news-unread-count', updateUnread);
+  }, []);
+
+  // Track NEW signal count for the scanner badge (driven by SignalPopupOverlay callbacks)
+  const handlePopupSignalCountChange = useCallback((count: number) => {
+    setNewSignalCount(count);
   }, []);
 
   // Dismiss any open popovers on route or query/tab change
@@ -332,26 +395,16 @@ export function PanelNavigation() {
   const userSections: NavigationSection[] = [
     {
       id: 'intelligence',
-      title: 'Market Intelligence',
+      title: 'Trading',
       icon: 'scanner',
       items: [
-        { href: '/scanner', label: 'Live Signals', icon: 'scanner' },
-        { href: '/scanner?tab=scalping', label: 'High-Risk Scalping', icon: 'scalping' },
-        { href: '/scanner?tab=alpha', label: 'Alpha Intelligence', icon: 'activity' },
-        { href: '/scanner/history', label: 'Signal History', icon: 'history' },
-        { href: '/scanner/performance', label: 'Performance Analytics', icon: 'performance' },
-        { href: '/intelligence', label: 'Research Workspace', icon: 'activity' },
-        { href: '/news', label: 'Crypto News', icon: 'news', badge: newsUnread > 0 ? (newsUnread > 99 ? '99+' : newsUnread) : undefined },
-      ],
-    },
-    {
-      id: 'trading',
-      title: 'Trading & Execution',
-      icon: 'positions',
-      items: [
-        { href: '/dashboard', label: 'Dashboard Overview', icon: 'overview' },
-        { href: '/positions', label: 'Open Positions', icon: 'positions' },
-        { href: '/binance', label: 'Exchange API Setup', icon: 'exchange' },
+        { href: '/dashboard', label: 'Dashboard', icon: 'overview' },
+        { href: '/scanner', label: 'Market Scanner', icon: 'scanner', badge: newSignalCount > 0 ? (newSignalCount > 99 ? '99+' : newSignalCount) : undefined },
+        { href: '/positions', label: 'Active Trades', icon: 'positions' },
+        { href: '/trades', label: 'Trade History', icon: 'history' },
+        { href: '/binance', label: 'Exchange Connections', icon: 'exchange' },
+        { href: '/settings#trading-settings', label: 'Trading Settings', icon: 'settings' },
+        { href: '/notifications', label: 'Notifications', icon: 'news', badge: signalUnread > 0 ? (signalUnread > 99 ? '99+' : signalUnread) : undefined },
       ],
     },
     {
@@ -359,7 +412,7 @@ export function PanelNavigation() {
       title: 'Account',
       icon: 'settings',
       items: [
-        { href: '/settings', label: 'Account Settings', icon: 'settings' },
+        { href: '/profile', label: 'Profile', icon: 'settings' },
       ],
     },
   ];
@@ -371,6 +424,7 @@ export function PanelNavigation() {
       icon: 'system',
       items: [
         { href: '/admin', label: 'Command Center', icon: 'overview' },
+        { href: '/admin/trade-performance', label: 'Trade Performance Report', icon: 'performance' },
         { href: '/admin/exchanges', label: 'Exchange Control', icon: 'exchange' },
         { href: '/admin/exchanges/testing', label: 'Demo Testing Lab', icon: 'exchange' },
         { href: '/admin/intelligence', label: 'Feed & Exchange Readiness', icon: 'activity' },
@@ -449,6 +503,10 @@ export function PanelNavigation() {
 
   return (
     <>
+      {/* Instant Signal Popup Overlay — appears on any panel page for new signals */}
+      {user && (
+        <SignalPopupOverlay key={user.id} userId={user.id} onNewSignalCount={handlePopupSignalCountChange} />
+      )}
       {menuOpen && (
         <button
           className="panel-navigation-backdrop"
@@ -541,9 +599,9 @@ export function PanelNavigation() {
         </div>
 
         <div className="panel-topbar-actions">
-          <div className="system-status-pill" title="Production Cluster: Mumbai (bom1) · Connected to Supabase ap-south-1">
-            <span className="system-status-dot is-online" />
-            <span className="system-status-text">Production · Mumbai</span>
+          <div className={`system-status-pill ${envLabel.isError ? 'is-error' : ''}`} title={envLabel.title} suppressHydrationWarning>
+            <span className={`system-status-dot ${envLabel.isError ? 'is-offline' : 'is-online'}`} />
+            <span className="system-status-text" suppressHydrationWarning>{envLabel.text}</span>
           </div>
 
           <ThemeToggle />

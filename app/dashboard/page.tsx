@@ -6,10 +6,9 @@ import { getSubscriptionEntitlement } from '../../lib/subscriptions';
 import { SubscriptionPanel } from '../subscription-panel';
 import { FuturesBalanceCard } from './futures-balance-card';
 import { isCredentialEncryptionConfigured } from '../../lib/binance-credentials';
+import { isBinanceBalanceReadAllowed, isStagingDemoTarget } from '../../lib/binance-demo-access';
 
 export const dynamic = 'force-dynamic';
-
-const DEFAULT_TRIAL_EXPIRY = '2026-12-31T23:59:59.000Z';
 
 export default async function DashboardPage() {
   let user;
@@ -24,12 +23,7 @@ export default async function DashboardPage() {
   try {
     subscription = await getSubscriptionEntitlement(user.id, { reconcile: false });
   } catch {
-    subscription = {
-      status: 'FREE_TRIAL' as const,
-      hasPremiumAccess: true,
-      trialExpiresAt: DEFAULT_TRIAL_EXPIRY,
-      premiumExpiresAt: null,
-    };
+    subscription = null;
   }
 
   return (
@@ -81,18 +75,26 @@ export default async function DashboardPage() {
         <article className="card">
           <p className="mono">MEMBERSHIP ACCESS</p>
           <h2 style={{ margin: '8px 0', fontSize: 20 }}>
-            {subscription.status === 'PREMIUM_ACTIVE' ? 'Premium Active' : 'Free Trial Active'}
+            {subscription?.status === 'PREMIUM_ACTIVE' ? 'Premium Active' :
+              subscription?.status === 'FREE_TRIAL' ? 'Free Trial Active' :
+              subscription?.status === 'TRIAL_EXPIRED' ? 'Free Trial Expired' :
+              subscription?.status === 'PREMIUM_EXPIRED' ? 'Premium Expired' : 'Membership Status Unavailable'}
           </h2>
           <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-            Full access to real-time signals, high-risk scalping feeds, and automated notifications.
+            {subscription?.hasPremiumAccess ? 'Your membership includes market signals and trading alerts.' :
+              'An active trial or subscription is required for market signals.'}
           </p>
         </article>
 
         <article className="card">
           <p className="mono">INFRASTRUCTURE REGION</p>
-          <h2 style={{ margin: '8px 0', fontSize: 20 }}>Mumbai (ap-south-1)</h2>
+          <h2 style={{ margin: '8px 0', fontSize: 20 }}>
+            {isStagingDemoTarget() ? 'Staging · Sydney (ap-southeast-2)' : 'Primary Cloud Region'}
+          </h2>
           <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-            Vercel bom1 edge network connected directly to primary Supabase cluster.
+            {isStagingDemoTarget()
+              ? 'Render web frontend integrated with persistent Northflank London market scanner & Demo engine, backed by isolated Staging Supabase.'
+              : 'Connected directly to isolated primary Supabase cluster and market-data engine.'}
           </p>
         </article>
       </section>
@@ -118,14 +120,14 @@ export default async function DashboardPage() {
 
       {/* Balance Card */}
       <FuturesBalanceCard
-        signedReadEnabled={process.env.SMARTEXIT_BINANCE_BALANCE_READ_ENABLED === 'true' && isCredentialEncryptionConfigured()}
+        signedReadEnabled={isBinanceBalanceReadAllowed('DEMO') && isCredentialEncryptionConfigured()}
       />
 
       {/* Subscription Panel */}
       <SubscriptionPanel />
 
       {/* Notifications */}
-      {subscription.hasPremiumAccess ? (
+      {subscription?.hasPremiumAccess ? (
         <NotificationsCenter />
       ) : (
         <section id="notifications" className="card stack">

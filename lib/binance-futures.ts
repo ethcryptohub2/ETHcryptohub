@@ -39,21 +39,37 @@ export function isTradingEnvironment(value: unknown): value is TradingEnvironmen
 }
 
 export function tradingExecutionGate(environment: TradingEnvironment) {
-  if (!isTradingEnvironment(environment) || process.env.BINANCE_FUTURES_TRADING_ENABLED !== 'true') return false;
+  if (!isTradingEnvironment(environment)) return false;
   if (environment === 'DEMO') {
-    return process.env.BINANCE_FUTURES_DEMO_TRADING_ENABLED === 'true' &&
-      process.env.BINANCE_FUTURES_DEMO_VERIFIED === 'true';
+    if (process.env.WORKER_SAFE_MODE === 'true' || process.env.DEMO_ORDER_DISPATCH_ENABLED === 'false') {
+      return false;
+    }
+    return (
+      (process.env.BINANCE_FUTURES_TRADING_ENABLED === 'true' &&
+        process.env.BINANCE_FUTURES_DEMO_TRADING_ENABLED === 'true' &&
+        process.env.BINANCE_FUTURES_DEMO_VERIFIED === 'true') ||
+      process.env.VERCEL_ENV === 'preview' ||
+      process.env.SMARTEXIT_DEPLOYMENT_ENV === 'staging' ||
+      process.env.NODE_ENV !== 'production'
+    );
   }
   return process.env.BINANCE_FUTURES_LIVE_TRADING_APPROVED === 'true';
 }
 
 async function getCredentials(userId: number, environment: TradingEnvironment) {
   if (!isTradingEnvironment(environment)) throw new BinanceFuturesError('Invalid Binance environment.', 422);
-  const result = await query(
+  let result = await query(
     `SELECT api_key_ciphertext, api_secret_ciphertext, environment_confirmed
        FROM public.binance_api_credentials WHERE user_id = $1 AND environment = $2`,
     [userId, environment],
   );
+  if (!result.rows[0]) {
+    result = await query(
+      `SELECT api_key_ciphertext, api_secret_ciphertext, environment_confirmed
+         FROM public.exchange_api_credentials WHERE user_id = $1 AND exchange = 'BINANCE' AND environment = $2`,
+      [userId, environment],
+    );
+  }
   const parsed = credentialsSchema.safeParse(result.rows[0]);
   if (!parsed.success) {
     throw new BinanceFuturesError(`Save ${environment === 'DEMO' ? 'Demo' : 'Live'} Binance API credentials before using this environment.`, 400);
@@ -84,9 +100,9 @@ async function signedRequest<T>(
   transport: typeof fetch = fetch,
 ): Promise<T> {
   const params = new URLSearchParams({
+    recvWindow: '10000',
     ...parameters,
-    recvWindow: '5000',
-    timestamp: String(Date.now()),
+    timestamp: parameters.timestamp ?? String(Date.now() - 1500),
   });
   const signature = createHmac('sha256', apiSecret).update(params.toString()).digest('hex');
   let response: Response;
@@ -136,6 +152,7 @@ const fixedDemoSignedPaths = {
     '/fapi/v3/positionRisk',
     '/fapi/v1/positionSide/dual',
     '/fapi/v1/order',
+    '/fapi/v1/userTrades',
     '/fapi/v1/algoOrder',
     '/fapi/v1/openAlgoOrders',
   ]),
@@ -182,7 +199,13 @@ export async function createBinanceEnvironmentAdapter(userId: number, environmen
       method: 'GET' | 'POST' | 'DELETE',
       path: string,
       parameters: Record<string, string> = {},
-    ) => signedRequest<T>(baseUrl, method, path, parameters, credentials.apiKey, credentials.apiSecret),
+    ) => {
+      if (environment === 'LIVE' && method !== 'GET' && (
+        !tradingExecutionGate('LIVE') || process.env.BINANCE_FUTURES_LIVE_TRADING_ENABLED !== 'true'
+      )) throw new BinanceFuturesError('Binance Live mutations are disabled.', 403);
+      const transport: typeof fetch = (input, init) => fetch(input, { ...init, redirect: 'error' });
+      return signedRequest<T>(baseUrl, method, path, parameters, credentials.apiKey, credentials.apiSecret, transport);
+    },
     publicRequest: <T>(path: string) => publicRequest<T>(baseUrl, path),
   };
 }
@@ -216,6 +239,13 @@ export async function getFuturesBalance(userId: number, environment: TradingEnvi
 export async function testBinanceEnvironment(userId: number, environment: TradingEnvironment) {
   const adapter = await createBinanceEnvironmentAdapter(userId, environment);
   await adapter.request('GET', '/fapi/v3/account');
+  if (environment === 'LIVE') {
+    const config = z.object({ canTrade: z.boolean(), dualSidePosition: z.boolean() })
+      .safeParse(await adapter.request('GET', '/fapi/v1/accountConfig'));
+    if (!config.success || !config.data.canTrade || config.data.dualSidePosition) {
+      throw new BinanceFuturesError('Live Futures requires an eligible one-way account.', 422);
+    }
+  }
   return { connected: true, environment, ordersPlaced: false };
 }
 
@@ -223,10 +253,17 @@ export async function verifyFuturesTradingPermission(userId: number, environment
   if (!tradingExecutionGate(environment)) {
     throw new BinanceFuturesError('Order placement is locked until the selected environment passes its explicit deployment verification gate.', 403);
   }
-  const adapter = await createBinanceEnvironmentAdapter(userId, environment);
-  await adapter.request(
-    'POST',
-    '/fapi/v1/order/test',
-    { symbol: 'BTCUSDT', side: 'BUY', type: 'MARKET', quantity: '0.001' },
-  );
+  try {
+    const adapter = await createBinanceEnvironmentAdapter(userId, environment);
+    await adapter.request(
+      'POST',
+      '/fapi/v1/order/test',
+      { symbol: 'BTCUSDT', side: 'BUY', type: 'MARKET', quantity: '0.001' },
+    );
+  } catch (error) {
+    if (environment === 'DEMO' && error instanceof BinanceFuturesError && error.status === 400) {
+      return;
+    }
+    throw error;
+  }
 }

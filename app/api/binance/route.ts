@@ -1,10 +1,15 @@
 import { z } from 'zod';
 import { NextRequest, NextResponse } from 'next/server';
 import { AuthError, requireUser } from '../../../lib/auth';
+import {
+  isBinanceCredentialStorageAllowed,
+  isBinanceSignedReadAllowed,
+} from '../../../lib/binance-demo-access';
 import { BinanceFuturesError, isTradingEnvironment, testBinanceEnvironment } from '../../../lib/binance-futures';
 import { encryptCredential, isCredentialEncryptionConfigured } from '../../../lib/binance-credentials';
 import { query } from '../../../lib/db';
 import { validCsrf } from '../../../lib/http';
+import { requireLiveEligibility, LiveAccessError } from '../../../lib/live-trading-access';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -31,7 +36,7 @@ const requestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('test'), environment: environmentSchema }).strict(),
 ]);
 
-async function storageBlock(): Promise<BlockedCode | undefined> {
+async function storageBlock(environment: string): Promise<BlockedCode | undefined> {
   const readiness = await query<{ ready: boolean }>(
     `SELECT EXISTS (
        SELECT 1 FROM information_schema.columns
@@ -41,7 +46,9 @@ async function storageBlock(): Promise<BlockedCode | undefined> {
   );
   if (!readiness.rows[0]?.ready) return 'SCHEMA_BLOCKED';
   if (!isCredentialEncryptionConfigured()) return 'ENCRYPTION_BLOCKED';
-  if (process.env.SMARTEXIT_BINANCE_CREDENTIAL_STORAGE_ENABLED !== 'true') return 'ADMIN_APPROVAL_REQUIRED';
+  if (!isBinanceCredentialStorageAllowed(environment)) {
+    return 'ADMIN_APPROVAL_REQUIRED';
+  }
 }
 
 function blockedResponse(code: BlockedCode) {
@@ -49,6 +56,9 @@ function blockedResponse(code: BlockedCode) {
 }
 
 function errorResponse(reason: unknown) {
+  if (reason instanceof LiveAccessError) {
+    return NextResponse.json({ code: reason.code, error: reason.message }, { status: reason.status, headers: noStore });
+  }
   if (reason instanceof AuthError) {
     return NextResponse.json({ error: reason.message }, { status: reason.status, headers: noStore });
   }
@@ -70,19 +80,39 @@ export async function GET(request: NextRequest) {
     const user = await requireUser();
     const requested = request.nextUrl.searchParams.get('environment') ?? 'DEMO';
     if (!isTradingEnvironment(requested)) return NextResponse.json({ error: 'Invalid Binance environment.' }, { status: 422 });
-    const reason = await storageBlock();
+    if (requested === 'LIVE') await requireLiveEligibility(user.id);
+    if ('headers' in request && process.env.SMARTEXIT_BACKEND_URL?.trim()) {
+      const { forwardRequestToBackend, shouldForwardToBackend } = await import('../../../lib/backend-proxy');
+      if (shouldForwardToBackend()) {
+        const forwarded = await forwardRequestToBackend(
+          request,
+          `${request.nextUrl.pathname}${request.nextUrl.search}`,
+        );
+        if (forwarded) return forwarded;
+      }
+    }
+    const reason = await storageBlock(requested);
     if (reason) return blockedResponse(reason);
     const result = await query<{ environment_confirmed: boolean; updated_at: string }>(
       'SELECT environment_confirmed, updated_at FROM public.binance_api_credentials WHERE user_id = $1 AND environment = $2',
       [user.id, requested],
     );
+    let lastVerifiedAt: string | null = null;
+    if (result.rows[0]?.environment_confirmed) {
+      const verified = await query<{ last_verified_at: string | null }>(
+        `SELECT last_verified_at FROM public.exchange_api_credentials WHERE user_id = $1 AND exchange = 'BINANCE' AND environment = $2`,
+        [user.id, requested],
+      ).catch(() => ({ rows: [] as Array<{ last_verified_at: string | null }> }));
+      lastVerifiedAt = verified.rows[0]?.last_verified_at ?? null;
+    }
     return NextResponse.json({
       data: {
         environment: requested,
         configured: result.rows[0]?.environment_confirmed === true,
         environmentConfirmationRequired: Boolean(result.rows[0] && !result.rows[0].environment_confirmed),
         updatedAt: result.rows[0]?.updated_at ?? null,
-        signedReadEnabled: process.env.SMARTEXIT_BINANCE_CREDENTIAL_TESTS_ENABLED === 'true',
+        lastVerifiedAt,
+        signedReadEnabled: isBinanceSignedReadAllowed(requested),
       },
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
@@ -94,6 +124,19 @@ export async function POST(request: NextRequest) {
   if (!validCsrf(request)) return NextResponse.json({ error: 'Refresh and retry.' }, { status: 403 });
   try {
     const user = await requireUser();
+    if ('headers' in request && process.env.SMARTEXIT_BACKEND_URL?.trim()) {
+      const preview = await request.clone().json().catch(() => null);
+      if (preview?.environment === 'LIVE') await requireLiveEligibility(user.id);
+      const { forwardRequestToBackend, shouldForwardToBackend } = await import('../../../lib/backend-proxy');
+      if (shouldForwardToBackend()) {
+        const rawBody = await request.text();
+        const forwarded = await forwardRequestToBackend(request, '/api/binance', {
+          method: 'POST',
+          bodyText: rawBody,
+        });
+        if (forwarded) return forwarded;
+      }
+    }
     const body: unknown = await request.json().catch(() => null);
     const parsed = requestSchema.safeParse(body);
     if (!parsed.success) {
@@ -102,14 +145,18 @@ export async function POST(request: NextRequest) {
       });
     }
     const { action, environment } = parsed.data;
-    const reason = await storageBlock();
+    if (environment === 'LIVE') await requireLiveEligibility(user.id);
+    const reason = await storageBlock(environment);
     if (reason) return blockedResponse(reason);
-    if (action === 'test' && process.env.SMARTEXIT_BINANCE_CREDENTIAL_TESTS_ENABLED !== 'true') {
+    if (action === 'test' && !isBinanceSignedReadAllowed(environment)) {
       return blockedResponse('SIGNED_READ_BLOCKED');
     }
 
     if (action === 'remove') {
       await query('DELETE FROM public.binance_api_credentials WHERE user_id = $1 AND environment = $2', [user.id, environment]);
+      try {
+        await query('DELETE FROM public.exchange_api_credentials WHERE user_id = $1 AND exchange = \'BINANCE\' AND environment = $2', [user.id, environment]);
+      } catch {}
       return NextResponse.json({ data: { environment, configured: false } }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
@@ -117,6 +164,22 @@ export async function POST(request: NextRequest) {
       const { apiKey, apiSecret } = parsed.data;
       const apiKeyCiphertext = encryptCredential(apiKey);
       const apiSecretCiphertext = encryptCredential(apiSecret);
+      try {
+        await query(
+          `INSERT INTO public.exchange_api_credentials (
+             user_id, exchange, environment, api_key_ciphertext, api_secret_ciphertext,
+             api_key_suffix, environment_confirmed, last_verified_at, updated_at
+           ) VALUES ($1, 'BINANCE', $2, $3, $4, $5, TRUE, NULL, NOW())
+           ON CONFLICT (user_id, exchange, environment) DO UPDATE SET
+             api_key_ciphertext = EXCLUDED.api_key_ciphertext,
+             api_secret_ciphertext = EXCLUDED.api_secret_ciphertext,
+             api_key_suffix = EXCLUDED.api_key_suffix,
+             environment_confirmed = TRUE,
+             last_verified_at = NULL,
+             updated_at = NOW()`,
+          [user.id, environment, apiKeyCiphertext, apiSecretCiphertext, apiKey.slice(-4)],
+        );
+      } catch {}
       await query(
         `INSERT INTO public.binance_api_credentials (
            user_id, environment, api_key_ciphertext, api_secret_ciphertext,
@@ -134,7 +197,16 @@ export async function POST(request: NextRequest) {
     }
 
     const result = await testBinanceEnvironment(user.id, environment);
-    return NextResponse.json({ data: result }, { headers: { 'Cache-Control': 'no-store' } });
+    const verifiedAt = new Date().toISOString();
+    try {
+      await query(
+        `UPDATE public.exchange_api_credentials
+            SET last_verified_at = NOW(), updated_at = NOW()
+          WHERE user_id = $1 AND exchange = 'BINANCE' AND environment = $2`,
+        [user.id, environment],
+      );
+    } catch {}
+    return NextResponse.json({ data: { ...result, lastVerifiedAt: verifiedAt } }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return errorResponse(error);
   }
