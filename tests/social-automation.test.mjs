@@ -3,16 +3,16 @@ import assert from 'node:assert/strict';
 import {
   cashtagForSymbol,
   buildHashtags,
-} from '../../Ethcryptohub-square/lib/social-automation/hashtags.ts';
+} from '../lib/social-automation/hashtags.ts';
 import {
   directionAwareMovement,
   formatPrice,
   renderSquareTemplate,
-} from '../../Ethcryptohub-square/lib/social-automation/templates.ts';
+} from '../lib/social-automation/templates.ts';
 import {
   nextSquarePublishingWindow,
   normalizeSquarePublishingSchedule,
-} from '../../Ethcryptohub-square/lib/social-automation/schedule.ts';
+} from '../lib/social-automation/schedule.ts';
 
 test('cashtags use exchange suffix metadata without ambiguous stripping', () => {
   assert.equal(cashtagForSymbol('BTCUSDT'), '$BTC');

@@ -51,6 +51,7 @@ type Provider = {
 
 type FormState = Omit<Provider, 'id' | 'apiKeyMasked' | 'hasApiKey' | 'createdAt' | 'updatedAt' | 'usage'> & {
   apiKey: string; // plaintext, never stored; empty = keep existing
+  removeApiKey?: boolean;
 };
 
 type SupervisorSettingsInput = {
@@ -108,6 +109,7 @@ const DEFAULTS: FormState = {
   providerType: 'OPENAI',
   apiBaseUrl: 'https://api.openai.com/v1',
   apiKey: '',
+  removeApiKey: false,
   modelName: '',
   apiVersion: '',
   priority: 10,
@@ -301,8 +303,26 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
               ? '(not required for local Ollama)'
               : isEdit ? '(leave blank to keep existing)' : '*'}
           </span>
-          <input type="password" value={form.apiKey} onChange={(e) => set('apiKey', e.target.value)} placeholder={isEdit ? '•••• (keep existing key)' : 'sk-...'} autoComplete="new-password" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input type="password" value={form.apiKey} onChange={(e) => setForm((prev) => ({
+            ...prev,
+            apiKey: e.target.value,
+            removeApiKey: e.target.value ? false : prev.removeApiKey,
+          }))} placeholder={isEdit ? '•••• (keep existing key)' : 'sk-...'} autoComplete="new-password" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
           <span style={{ color: '#6b7280', fontSize: 11 }}>Encrypted at rest with AES-256-GCM. Never returned to browser. Local Ollama does not require a key.</span>
+          {isEdit && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-muted)', marginTop: 2 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(form.removeApiKey)}
+                onChange={(event) => setForm((prev) => ({
+                  ...prev,
+                  removeApiKey: event.target.checked,
+                  apiKey: event.target.checked ? '' : prev.apiKey,
+                }))}
+              />
+              Remove existing API key
+            </label>
+          )}
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
@@ -390,6 +410,19 @@ export function AdminAiControlCenter() {
     mode?: string;
     explanations?: string[];
     findings: { role: string; code: string }[];
+    signalReferences?: {
+      id: string;
+      symbol: string;
+      side: string;
+      timeframe: string;
+      eventType?: string;
+      createdAt?: string;
+    }[];
+    reportSections?: {
+      name: string;
+      status: 'AVAILABLE' | 'INCOMPLETE';
+      referenceCount: number;
+    }[];
   } | null>(null);
 
   const [runningAdvisory, setRunningAdvisory] = useState(false);
@@ -774,6 +807,57 @@ export function AdminAiControlCenter() {
               ))}</ul>
             ) : <p>No findings in the sample.</p>}
 
+            <h4>Structured advisory report</h4>
+            <p>
+              Deterministic evidence, advisory findings, and signal references are kept separate.
+            </p>
+            {advisory.reportSections?.length ? (
+              <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: 12 }}>
+                <thead>
+                  <tr>
+                    <th style={{ textAlign: 'left', borderBottom: '1px solid var(--surface-border)' }}>Section</th>
+                    <th style={{ textAlign: 'left', borderBottom: '1px solid var(--surface-border)' }}>Status</th>
+                    <th style={{ textAlign: 'right', borderBottom: '1px solid var(--surface-border)' }}>References</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {advisory.reportSections.map(section => (
+                    <tr key={section.name}>
+                      <td>{section.name}</td>
+                      <td>{section.status}</td>
+                      <td style={{ textAlign: 'right' }}>{section.referenceCount}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : null}
+            {advisory.signalReferences?.length ? (
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr>
+                    <th style={{ textAlign: 'left', borderBottom: '1px solid var(--surface-border)' }}>Signal</th>
+                    <th style={{ textAlign: 'left', borderBottom: '1px solid var(--surface-border)' }}>Symbol</th>
+                    <th style={{ textAlign: 'left', borderBottom: '1px solid var(--surface-border)' }}>Side</th>
+                    <th style={{ textAlign: 'left', borderBottom: '1px solid var(--surface-border)' }}>Timeframe</th>
+                    <th style={{ textAlign: 'left', borderBottom: '1px solid var(--surface-border)' }}>Event</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {advisory.signalReferences.map(signal => (
+                    <tr key={signal.id}>
+                      <td>{signal.id}</td>
+                      <td>{signal.symbol}</td>
+                      <td>{signal.side}</td>
+                      <td>{signal.timeframe}</td>
+                      <td>{signal.eventType ?? 'REFERENCE'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p>Signal references unavailable in this offline sample.</p>
+            )}
+
             {advisory.mode === 'AI_ASSISTED' &&
               advisory.explanations?.length ? (
                 <div>
@@ -905,6 +989,7 @@ export function AdminAiControlCenter() {
               providerType: editProvider.providerType,
               apiBaseUrl: editProvider.apiBaseUrl,
               apiKey: '',
+              removeApiKey: false,
               modelName: editProvider.modelName,
               apiVersion: editProvider.apiVersion,
               priority: editProvider.priority,

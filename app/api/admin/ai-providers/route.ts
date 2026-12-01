@@ -154,6 +154,39 @@ export async function GET() {
   }
 }
 
+export type AdvisorySignalReference = {
+  id: string;
+  symbol: string;
+  side: string;
+  timeframe: string;
+  eventType?: string;
+  createdAt?: string;
+};
+
+export type AdvisoryReportSection = {
+  name: string;
+  status: 'AVAILABLE' | 'INCOMPLETE';
+  referenceCount: number;
+};
+
+export function mapOfflineAdvisoryResponse(options: {
+  sampled: number;
+  mode: string;
+  findings: { role: string; code: string }[];
+  explanations: string[];
+  signalReferences: AdvisorySignalReference[];
+  reportSections: AdvisoryReportSection[];
+}) {
+  return {
+    mode: options.mode,
+    sampled: options.sampled,
+    findings: options.findings,
+    explanations: options.explanations,
+    signalReferences: options.signalReferences,
+    reportSections: options.reportSections,
+  };
+}
+
 async function loadOfflineAdvisory(inspect = createAdvisorySupervisor()) {
   const result = await query<{
     closed: number; verified: number; missing_fill: boolean; trailing_without_tp1: boolean; heartbeat: string | null; active_unverified: number;
@@ -192,6 +225,108 @@ async function loadOfflineAdvisory(inspect = createAdvisorySupervisor()) {
   const row = result.rows[0];
   if (!row) return null;
 
+  let marketSignalCount = 0;
+  let staleSignalCount = 0;
+  let marketAvailable = false;
+  let signalReferences: AdvisorySignalReference[] = [];
+
+  try {
+    const schema = await query<{ market: string | null; events: string | null }>(
+      `SELECT to_regclass('public.market_signals')::text AS market,
+              to_regclass('public.signal_events')::text AS events`,
+    );
+    if (schema.rows[0]?.market && schema.rows[0]?.events) {
+      const counts = await query<{ signal_count: number; stale_count: number }>(
+        `WITH recent AS (
+           SELECT id, symbol, side, timeframe, status, expires_at, entry_expires_at
+             FROM public.market_signals
+            ORDER BY generated_at DESC, id DESC
+            LIMIT 100
+         )
+         SELECT COUNT(*)::int AS signal_count,
+                COUNT(*) FILTER (
+                  WHERE COALESCE(entry_expires_at, expires_at) < NOW()
+                     OR status IN ('EXPIRED', 'MISSED', 'AMBIGUOUS', 'ENTRY_INVALIDATED')
+                )::int AS stale_count
+           FROM recent`,
+      );
+      const refs = await query<{
+        id: string;
+        symbol: string;
+        side: string;
+        timeframe: string;
+        event_type: string | null;
+        created_at: string | null;
+      }>(
+        `SELECT s.id::text AS id, s.symbol, s.side, s.timeframe,
+                e.event_type, e.event_timestamp AS created_at
+           FROM public.market_signals s
+           LEFT JOIN LATERAL (
+             SELECT event_type, event_timestamp
+               FROM public.signal_events
+              WHERE signal_id = s.id
+              ORDER BY event_timestamp DESC, id DESC
+              LIMIT 1
+           ) e ON TRUE
+          ORDER BY s.generated_at DESC, s.id DESC
+          LIMIT 20`,
+      );
+      marketSignalCount = Number(counts.rows[0]?.signal_count ?? 0);
+      staleSignalCount = Number(counts.rows[0]?.stale_count ?? 0);
+      marketAvailable = true;
+      signalReferences = refs.rows
+        .filter(ref => ref.id && ref.symbol && ref.side && ref.timeframe)
+        .map(ref => ({
+          id: ref.id,
+          symbol: ref.symbol,
+          side: ref.side,
+          timeframe: ref.timeframe,
+          eventType: ref.event_type ?? 'REFERENCE',
+          createdAt: ref.created_at ?? undefined,
+        }));
+    }
+  } catch (error) {
+    console.error('[ai-advisory-market-evidence unavailable]', {
+      errorType: error instanceof Error ? error.name : 'UnknownError',
+    });
+  }
+
+  let squareAvailable = false;
+  let squareQueued = 0;
+  let squareFailed = 0;
+  let squareUnknownOutcome = 0;
+  try {
+    const schema = await query<{ square_queue: string | null }>(
+      `SELECT to_regclass('public.square_post_queue')::text AS square_queue`,
+    );
+    if (schema.rows[0]?.square_queue) {
+      const square = await query<{
+        queued: number;
+        failed: number;
+        unknown_outcome: number;
+      }>(
+        `WITH recent AS (
+           SELECT status
+             FROM public.square_post_queue
+            ORDER BY created_at DESC, id DESC
+            LIMIT 100
+         )
+         SELECT COUNT(*)::int AS queued,
+                COUNT(*) FILTER (WHERE status = 'FAILED')::int AS failed,
+                COUNT(*) FILTER (WHERE status = 'UNKNOWN_SUBMISSION_OUTCOME')::int AS unknown_outcome
+           FROM recent`,
+      );
+      squareQueued = Number(square.rows[0]?.queued ?? 0);
+      squareFailed = Number(square.rows[0]?.failed ?? 0);
+      squareUnknownOutcome = Number(square.rows[0]?.unknown_outcome ?? 0);
+      squareAvailable = true;
+    }
+  } catch (error) {
+    console.error('[ai-advisory-square-evidence unavailable]', {
+      errorType: error instanceof Error ? error.name : 'UnknownError',
+    });
+  }
+
   const results = await Promise.all([
     inspect({
       kind: 'TRADE',
@@ -209,17 +344,94 @@ async function loadOfflineAdvisory(inspect = createAdvisorySupervisor()) {
     inspect({ kind: 'STRATEGY_REVIEW', environment: 'DEMO', verifiedTrades: row.verified, minimumSample: 20 }),
     inspect({ kind: 'WORKER_HEALTH', environment: 'DEMO', heartbeatMs: row.heartbeat ? Date.parse(row.heartbeat) : null,
       nowMs: Date.now(), maxAgeMs: 90_000 }),
+    ...(marketAvailable ? [inspect({
+      kind: 'MARKET_SIGNAL_REVIEW' as const,
+      environment: 'DEMO' as const,
+      signalCount: marketSignalCount,
+      staleSignalCount,
+      minimumSample: 1,
+    })] : []),
+    inspect({
+      kind: 'TRADE_LIFECYCLE_REVIEW',
+      environment: 'DEMO',
+      anomalousPositions: row.active_unverified,
+      minimumAnomalies: 0,
+    }),
+    inspect({
+      kind: 'REPORTING_REVIEW',
+      environment: 'DEMO',
+      reconciledTrades: row.verified,
+      closedTrades: row.closed,
+    }),
+    ...(squareAvailable ? [inspect({
+      kind: 'SQUARE_REVIEW' as const,
+      environment: 'DEMO' as const,
+      queued: squareQueued,
+      failed: squareFailed,
+      unknownOutcome: squareUnknownOutcome,
+    })] : []),
+    inspect({
+      kind: 'CONSOLIDATED_REVIEW',
+      environment: 'DEMO',
+      availableSections: [
+        row.closed >= 0,
+        row.active_unverified >= 0,
+        row.verified >= 0,
+        Boolean(row.heartbeat),
+        marketAvailable,
+        squareAvailable,
+        true,
+      ].filter(Boolean).length,
+      minimumSections: 7,
+    }),
   ]);
   const explanations = results.flatMap(
     result => result.explanation ? [result.explanation] : [],
   );
 
-  return {
+  const reportSections: AdvisoryReportSection[] = [
+    {
+      name: 'Trade and financial coverage',
+      status: 'AVAILABLE',
+      referenceCount: row.closed,
+    },
+    {
+      name: 'Strategy sample',
+      status: row.verified >= 20 ? 'AVAILABLE' : 'INCOMPLETE',
+      referenceCount: row.verified,
+    },
+    {
+      name: 'Worker heartbeat',
+      status: row.heartbeat ? 'AVAILABLE' : 'INCOMPLETE',
+      referenceCount: row.heartbeat ? 1 : 0,
+    },
+    {
+      name: 'Market signals',
+      status: marketAvailable ? 'AVAILABLE' : 'INCOMPLETE',
+      referenceCount: signalReferences.length,
+    },
+    {
+      name: 'Reporting reconciliation',
+      status: row.closed === row.verified ? 'AVAILABLE' : 'INCOMPLETE',
+      referenceCount: row.closed,
+    },
+    {
+      name: 'Square publishing',
+      status: squareAvailable && squareFailed === 0 && squareUnknownOutcome === 0
+        ? 'AVAILABLE'
+        : 'INCOMPLETE',
+      referenceCount: squareQueued,
+    },
+  ];
+
+  return mapOfflineAdvisoryResponse({
     mode: explanations.length ? 'AI_ASSISTED' : 'OFFLINE',
     sampled: row.closed,
     findings: results.flatMap(({ findings }) => findings),
     explanations,
-  };
+    signalReferences,
+    reportSections,
+  });
 }
 
 /** POST — create a new provider config */
@@ -376,7 +588,10 @@ export async function PATCH(request: NextRequest) {
     if (!await validCsrf(request)) return NextResponse.json({ error: 'Invalid CSRF' }, { status: 403, headers: noStore });
 
     const body = await request.json() as unknown;
-    const updateSchema = providerSchema.extend({ id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
+    const updateSchema = providerSchema.extend({
+      id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      removeApiKey: z.boolean().optional(),
+    });
     const parsed = updateSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: 'Validation failed', issues: parsed.error.flatten() }, { status: 400, headers: noStore });
@@ -406,14 +621,27 @@ export async function PATCH(request: NextRequest) {
 
     // Only update key if a new key was provided
     const hasNewKey = Boolean(data.apiKey);
+    const removeApiKey = data.removeApiKey === true;
+    if (hasNewKey && removeApiKey) {
+      return NextResponse.json(
+        { error: 'Provide a replacement key or remove the existing key, not both.' },
+        { status: 400, headers: noStore },
+      );
+    }
+    if (removeApiKey && data.enabled && data.providerType !== 'OLLAMA') {
+      return NextResponse.json(
+        { error: 'Disable the provider before removing its API key.' },
+        { status: 400, headers: noStore },
+      );
+    }
     if (data.enabled && data.providerType !== 'OLLAMA' &&
-        !hasNewKey && !current.rows[0]!.api_key_encrypted) {
+        !removeApiKey && !hasNewKey && !current.rows[0]!.api_key_encrypted) {
       return NextResponse.json(
         { error: 'An enabled provider requires an API key.' },
         { status: 400, headers: noStore },
       );
     }
-    if (current.rows[0]!.api_key_encrypted && !hasNewKey &&
+    if (current.rows[0]!.api_key_encrypted && !hasNewKey && !removeApiKey &&
         requiresNewProviderKey(
           current.rows[0]!.provider_type,
           current.rows[0]!.api_base_url,
@@ -425,8 +653,16 @@ export async function PATCH(request: NextRequest) {
         { status: 400, headers: noStore },
       );
     }
-    const encKey = hasNewKey ? encryptApiKey(data.apiKey!) : current.rows[0]!.api_key_encrypted;
-    const last4 = hasNewKey ? keyLast4(data.apiKey!) : current.rows[0]!.api_key_last4;
+    const encKey = removeApiKey
+      ? ''
+      : hasNewKey
+        ? encryptApiKey(data.apiKey!)
+        : current.rows[0]!.api_key_encrypted;
+    const last4 = removeApiKey
+      ? ''
+      : hasNewKey
+        ? keyLast4(data.apiKey!)
+        : current.rows[0]!.api_key_last4;
 
     await query(
       `UPDATE public.ai_provider_configs SET
@@ -449,9 +685,14 @@ export async function PATCH(request: NextRequest) {
     await query(
       `INSERT INTO public.ai_provider_audit_log (provider_id, admin_user_id, action, previous_values, new_values)
        VALUES ($1, $2, $3, $4, $5)`,
-      [data.id, admin.id, hasNewKey ? 'KEY_REPLACED' : 'UPDATED',
+      [data.id, admin.id, removeApiKey ? 'KEY_REMOVED' : hasNewKey ? 'KEY_REPLACED' : 'UPDATED',
        JSON.stringify(sanitizeProviderForResponse(current.rows[0]!)),
-       JSON.stringify({ ...data, apiKey: undefined, apiKeyReplaced: hasNewKey })],
+      JSON.stringify({
+        ...data,
+        apiKey: undefined,
+        apiKeyReplaced: hasNewKey,
+        apiKeyRemoved: removeApiKey,
+      })],
     );
 
     return NextResponse.json({ ok: true }, { headers: noStore });

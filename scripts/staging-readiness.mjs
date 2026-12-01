@@ -10,7 +10,7 @@ function projectReference(value) {
   return REF_PATTERN.test(reference) ? reference : null;
 }
 
-function previewOrigin(value) {
+function secureOrigin(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
   try {
     const url = new URL(value.trim());
@@ -68,10 +68,15 @@ function stagingKeyFingerprint(env) {
 export function inspectStagingReadiness(env = {}, ownerConfirmations = {}) {
   const stagingRef = projectReference(env.SMARTEXIT_STAGING_SUPABASE_PROJECT_REF);
   const productionRef = projectReference(env.SMARTEXIT_PRODUCTION_SUPABASE_PROJECT_REF);
-  const previewUrl = previewOrigin(env.SMARTEXIT_STAGING_PREVIEW_URL);
-  const productionUrl = previewOrigin(env.SMARTEXIT_PRODUCTION_APP_URL);
+  const stagingUrl = secureOrigin(env.SMARTEXIT_STAGING_APP_URL);
+  const productionUrl = secureOrigin(env.SMARTEXIT_PRODUCTION_APP_URL);
   const publicRef = publicProjectReference(env.NEXT_PUBLIC_SUPABASE_URL);
   const dbRef = databaseProjectReference(env);
+  const renderServiceId = env.RENDER_SERVICE_ID?.trim() ?? '';
+  const deploymentBranch = env.RENDER_GIT_BRANCH?.trim() ||
+    env.SMARTEXIT_DEPLOYMENT_BRANCH?.trim() || '';
+  const deploymentSha = env.RENDER_GIT_COMMIT?.trim() ||
+    env.SMARTEXIT_RENDER_DEPLOYED_SHA?.trim() || '';
   const productionFingerprint = fingerprint(env.SMARTEXIT_PRODUCTION_BINANCE_CREDENTIALS_KEY_SHA256);
   const stagingFingerprint = stagingKeyFingerprint(env);
 
@@ -79,9 +84,19 @@ export function inspectStagingReadiness(env = {}, ownerConfirmations = {}) {
   if (stagingRef && productionRef && stagingRef === productionRef) projectStatus = 'CONFLICT';
   const publicTargetStatus = publicRef ? (publicRef === stagingRef ? 'MATCH' : 'MISMATCH') : 'MISSING';
   const databaseTargetStatus = dbRef ? (dbRef === stagingRef ? 'MATCH' : 'MISMATCH') : 'MISSING';
-  let previewStatus = previewUrl ? 'SUPPLIED' : 'MISSING';
-  if (previewUrl && productionUrl && previewUrl === productionUrl) previewStatus = 'CONFLICT';
-  const previewEnvironmentStatus = env.VERCEL_ENV === 'preview' ? 'PREVIEW' : 'MISSING_OR_NOT_PREVIEW';
+  let stagingUrlStatus = stagingUrl ? 'SUPPLIED' : 'MISSING';
+  if (stagingUrl && productionUrl && stagingUrl === productionUrl) stagingUrlStatus = 'CONFLICT';
+  const renderEnvironmentStatus =
+    env.SMARTEXIT_DEPLOYMENT_ENV?.trim().toLowerCase() === 'staging'
+      ? 'STAGING'
+      : 'MISSING_OR_NOT_STAGING';
+  const renderServiceStatus = renderServiceId ? 'PRESENT' : 'MISSING';
+  const renderBranchStatus = deploymentBranch
+    ? deploymentBranch === 'functional-staging' ? 'MATCH' : 'MISMATCH'
+    : 'MISSING';
+  const renderShaStatus = /^[a-f0-9]{40}$/i.test(deploymentSha)
+    ? 'PRESENT'
+    : deploymentSha ? 'INVALID' : 'MISSING';
   const realtimeKeyStatus = env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ? 'PRESENT' : 'MISSING';
   const verificationEmailConfigured = Boolean(
     (env.GMAIL_USER?.trim() && env.GMAIL_APP_PASSWORD?.trim()) ||
@@ -110,8 +125,11 @@ export function inspectStagingReadiness(env = {}, ownerConfirmations = {}) {
   const statuses = {
     STAGING_SUPABASE_REFERENCE: projectStatus,
     PRODUCTION_SUPABASE_REFERENCE: productionRef ? 'SUPPLIED' : 'MISSING',
-    VERCEL_PREVIEW_URL: previewStatus,
-    VERCEL_DEPLOYMENT_ENVIRONMENT: previewEnvironmentStatus,
+    RENDER_STAGING_URL: stagingUrlStatus,
+    RENDER_SERVICE_ID: renderServiceStatus,
+    RENDER_DEPLOYMENT_BRANCH: renderBranchStatus,
+    RENDER_DEPLOYMENT_SHA: renderShaStatus,
+    RENDER_DEPLOYMENT_ENVIRONMENT: renderEnvironmentStatus,
     STAGING_PUBLIC_DATABASE_TARGET: publicTargetStatus,
     STAGING_SERVER_DATABASE_TARGET: databaseTargetStatus,
     SUPABASE_REALTIME_PUBLIC_KEY: realtimeKeyStatus,
@@ -135,8 +153,11 @@ export function inspectStagingReadiness(env = {}, ownerConfirmations = {}) {
   const readyForStagingReview =
     statuses.STAGING_SUPABASE_REFERENCE === 'SUPPLIED' &&
     statuses.PRODUCTION_SUPABASE_REFERENCE === 'SUPPLIED' &&
-    statuses.VERCEL_PREVIEW_URL === 'SUPPLIED' &&
-    statuses.VERCEL_DEPLOYMENT_ENVIRONMENT === 'PREVIEW' &&
+    statuses.RENDER_STAGING_URL === 'SUPPLIED' &&
+    statuses.RENDER_SERVICE_ID === 'PRESENT' &&
+    statuses.RENDER_DEPLOYMENT_BRANCH === 'MATCH' &&
+    statuses.RENDER_DEPLOYMENT_SHA === 'PRESENT' &&
+    statuses.RENDER_DEPLOYMENT_ENVIRONMENT === 'STAGING' &&
     statuses.STAGING_PUBLIC_DATABASE_TARGET === 'MATCH' &&
     statuses.STAGING_SERVER_DATABASE_TARGET === 'MATCH' &&
     statuses.SUPABASE_REALTIME_PUBLIC_KEY === 'PRESENT' &&
