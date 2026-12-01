@@ -186,24 +186,27 @@ export function AiAgentManagement({ providers }: {
               })} />
           </label>
 
-          <label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
             <input type="checkbox" checked={form.enabled}
               onChange={e => setForm({
                 ...form, enabled: e.target.checked,
               })} />
-            Enable advisory configuration
+            <span>Enable advisory configuration</span>
           </label>
 
-          <button type="button"
-            disabled={!form.agentName.trim() || saving}
-            onClick={() => void save()}>
-            {saving ? 'Saving...' : 'Save & Apply'}
-          </button>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button type="button"
+              disabled={!form.agentName.trim() || saving}
+              onClick={() => void save()}>
+              {saving ? 'Saving...' : 'Save & Apply'}
+            </button>
 
-          <button type="button"
-            onClick={() => setForm(defaults)}>
-            Cancel
-          </button>
+            <button type="button"
+              className="button-secondary"
+              onClick={() => setForm(defaults)}>
+              Cancel
+            </button>
+          </div>
         </div>
       </fieldset>
     </section>

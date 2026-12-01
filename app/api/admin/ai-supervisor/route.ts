@@ -130,7 +130,7 @@ export async function PATCH(request: NextRequest) {
     if (data.externalCallsEnabled &&
         (data.dailyRequestLimit < 1 || data.dailyTokenLimit < 1)) {
       return NextResponse.json(
-        { error: 'External calls require positive daily request and token limits.' },
+        { error: 'Daily request limit and daily token limit must both be positive (0 blocks all requests) when external calls are enabled.' },
         { status: 400, headers: noStore },
       );
     }

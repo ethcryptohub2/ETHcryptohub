@@ -15,14 +15,29 @@ const PROVIDER_TYPES = [
 ] as const;
 type ProviderType = typeof PROVIDER_TYPES[number];
 
+type EffectiveProviderStatus =
+  | 'DISABLED'
+  | 'NOT_CONFIGURED'
+  | 'READY_TO_TEST'
+  | 'CONNECTED'
+  | 'FAILED'
+  | 'QUOTA_EXHAUSTED'
+  | 'COOLDOWN';
+
 type ProviderUsage = {
   requestsTotal: number;
   requestsOk: number;
   requestsFailed: number;
+  requestsToday?: number;
   estimatedCostUsd: number;
   lastError: string | null;
   lastOkAt: string | null;
   lastErrorAt: string | null;
+  lastTestedAt?: string | null;
+  lastInputTokens?: number | null;
+  lastOutputTokens?: number | null;
+  lastLatencyMs?: number | null;
+  consecutiveFailures?: number;
 };
 
 type Provider = {
@@ -46,6 +61,8 @@ type Provider = {
   failuresBeforeOpen: number;
   createdAt: string;
   updatedAt: string;
+  effectiveStatus?: EffectiveProviderStatus;
+  cooldownRemainingMs?: number;
   usage: ProviderUsage | null;
 };
 
@@ -158,6 +175,58 @@ const BASE_URLS: Record<ProviderType, string> = {
   CUSTOM: '',
 };
 
+const PROVIDER_DOCS_HINTS: Record<ProviderType, {
+  authNote: string;
+  modelExamples: string;
+  keyPlaceholder: string;
+}> = {
+  OPENAI: {
+    authNote: 'Auth: Authorization Bearer API key · Official Responses endpoint (/v1/responses)',
+    modelExamples: 'e.g. gpt-5-mini, gpt-4.1-mini',
+    keyPlaceholder: 'sk-proj-...',
+  },
+  GEMINI: {
+    authNote: 'Auth: x-goog-api-key header · Official Native endpoint (/v1beta/models/{model}:generateContent)',
+    modelExamples: 'e.g. gemini-2.5-flash, gemini-2.5-pro',
+    keyPlaceholder: 'AIza...',
+  },
+  DEEPSEEK: {
+    authNote: 'Auth: Authorization Bearer API key · OpenAI-compatible (/chat/completions)',
+    modelExamples: 'e.g. deepseek-chat, deepseek-reasoner',
+    keyPlaceholder: 'sk-...',
+  },
+  GROQ: {
+    authNote: 'Auth: Authorization Bearer API key · OpenAI-compatible (/openai/v1/chat/completions)',
+    modelExamples: 'e.g. llama-3.3-70b-versatile, llama-3.1-8b-instant',
+    keyPlaceholder: 'gsk_...',
+  },
+  OPENROUTER: {
+    authNote: 'Auth: Authorization Bearer API key · Unified /api/v1/chat/completions',
+    modelExamples: 'e.g. google/gemini-2.5-flash, openai/gpt-4.1-mini',
+    keyPlaceholder: 'sk-or-v1-...',
+  },
+  XAI: {
+    authNote: 'Auth: Authorization Bearer API key · Official Responses endpoint (/v1/responses)',
+    modelExamples: 'e.g. grok-3-mini, grok-3',
+    keyPlaceholder: 'xai-...',
+  },
+  ANTHROPIC: {
+    authNote: 'Auth: x-api-key + anthropic-version (2023-06-01) · Messages endpoint (/v1/messages)',
+    modelExamples: 'e.g. claude-sonnet-4-20250514, claude-3-5-haiku-latest',
+    keyPlaceholder: 'sk-ant-...',
+  },
+  OLLAMA: {
+    authNote: 'Local loopback only (http://localhost:11434/api/chat) · No API key required',
+    modelExamples: 'e.g. llama3.2, qwen2.5',
+    keyPlaceholder: '(no key required for local Ollama)',
+  },
+  CUSTOM: {
+    authNote: 'Auth: Authorization Bearer API key · Allowlisted public HTTPS origin via SMARTEXIT_AI_ALLOWED_ORIGINS',
+    modelExamples: 'Enter a model ID supported by your endpoint',
+    keyPlaceholder: 'sk-...',
+  },
+};
+
 async function getCsrf(): Promise<string> {
   const r = await fetch('/api/csrf', { cache: 'no-store' });
   const b = await r.json() as { data?: { csrfToken: string } };
@@ -165,35 +234,60 @@ async function getCsrf(): Promise<string> {
   return b.data.csrfToken;
 }
 
-function statusDot(provider: Provider) {
-  if (!provider.enabled) return { color: '#6b7280', label: 'Disabled' };
-  const u = provider.usage;
-  if (!u) return { color: '#3b82f6', label: 'No data yet' };
-  if (u.lastErrorAt && (!u.lastOkAt || u.lastErrorAt > u.lastOkAt)) {
-    return { color: '#ef4444', label: 'Error' };
+function statusDot(provider: Provider): { color: string; bg: string; label: string } {
+  const effective = provider.effectiveStatus ?? (() => {
+    if (!provider.enabled) return 'DISABLED' as const;
+    if (!provider.modelName.trim() || (!provider.hasApiKey && provider.providerType !== 'OLLAMA')) {
+      return 'NOT_CONFIGURED' as const;
+    }
+    if (provider.dailyTokenLimit === 0 || provider.dailyTokenLimit < provider.maxOutputTokens) {
+      return 'QUOTA_EXHAUSTED' as const;
+    }
+    const u = provider.usage;
+    if (!u) return 'READY_TO_TEST' as const;
+    if (u.lastErrorAt && (!u.lastOkAt || u.lastErrorAt > u.lastOkAt)) return 'FAILED' as const;
+    if (u.lastOkAt) return 'CONNECTED' as const;
+    return 'READY_TO_TEST' as const;
+  })();
+
+  switch (effective) {
+    case 'DISABLED':
+      return { color: '#6b7280', bg: 'rgba(107,114,128,0.14)', label: 'Disabled' };
+    case 'NOT_CONFIGURED':
+      return { color: '#d97706', bg: 'rgba(245,158,11,0.14)', label: 'Not Configured' };
+    case 'READY_TO_TEST':
+      return { color: '#2563eb', bg: 'rgba(59,130,246,0.14)', label: 'Ready to Test' };
+    case 'CONNECTED':
+      return { color: '#10b981', bg: 'rgba(16,185,129,0.14)', label: 'Connected' };
+    case 'FAILED':
+      return { color: '#ef4444', bg: 'rgba(239,68,68,0.14)', label: 'Failed' };
+    case 'QUOTA_EXHAUSTED':
+      return { color: '#dc2626', bg: 'rgba(220,38,38,0.14)', label: 'Quota Exhausted' };
+    case 'COOLDOWN':
+      return { color: '#d97706', bg: 'rgba(245,158,11,0.18)', label: 'Cooldown' };
   }
-  if (u.requestsFailed > 0 && u.requestsFailed / (u.requestsTotal || 1) > 0.5) {
-    return { color: '#f59e0b', label: 'Degraded' };
-  }
-  if (u.lastOkAt) return { color: '#10b981', label: 'Healthy' };
-  return { color: '#6b7280', label: 'Standby' };
 }
 
-function formatDate(iso: string | null) {
+function formatDate(iso: string | null | undefined) {
   if (!iso) return '—';
   return new Date(iso).toLocaleString();
 }
 
-function ProviderCard({ provider, onEdit, onDelete, onTest, testingId }: {
+function ProviderCard({ provider, onEdit, onToggleEnabled, onTest, testingId, togglingId }: {
   provider: Provider;
   onEdit: (p: Provider) => void;
-  onDelete: (id: number) => void;
+  onToggleEnabled: (p: Provider) => void;
   onTest: (id: number) => void;
   testingId: number | null;
+  togglingId: number | null;
 }) {
   const dot = statusDot(provider);
   const isTesting = testingId === provider.id;
+  const isToggling = togglingId === provider.id;
   const u = provider.usage;
+  const canTest = provider.enabled
+    && Boolean(provider.modelName.trim())
+    && (provider.hasApiKey || provider.providerType === 'OLLAMA');
 
   return (
     <div style={{
@@ -201,7 +295,7 @@ function ProviderCard({ provider, onEdit, onDelete, onTest, testingId }: {
       borderRadius: 10,
       padding: 16,
       background: provider.enabled ? 'var(--surface)' : 'rgba(0,0,0,0.03)',
-      opacity: provider.enabled ? 1 : 0.75,
+      opacity: provider.enabled ? 1 : 0.82,
       position: 'relative',
     }}>
       {/* Priority badge */}
@@ -211,9 +305,16 @@ function ProviderCard({ provider, onEdit, onDelete, onTest, testingId }: {
         padding: '2px 7px', fontSize: 11, fontWeight: 700, color: 'var(--text-muted)',
       }}>P{provider.priority}</span>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-        {/* Status dot */}
-        <span style={{ width: 10, height: 10, borderRadius: '50%', background: dot.color, flexShrink: 0 }} title={dot.label} />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap', paddingRight: 44 }}>
+        {/* Status dot + label */}
+        <span style={{
+          display: 'inline-flex', alignItems: 'center', gap: 6,
+          padding: '2px 8px', borderRadius: 999, background: dot.bg, color: dot.color,
+          fontSize: 11, fontWeight: 700,
+        }}>
+          <span style={{ width: 8, height: 8, borderRadius: '50%', background: dot.color, flexShrink: 0 }} />
+          {dot.label}
+        </span>
         <span style={{ fontWeight: 700, fontSize: 15 }}>{provider.providerName}</span>
         <span style={{ fontSize: 11, color: 'var(--text-muted)', background: 'var(--surface-raised)', borderRadius: 3, padding: '1px 6px' }}>
           {provider.providerType}
@@ -225,47 +326,62 @@ function ProviderCard({ provider, onEdit, onDelete, onTest, testingId }: {
         )}
       </div>
 
-      <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 10, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '3px 16px' }}>
-        <span>Model: <b style={{ color: 'var(--text)' }}>{provider.modelName}</b></span>
+      <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 10, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '4px 16px' }}>
+        <span style={{ wordBreak: 'break-word' }}>Model: <b style={{ color: 'var(--text)' }}>{provider.modelName || '(not set)'}</b></span>
         <span>Key: <b style={{ color: 'var(--text)' }}>{provider.apiKeyMasked}</b></span>
         <span>Timeout: {provider.timeoutMs}ms</span>
-        <span>Daily limit: {provider.dailyRequestLimit} req</span>
-        <span>Cooldown: {provider.cooldownMs}ms</span>
+        <span>Daily limit: {provider.dailyRequestLimit} req / {provider.dailyTokenLimit === 0 ? '0 (blocked)' : `${provider.dailyTokenLimit} tok`}</span>
+        <span>Cooldown: {provider.cooldownMs}ms ({provider.failuresBeforeOpen} fails)</span>
         <span>Cost cap: ${provider.monthlyCostLimitUsd}/mo</span>
       </div>
 
       {/* Usage stats */}
       {u && (
-        <div style={{ fontSize: 11, background: 'var(--surface-raised)', borderRadius: 6, padding: '7px 10px', marginBottom: 10, display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 6 }}>
-          <div><div style={{ color: 'var(--text-muted)' }}>Total</div><b>{u.requestsTotal}</b></div>
-          <div><div style={{ color: '#10b981' }}>OK</div><b style={{ color: '#10b981' }}>{u.requestsOk}</b></div>
-          <div><div style={{ color: '#ef4444' }}>Failed</div><b style={{ color: '#ef4444' }}>{u.requestsFailed}</b></div>
-          <div><div style={{ color: 'var(--text-muted)' }}>Reserved estimate</div><b>${u.estimatedCostUsd.toFixed(4)}</b></div>
+        <div style={{ fontSize: 11, background: 'var(--surface-raised)', borderRadius: 6, padding: '8px 10px', marginBottom: 10, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 6 }}>
+          <div><div style={{ color: 'var(--text-muted)' }}>Total / Today</div><b>{u.requestsTotal} / {u.requestsToday ?? 0}</b></div>
+          <div><div style={{ color: '#10b981' }}>OK / Failed</div><b style={{ color: '#10b981' }}>{u.requestsOk}</b> / <b style={{ color: '#ef4444' }}>{u.requestsFailed}</b></div>
+          <div><div style={{ color: 'var(--text-muted)' }}>Last Latency</div><b>{u.lastLatencyMs !== null && u.lastLatencyMs !== undefined ? `${u.lastLatencyMs}ms` : '—'}</b></div>
+          <div><div style={{ color: 'var(--text-muted)' }}>Last Tokens (In/Out)</div><b>{u.lastInputTokens ?? '—'} / {u.lastOutputTokens ?? '—'}</b></div>
+          <div><div style={{ color: 'var(--text-muted)' }}>Reserved Estimate</div><b>${u.estimatedCostUsd.toFixed(4)}</b></div>
+          <div><div style={{ color: 'var(--text-muted)' }}>Last Tested</div><b>{formatDate(u.lastTestedAt ?? u.lastOkAt ?? u.lastErrorAt)}</b></div>
           {u.lastOkAt && <div style={{ gridColumn: '1/-1', color: '#10b981' }}>✓ Last OK: {formatDate(u.lastOkAt)}</div>}
-          {u.lastError && <div style={{ gridColumn: '1/-1', color: '#ef4444' }}>⚠ {u.lastError.slice(0, 100)}</div>}
+          {u.lastError && <div style={{ gridColumn: '1/-1', color: '#ef4444', wordBreak: 'break-word' }}>⚠ Last error: {u.lastError.slice(0, 140)}</div>}
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <button
           type="button"
           onClick={() => onTest(provider.id)}
-          disabled={isTesting || !provider.enabled || (!provider.hasApiKey && provider.providerType !== 'OLLAMA')}
+          disabled={isTesting || !canTest}
           style={{
-            padding: '5px 12px', fontSize: 12, borderRadius: 6,
+            padding: '6px 12px', fontSize: 12, borderRadius: 6,
             background: isTesting ? 'var(--surface-raised)' : '#3b82f6', color: '#fff',
-            border: 'none', cursor: isTesting ? 'not-allowed' : 'pointer', fontWeight: 600,
+            border: 'none', cursor: isTesting || !canTest ? 'not-allowed' : 'pointer', fontWeight: 600,
           }}
         >
           {isTesting ? '⟳ Testing…' : '⚡ Test Connection'}
         </button>
         <button type="button" onClick={() => onEdit(provider)}
-          style={{ padding: '5px 12px', fontSize: 12, borderRadius: 6, background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', cursor: 'pointer', fontWeight: 600 }}>
-          Edit
+          style={{ padding: '6px 12px', fontSize: 12, borderRadius: 6, background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', color: 'var(--text)', cursor: 'pointer', fontWeight: 600 }}>
+          Edit Provider
         </button>
-        <button type="button" disabled={!provider.enabled} onClick={() => onDelete(provider.id)}
-          style={{ padding: '5px 12px', fontSize: 12, borderRadius: 6, background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#ef4444', cursor: 'pointer', fontWeight: 600 }}>
-          Disable
+        <button
+          type="button"
+          disabled={isToggling}
+          onClick={() => onToggleEnabled(provider)}
+          style={{
+            padding: '6px 12px',
+            fontSize: 12,
+            borderRadius: 6,
+            background: provider.enabled ? 'rgba(239,68,68,0.1)' : 'rgba(16,185,129,0.14)',
+            border: `1px solid ${provider.enabled ? 'rgba(239,68,68,0.35)' : 'rgba(16,185,129,0.4)'}`,
+            color: provider.enabled ? '#ef4444' : '#10b981',
+            cursor: isToggling ? 'not-allowed' : 'pointer',
+            fontWeight: 700,
+          }}
+        >
+          {isToggling ? 'Updating…' : provider.enabled ? 'Disable' : 'Enable'}
         </button>
       </div>
     </div>
@@ -294,6 +410,8 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
   }
 
   const isEdit = Boolean(form.id);
+  const docsHint = PROVIDER_DOCS_HINTS[form.providerType];
+  const tokenLimitBlocked = form.dailyTokenLimit === 0 || form.dailyTokenLimit < form.maxOutputTokens;
 
   return (
     <div style={{ border: '1.5px solid #3b82f6', borderRadius: 10, padding: 20, background: 'var(--surface)' }}>
@@ -301,10 +419,10 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
         {isEdit ? '✏️ Edit Provider' : '+ Add New Provider'}
       </h3>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Provider Display Name *</span>
-          <input value={form.providerName} onChange={(e) => set('providerName', e.target.value)} placeholder="e.g. OpenAI GPT-4o" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input value={form.providerName} onChange={(e) => set('providerName', e.target.value)} placeholder="e.g. OpenAI Primary" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
@@ -316,7 +434,8 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, gridColumn: '1/-1' }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>API Base URL *</span>
-          <input value={form.apiBaseUrl} onChange={(e) => set('apiBaseUrl', e.target.value)} placeholder="https://api.openai.com/v1" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input value={form.apiBaseUrl} onChange={(e) => set('apiBaseUrl', e.target.value)} placeholder={BASE_URLS[form.providerType] || 'https://...'} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>{docsHint.authNote}</span>
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, gridColumn: '1/-1' }}>
@@ -329,10 +448,10 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
             ...prev,
             apiKey: e.target.value,
             removeApiKey: e.target.value ? false : prev.removeApiKey,
-          }))} placeholder={isEdit ? '•••• (keep existing key)' : 'sk-...'} autoComplete="new-password" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          }))} placeholder={isEdit ? '•••• (leave blank to preserve stored key)' : docsHint.keyPlaceholder} autoComplete="new-password" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
           <span style={{ color: '#6b7280', fontSize: 11 }}>Encrypted at rest with AES-256-GCM. Never returned to browser. Local Ollama does not require a key.</span>
           {isEdit && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-muted)', marginTop: 2 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-muted)', marginTop: 4, cursor: 'pointer' }}>
               <input
                 type="checkbox"
                 checked={Boolean(form.removeApiKey)}
@@ -342,39 +461,44 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
                   apiKey: event.target.checked ? '' : prev.apiKey,
                 }))}
               />
-              Remove existing API key
+              <span>Remove existing API key</span>
             </label>
           )}
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Model ID from provider documentation *</span>
-          <input value={form.modelName} onChange={(e) => set('modelName', e.target.value)} placeholder="Enter a currently supported model ID" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input value={form.modelName} onChange={(e) => set('modelName', e.target.value)} placeholder={docsHint.modelExamples} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>API Version (optional)</span>
-          <input value={form.apiVersion} onChange={(e) => set('apiVersion', e.target.value)} placeholder="2024-02-15-preview" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input value={form.apiVersion} onChange={(e) => set('apiVersion', e.target.value)} placeholder={form.providerType === 'ANTHROPIC' ? '2023-06-01' : 'optional'} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Failover Priority (1=highest)</span>
-          <input type="number" min={1} max={100} value={form.priority} onChange={(e) => set('priority', parseInt(e.target.value) || 1)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input type="number" min={1} max={100} value={form.priority} onChange={(e) => set('priority', parseInt(e.target.value, 10) || 1)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Daily Request Limit</span>
-          <input type="number" min={1} max={10000} value={form.dailyRequestLimit} onChange={(e) => set('dailyRequestLimit', parseInt(e.target.value) || 1)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input type="number" min={1} max={10000} value={form.dailyRequestLimit} onChange={(e) => set('dailyRequestLimit', parseInt(e.target.value, 10) || 1)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-          <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Daily Token Limit (0 = block)</span>
-          <input type="number" min={0} max={10000000} value={form.dailyTokenLimit} onChange={(e) => set('dailyTokenLimit', parseInt(e.target.value) || 0)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <span style={{ fontWeight: 600, color: tokenLimitBlocked ? '#d97706' : 'var(--text-muted)' }}>
+            Daily Token Limit (0 = blocks all requests)
+          </span>
+          <input type="number" min={0} max={10000000} value={form.dailyTokenLimit} onChange={(e) => set('dailyTokenLimit', Number.isFinite(parseInt(e.target.value, 10)) ? Math.max(0, parseInt(e.target.value, 10)) : 0)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <span style={{ fontSize: 11, color: tokenLimitBlocked ? '#d97706' : 'var(--text-muted)' }}>
+            0 blocks requests. Set at least Max Output Tokens ({form.maxOutputTokens}) when enabled.
+          </span>
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Maximum Output Tokens</span>
-          <input type="number" min={1} max={8192} value={form.maxOutputTokens} onChange={(e) => set('maxOutputTokens', parseInt(e.target.value) || 256)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input type="number" min={1} max={8192} value={form.maxOutputTokens} onChange={(e) => set('maxOutputTokens', parseInt(e.target.value, 10) || 256)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
@@ -384,20 +508,20 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Timeout (ms)</span>
-          <input type="number" min={1000} max={60000} value={form.timeoutMs} onChange={(e) => set('timeoutMs', parseInt(e.target.value) || 15000)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input type="number" min={1000} max={60000} value={form.timeoutMs} onChange={(e) => set('timeoutMs', parseInt(e.target.value, 10) || 15000)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Cooldown (ms)</span>
-          <input type="number" min={100} max={60000} value={form.cooldownMs} onChange={(e) => set('cooldownMs', parseInt(e.target.value) || 5000)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input type="number" min={100} max={60000} value={form.cooldownMs} onChange={(e) => set('cooldownMs', parseInt(e.target.value, 10) || 5000)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Failures before circuit-break</span>
-          <input type="number" min={1} max={20} value={form.failuresBeforeOpen} onChange={(e) => set('failuresBeforeOpen', parseInt(e.target.value) || 3)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <input type="number" min={1} max={20} value={form.failuresBeforeOpen} onChange={(e) => set('failuresBeforeOpen', parseInt(e.target.value, 10) || 3)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
-        <div style={{ display: 'flex', gap: 16, gridColumn: '1/-1', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 16, gridColumn: '1/-1', flexWrap: 'wrap', paddingTop: 4 }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13 }}>
             <input type="checkbox" checked={form.enabled} onChange={(e) => set('enabled', e.target.checked)} />
             <span>Enable this provider</span>
@@ -409,13 +533,13 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
         </div>
       </div>
 
-      <div style={{ display: 'flex', gap: 10, marginTop: 18 }}>
+      <div style={{ display: 'flex', gap: 10, marginTop: 18, flexWrap: 'wrap' }}>
         <button type="button" onClick={() => onSave(form)} disabled={saving}
           style={{ padding: '9px 20px', background: '#3b82f6', color: '#fff', border: 'none', borderRadius: 7, fontWeight: 700, cursor: saving ? 'not-allowed' : 'pointer', fontSize: 13 }}>
           {saving ? 'Saving…' : '💾 Save & Apply'}
         </button>
         <button type="button" onClick={onCancel}
-          style={{ padding: '9px 16px', background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', borderRadius: 7, fontWeight: 600, cursor: 'pointer', fontSize: 13 }}>
+          style={{ padding: '9px 16px', background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', color: 'var(--text)', borderRadius: 7, fontWeight: 600, cursor: 'pointer', fontSize: 13 }}>
           Cancel
         </button>
       </div>
@@ -466,8 +590,16 @@ export function AdminAiControlCenter() {
   const [saveError, setSaveError] = useState('');
   const [saveOk, setSaveOk] = useState('');
   const [testingId, setTestingId] = useState<number | null>(null);
-  const [testResult, setTestResult] = useState<Record<number, { ok: boolean; message: string; latencyMs?: number }>>({});
-  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [togglingId, setTogglingId] = useState<number | null>(null);
+  const [testResult, setTestResult] = useState<Record<number, {
+    ok: boolean;
+    message: string;
+    latencyMs?: number;
+    model?: string;
+    responsePreview?: string;
+    tokenUsage?: { inputTokens: number | null; outputTokens: number | null };
+    testedAt?: string;
+  }>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -542,6 +674,13 @@ export function AdminAiControlCenter() {
     setSaveError('');
     setSaveOk('');
     try {
+      if (form.enabled && form.dailyTokenLimit < form.maxOutputTokens) {
+        throw new Error(
+          form.dailyTokenLimit === 0
+            ? `Daily Token Limit is 0 (0 blocks all requests). Set at least ${form.maxOutputTokens} tokens before enabling.`
+            : `Daily Token Limit (${form.dailyTokenLimit}) must be at least Max Output Tokens (${form.maxOutputTokens}) when enabled.`,
+        );
+      }
       const csrf = await getCsrf();
       const method = form.id ? 'PATCH' : 'POST';
       const payload = form.id ? form : { ...form, removeApiKey: undefined };
@@ -661,6 +800,10 @@ export function AdminAiControlCenter() {
       const data = await r.json() as ApiErrorResponse & {
         ok?: boolean;
         latencyMs?: number;
+        model?: string;
+        responsePreview?: string;
+        tokenUsage?: { inputTokens: number | null; outputTokens: number | null };
+        testedAt?: string;
       };
       setTestResult((prev) => ({
         ...prev,
@@ -668,9 +811,14 @@ export function AdminAiControlCenter() {
           ok: r.ok && Boolean(data.ok),
           message: getApiErrorMessage(data, r.status),
           latencyMs: data.latencyMs,
+          model: data.model,
+          responsePreview: data.responsePreview,
+          tokenUsage: data.tokenUsage,
+          testedAt: data.testedAt,
         },
       }));
-      await load(); // refresh usage
+      await load(); // refresh usage & live provider status
+      await loadUsage();
     } catch (e) {
       setTestResult((prev) => ({ ...prev, [id]: { ok: false, message: e instanceof Error ? e.message : 'Test failed' } }));
     } finally {
@@ -678,19 +826,28 @@ export function AdminAiControlCenter() {
     }
   }
 
-  async function handleDelete(id: number) {
-    if (confirmDeleteId !== id) { setConfirmDeleteId(id); return; }
-    setConfirmDeleteId(null);
+  async function handleToggleEnabled(provider: Provider) {
+    const nextEnabled = !provider.enabled;
+    setTogglingId(provider.id);
+    setSaveError('');
+    setSaveOk('');
     try {
       const csrf = await getCsrf();
-      const r = await fetch(`/api/admin/ai-providers?id=${id}`, {
-        method: 'DELETE',
-        headers: { 'X-CSRF-Token': csrf },
+      const r = await fetch('/api/admin/ai-providers', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ id: provider.id, action: 'TOGGLE_ENABLED', enabled: nextEnabled }),
       });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const body = await r.json() as ApiErrorResponse & { ok?: boolean; enabled?: boolean };
+      if (!r.ok || !body.ok) {
+        throw new Error(getApiErrorMessage(body, r.status));
+      }
+      setSaveOk(`${provider.providerName} ${nextEnabled ? 'enabled' : 'disabled'}.`);
       await load();
     } catch (e) {
-      setSaveError(e instanceof Error ? e.message : 'Disable failed');
+      setSaveError(e instanceof Error ? e.message : 'Status update failed');
+    } finally {
+      setTogglingId(null);
     }
   }
 
@@ -699,7 +856,7 @@ export function AdminAiControlCenter() {
   const offline = providers.filter(p => !p.enabled);
 
   return (
-    <div id="ai-control-center" style={{ maxWidth: 900, margin: '0 auto' }}>
+    <div id="ai-control-center" style={{ maxWidth: 960, margin: '0 auto', width: '100%' }}>
       <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>🤖 AI Control Center</h2>
       <AiAgentManagement providers={providers} />
       <section aria-label="Global AI controls" style={{ border: '1px solid var(--surface-border)', borderRadius: 10, padding: 16, margin: '16px 0' }}>
@@ -713,20 +870,22 @@ export function AdminAiControlCenter() {
           Paid-call authorization: {supervisorSettings?.paidCallsAuthorized ? 'verified' : 'not authorized'} ·
           Free-use authorization: {supervisorSettings?.freeUseAuthorized ? 'verified' : 'not authorized'}
         </p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: 12 }}>
-          <label>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 12, alignItems: 'start' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 38, cursor: 'pointer', fontSize: 13 }}>
             <input
               type="checkbox"
               checked={settingsDraft.emergencyStop}
               onChange={event => setSettingsDraft({ ...settingsDraft, emergencyStop: event.target.checked })}
-            /> Emergency Stop
+            />
+            <span>Emergency Stop</span>
           </label>
-          <label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 38, cursor: 'pointer', fontSize: 13 }}>
             <input
               type="checkbox"
               checked={settingsDraft.externalCallsEnabled}
               onChange={event => setSettingsDraft({ ...settingsDraft, externalCallsEnabled: event.target.checked })}
-            /> Enable external provider calls
+            />
+            <span>Enable external provider calls</span>
           </label>
           <label>
             Execution mode
@@ -758,14 +917,17 @@ export function AdminAiControlCenter() {
             </select>
           </label>
           <label>
-            Daily request limit
+            Daily request limit (0 = block)
             <input type="number" min={0} value={settingsDraft.dailyRequestLimit}
               onChange={event => setSettingsDraft({ ...settingsDraft, dailyRequestLimit: Number(event.target.value) || 0 })} />
           </label>
           <label>
-            Daily token limit
+            Daily token limit (0 = blocks all requests)
             <input type="number" min={0} value={settingsDraft.dailyTokenLimit}
               onChange={event => setSettingsDraft({ ...settingsDraft, dailyTokenLimit: Number(event.target.value) || 0 })} />
+            {settingsDraft.dailyTokenLimit === 0 && (
+              <span style={{ color: '#d97706', fontSize: 11 }}>0 blocks all requests. Enter a positive limit to allow external calls.</span>
+            )}
           </label>
           <label>
             Daily spend limit (USD)
@@ -788,9 +950,11 @@ export function AdminAiControlCenter() {
               onChange={event => setSettingsDraft({ ...settingsDraft, responseCacheTtlSeconds: Number(event.target.value) || 0 })} />
           </label>
         </div>
-        <button type="button" onClick={() => void saveSupervisorSettings()} disabled={savingSettings || loading}>
-          {savingSettings ? 'Saving…' : 'Save & Apply AI Controls'}
-        </button>
+        <div style={{ marginTop: 14 }}>
+          <button type="button" onClick={() => void saveSupervisorSettings()} disabled={savingSettings || loading}>
+            {savingSettings ? 'Saving…' : 'Save & Apply AI Controls'}
+          </button>
+        </div>
         {settingsMessage && <p role="status">{settingsMessage}</p>}
         <p>Last persisted update: {supervisorSettings?.updatedAt ? formatDate(supervisorSettings.updatedAt) : 'unavailable'}</p>
       </section>
@@ -985,7 +1149,7 @@ export function AdminAiControlCenter() {
       </p>
 
       {/* Status Summary */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 12, marginBottom: 20 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginBottom: 20 }}>
         {[
           { label: 'Preferred tested provider', count: activePrimary ? 1 : 0, color: '#10b981' },
           { label: 'Other enabled providers', count: standby.length, color: '#3b82f6' },
@@ -1005,8 +1169,20 @@ export function AdminAiControlCenter() {
 
       {/* Test results */}
       {Object.entries(testResult).map(([id, result]) => (
-        <div key={id} style={{ padding: '8px 12px', background: result.ok ? 'rgba(16,185,129,0.08)' : 'rgba(239,68,68,0.08)', border: `1px solid ${result.ok ? 'rgba(16,185,129,0.3)' : 'rgba(239,68,68,0.3)'}`, borderRadius: 6, marginBottom: 8, fontSize: 12, color: result.ok ? '#10b981' : '#ef4444' }}>
-          {result.ok ? '✓' : '✗'} Provider #{id}: {result.message}{result.latencyMs ? ` (${result.latencyMs}ms)` : ''}
+        <div key={id} style={{ padding: '10px 14px', background: result.ok ? 'rgba(16,185,129,0.08)' : 'rgba(239,68,68,0.08)', border: `1px solid ${result.ok ? 'rgba(16,185,129,0.3)' : 'rgba(239,68,68,0.3)'}`, borderRadius: 6, marginBottom: 8, fontSize: 12, color: result.ok ? '#10b981' : '#ef4444' }}>
+          <div>
+            <strong>{result.ok ? '✓' : '✗'} Provider #{id}:</strong> {result.message}
+            {result.latencyMs ? ` (${result.latencyMs}ms)` : ''}
+          </div>
+          {result.ok && result.responsePreview && (
+            <div style={{ marginTop: 4, color: 'var(--text-secondary)' }}>
+              Model reply: &ldquo;{result.responsePreview}&rdquo;
+              {result.tokenUsage && (result.tokenUsage.inputTokens !== null || result.tokenUsage.outputTokens !== null) && (
+                <span> · Tokens in/out: {result.tokenUsage.inputTokens ?? '—'} / {result.tokenUsage.outputTokens ?? '—'}</span>
+              )}
+              {result.testedAt && <span> · Tested: {formatDate(result.testedAt)}</span>}
+            </div>
+          )}
         </div>
       ))}
 
@@ -1060,22 +1236,15 @@ export function AdminAiControlCenter() {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {providers.map((p) => (
-            <div key={p.id}>
-              {confirmDeleteId === p.id && (
-                <div style={{ padding: '10px 14px', background: 'rgba(239,68,68,0.1)', border: '1px solid #ef4444', borderRadius: 7, marginBottom: 6, fontSize: 13, display: 'flex', gap: 10, alignItems: 'center' }}>
-                  <span style={{ color: '#ef4444', flex: 1 }}>Disable &quot;{p.providerName}&quot;? Configuration and usage history will be preserved.</span>
-                  <button type="button" onClick={() => handleDelete(p.id)} style={{ padding: '4px 12px', background: '#ef4444', color: '#fff', border: 'none', borderRadius: 5, cursor: 'pointer', fontWeight: 700, fontSize: 12 }}>Confirm Disable</button>
-                  <button type="button" onClick={() => setConfirmDeleteId(null)} style={{ padding: '4px 10px', background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', borderRadius: 5, cursor: 'pointer', fontSize: 12 }}>Cancel</button>
-                </div>
-              )}
-              <ProviderCard
-                provider={p}
-                onEdit={(prov) => { setSaveError(''); setSaveOk(''); setEditProvider(prov); setShowForm(false); }}
-                onDelete={handleDelete}
-                onTest={handleTest}
-                testingId={testingId}
-              />
-            </div>
+            <ProviderCard
+              key={p.id}
+              provider={p}
+              onEdit={(prov) => { setSaveError(''); setSaveOk(''); setEditProvider(prov); setShowForm(false); }}
+              onToggleEnabled={(prov) => void handleToggleEnabled(prov)}
+              onTest={handleTest}
+              testingId={testingId}
+              togglingId={togglingId}
+            />
           ))}
         </div>
       )}

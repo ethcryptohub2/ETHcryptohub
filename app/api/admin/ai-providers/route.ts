@@ -71,11 +71,75 @@ type UsageRow = {
   requests_total: number;
   requests_ok: number;
   requests_failed: number;
+  requests_today: number;
   estimated_cost_usd: string;
+  cost_today_usd: string;
   last_error: string | null;
   last_ok_at: string | null;
   last_error_at: string | null;
 };
+
+type LatestEventRow = {
+  provider_id: number;
+  last_tested_at: string | null;
+  last_status: string | null;
+  last_input_tokens: number | null;
+  last_output_tokens: number | null;
+  last_response_ms: number | null;
+  last_error_code: string | null;
+  consecutive_failures: number;
+};
+
+export type EffectiveProviderStatus =
+  | 'DISABLED'
+  | 'NOT_CONFIGURED'
+  | 'READY_TO_TEST'
+  | 'CONNECTED'
+  | 'FAILED'
+  | 'QUOTA_EXHAUSTED'
+  | 'COOLDOWN';
+
+function computeEffectiveStatus(
+  row: ProviderRow,
+  u: UsageRow | undefined,
+  ev: LatestEventRow | undefined,
+): { effectiveStatus: EffectiveProviderStatus; cooldownRemainingMs: number } {
+  if (!row.enabled) return { effectiveStatus: 'DISABLED', cooldownRemainingMs: 0 };
+  const hasKeyOrOllama = Boolean(row.api_key_encrypted) || row.provider_type === 'OLLAMA';
+  if (!row.model_name.trim() || !hasKeyOrOllama) {
+    return { effectiveStatus: 'NOT_CONFIGURED', cooldownRemainingMs: 0 };
+  }
+  const requestsToday = u?.requests_today ?? 0;
+  const freeVerified = row.provider_type === 'OLLAMA'
+    || (row.is_free_tier && row.free_eligibility_verified);
+  const monthlyCap = Number(row.monthly_cost_limit_usd ?? 0);
+  const monthCost = u ? parseFloat(u.estimated_cost_usd) : 0;
+  if (
+    row.daily_token_limit === 0
+    || row.daily_token_limit < row.max_output_tokens
+    || requestsToday >= row.daily_request_limit
+    || (requestsToday + 1) * row.max_output_tokens > row.daily_token_limit
+    || (!freeVerified && monthlyCap > 0 && monthCost >= monthlyCap)
+  ) {
+    return { effectiveStatus: 'QUOTA_EXHAUSTED', cooldownRemainingMs: 0 };
+  }
+
+  const lastOkMs = u?.last_ok_at ? Date.parse(u.last_ok_at) : 0;
+  const lastErrMs = u?.last_error_at ? Date.parse(u.last_error_at) : 0;
+  if (lastErrMs > 0 && lastErrMs > lastOkMs) {
+    const consecutive = ev?.consecutive_failures ?? 0;
+    const isRateLimited = ev?.last_status === 'RATE_LIMITED';
+    if ((consecutive >= row.failures_before_open || isRateLimited) && lastErrMs + row.cooldown_ms > Date.now()) {
+      return {
+        effectiveStatus: 'COOLDOWN',
+        cooldownRemainingMs: Math.max(0, lastErrMs + row.cooldown_ms - Date.now()),
+      };
+    }
+    return { effectiveStatus: 'FAILED', cooldownRemainingMs: 0 };
+  }
+  if (lastOkMs > 0) return { effectiveStatus: 'CONNECTED', cooldownRemainingMs: 0 };
+  return { effectiveStatus: 'READY_TO_TEST', cooldownRemainingMs: 0 };
+}
 
 function sanitizeProviderForResponse(row: ProviderRow) {
   return {
@@ -89,7 +153,7 @@ function sanitizeProviderForResponse(row: ProviderRow) {
     apiVersion: row.api_version,
     priority: row.priority,
     enabled: row.enabled,
-    isFreeTier: row.free_eligibility_verified,
+    isFreeTier: row.is_free_tier && row.free_eligibility_verified,
     dailyRequestLimit: row.daily_request_limit,
     dailyTokenLimit: row.daily_token_limit,
     maxOutputTokens: row.max_output_tokens,
@@ -107,41 +171,85 @@ export async function GET() {
   try {
     await requireAdmin();
 
-    const providers = await query<ProviderRow>(
-      `SELECT * FROM public.ai_provider_configs ORDER BY priority ASC, id ASC`,
-      [],
-    );
-
-    const usage = await query<UsageRow>(
-      `SELECT provider_id,
-              SUM(requests_total)::int AS requests_total,
-              SUM(requests_ok)::int AS requests_ok,
-              SUM(requests_failed)::int AS requests_failed,
-              SUM(estimated_cost_usd) AS estimated_cost_usd,
-              (ARRAY_AGG(last_error ORDER BY last_error_at DESC, period_hour DESC)
-                 FILTER (WHERE last_error_at IS NOT NULL))[1] AS last_error,
-              MAX(last_ok_at) AS last_ok_at,
-              MAX(last_error_at) AS last_error_at
-         FROM public.ai_provider_usage
-        WHERE period_hour >= NOW() - INTERVAL '30 days'
-        GROUP BY provider_id`,
-      [],
-    );
+    const [providers, usage, latestEvents] = await Promise.all([
+      query<ProviderRow>(
+        `SELECT * FROM public.ai_provider_configs ORDER BY priority ASC, id ASC`,
+        [],
+      ),
+      query<UsageRow>(
+        `SELECT provider_id,
+                SUM(requests_total)::int AS requests_total,
+                SUM(requests_ok)::int AS requests_ok,
+                SUM(requests_failed)::int AS requests_failed,
+                COALESCE(SUM(requests_total) FILTER (WHERE period_hour >= date_trunc('day', NOW(), 'UTC')), 0)::int AS requests_today,
+                SUM(estimated_cost_usd)::text AS estimated_cost_usd,
+                COALESCE(SUM(estimated_cost_usd) FILTER (WHERE period_hour >= date_trunc('day', NOW(), 'UTC')), 0)::text AS cost_today_usd,
+                (ARRAY_AGG(last_error ORDER BY last_error_at DESC, period_hour DESC)
+                   FILTER (WHERE last_error_at IS NOT NULL))[1] AS last_error,
+                MAX(last_ok_at)::text AS last_ok_at,
+                MAX(last_error_at)::text AS last_error_at
+           FROM public.ai_provider_usage
+          WHERE period_hour >= date_trunc('month', NOW(), 'UTC') - INTERVAL '30 days'
+          GROUP BY provider_id`,
+        [],
+      ),
+      query<LatestEventRow>(
+        `SELECT p.id AS provider_id,
+                ev.created_at::text AS last_tested_at,
+                ev.status AS last_status,
+                ev.input_tokens AS last_input_tokens,
+                ev.output_tokens AS last_output_tokens,
+                ev.response_ms AS last_response_ms,
+                ev.sanitized_error_code AS last_error_code,
+                COALESCE((
+                  SELECT COUNT(*)::int
+                    FROM public.ai_provider_usage_events f
+                   WHERE f.provider_id = p.id
+                     AND f.status IN ('FAILURE', 'RATE_LIMITED')
+                     AND f.created_at > COALESCE((
+                       SELECT MAX(s.created_at)
+                         FROM public.ai_provider_usage_events s
+                        WHERE s.provider_id = p.id AND s.status = 'SUCCESS'
+                     ), '-infinity'::timestamptz)
+                ), 0)::int AS consecutive_failures
+           FROM public.ai_provider_configs p
+           LEFT JOIN LATERAL (
+             SELECT status, input_tokens, output_tokens, response_ms, sanitized_error_code, created_at
+               FROM public.ai_provider_usage_events e
+              WHERE e.provider_id = p.id
+              ORDER BY e.created_at DESC, e.id DESC
+              LIMIT 1
+           ) ev ON TRUE`,
+        [],
+      ).catch(() => ({ rows: [] as LatestEventRow[] })),
+    ]);
 
     const usageMap = new Map(usage.rows.map((u) => [normalizeProviderId(u.provider_id), u]));
+    const eventMap = new Map(latestEvents.rows.map((e) => [normalizeProviderId(e.provider_id), e]));
 
     const data = providers.rows.map((row) => {
-      const u = usageMap.get(normalizeProviderId(row.id));
+      const pid = normalizeProviderId(row.id);
+      const u = usageMap.get(pid);
+      const ev = eventMap.get(pid);
+      const statusInfo = computeEffectiveStatus(row, u, ev);
       return {
         ...sanitizeProviderForResponse(row),
-        usage: u ? {
-          requestsTotal: u.requests_total,
-          requestsOk: u.requests_ok,
-          requestsFailed: u.requests_failed,
-          estimatedCostUsd: parseFloat(u.estimated_cost_usd),
-          lastError: u.last_error,
-          lastOkAt: u.last_ok_at,
-          lastErrorAt: u.last_error_at,
+        effectiveStatus: statusInfo.effectiveStatus,
+        cooldownRemainingMs: statusInfo.cooldownRemainingMs,
+        usage: (u || ev?.last_tested_at) ? {
+          requestsTotal: u?.requests_total ?? 0,
+          requestsOk: u?.requests_ok ?? 0,
+          requestsFailed: u?.requests_failed ?? 0,
+          requestsToday: u?.requests_today ?? 0,
+          estimatedCostUsd: u ? parseFloat(u.estimated_cost_usd) : 0,
+          lastError: u?.last_error ?? ev?.last_error_code ?? null,
+          lastOkAt: u?.last_ok_at ?? null,
+          lastErrorAt: u?.last_error_at ?? null,
+          lastTestedAt: ev?.last_tested_at ?? u?.last_ok_at ?? u?.last_error_at ?? null,
+          lastInputTokens: ev?.last_input_tokens ?? null,
+          lastOutputTokens: ev?.last_output_tokens ?? null,
+          lastLatencyMs: ev?.last_response_ms ?? null,
+          consecutiveFailures: ev?.consecutive_failures ?? 0,
         } : null,
       };
     });
@@ -477,7 +585,11 @@ export async function POST(request: NextRequest) {
       }
 
       const rawCost =
-        process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD ?? '';
+        process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD ??
+        (process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED !== 'true' &&
+          process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true'
+          ? '0.0000'
+          : '');
 
       const providers: Provider[] = [];
 
@@ -538,6 +650,24 @@ export async function POST(request: NextRequest) {
         { status: 400, headers: noStore },
       );
     }
+    if (data.enabled && data.dailyTokenLimit < data.maxOutputTokens) {
+      return NextResponse.json(
+        {
+          error: 'Validation failed',
+          issues: {
+            fieldErrors: {
+              dailyTokenLimit: [
+                data.dailyTokenLimit === 0
+                  ? `Daily token limit is 0 (0 blocks all requests). Set at least ${data.maxOutputTokens} tokens before enabling.`
+                  : `Must be at least Maximum Output Tokens (${data.maxOutputTokens}) when enabled.`,
+              ],
+            },
+            formErrors: [],
+          },
+        },
+        { status: 400, headers: noStore },
+      );
+    }
     if (data.isFreeTier &&
         process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED !== 'true') {
       return NextResponse.json(
@@ -589,6 +719,69 @@ export async function PATCH(request: NextRequest) {
     if (!await validCsrf(request)) return NextResponse.json({ error: 'Invalid CSRF' }, { status: 403, headers: noStore });
 
     const body = await request.json() as unknown;
+    const toggleSchema = z.object({
+      id: providerIdInputSchema,
+      action: z.literal('TOGGLE_ENABLED'),
+      enabled: z.boolean(),
+    }).strict();
+    const toggleParsed = toggleSchema.safeParse(body);
+    if (toggleParsed.success) {
+      const { id, enabled } = toggleParsed.data;
+      const current = await query<ProviderRow>(`SELECT * FROM public.ai_provider_configs WHERE id=$1`, [id]);
+      const row = current.rows[0];
+      if (!row) return NextResponse.json({ error: 'Provider not found' }, { status: 404, headers: noStore });
+
+      if (enabled) {
+        if (!row.model_name.trim()) {
+          return NextResponse.json(
+            { error: 'Configure a supported Model ID before enabling this provider.' },
+            { status: 400, headers: noStore },
+          );
+        }
+        if (row.provider_type !== 'OLLAMA' && !row.api_key_encrypted) {
+          return NextResponse.json(
+            { error: 'Save an API key before enabling this provider.' },
+            { status: 400, headers: noStore },
+          );
+        }
+        if (row.daily_token_limit < row.max_output_tokens) {
+          return NextResponse.json(
+            {
+              error: row.daily_token_limit === 0
+                ? `Daily token limit is 0 (0 blocks all requests). Edit the provider to set at least ${row.max_output_tokens} tokens first.`
+                : `Daily token limit (${row.daily_token_limit}) must be at least Max Output Tokens (${row.max_output_tokens}) before enabling.`,
+            },
+            { status: 400, headers: noStore },
+          );
+        }
+        if (row.is_free_tier && process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED !== 'true') {
+          return NextResponse.json(
+            { error: 'No-cost eligibility must be verified and authorized by the owner before it can be enabled.' },
+            { status: 403, headers: noStore },
+          );
+        }
+      }
+
+      await query(
+        `UPDATE public.ai_provider_configs
+            SET enabled=$1, updated_at=NOW(), updated_by_user_id=$2
+          WHERE id=$3`,
+        [enabled, admin.id, id],
+      );
+      await query(
+        `INSERT INTO public.ai_provider_audit_log (provider_id, admin_user_id, action, previous_values, new_values)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          id,
+          admin.id,
+          enabled ? 'ENABLED' : 'DISABLED',
+          JSON.stringify(sanitizeProviderForResponse(row)),
+          JSON.stringify({ enabled }),
+        ],
+      );
+      return NextResponse.json({ ok: true, id, enabled }, { headers: noStore });
+    }
+
     const updateSchema = providerSchema.extend({
       id: providerIdInputSchema,
       removeApiKey: z.boolean().optional(),
@@ -605,6 +798,24 @@ export async function PATCH(request: NextRequest) {
     if (data.enabled && !data.modelName) {
       return NextResponse.json(
         { error: 'An enabled provider requires a configured model.' },
+        { status: 400, headers: noStore },
+      );
+    }
+    if (data.enabled && data.dailyTokenLimit < data.maxOutputTokens) {
+      return NextResponse.json(
+        {
+          error: 'Validation failed',
+          issues: {
+            fieldErrors: {
+              dailyTokenLimit: [
+                data.dailyTokenLimit === 0
+                  ? `Daily token limit is 0 (0 blocks all requests). Set at least ${data.maxOutputTokens} tokens before enabling.`
+                  : `Must be at least Maximum Output Tokens (${data.maxOutputTokens}) when enabled.`,
+              ],
+            },
+            formErrors: [],
+          },
+        },
         { status: 400, headers: noStore },
       );
     }

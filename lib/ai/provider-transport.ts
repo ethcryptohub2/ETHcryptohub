@@ -87,8 +87,9 @@ export function createProviderTransport(
     const ollama = providerType === 'OLLAMA';
     const responsesApi = providerType === 'OPENAI' || providerType === 'XAI';
 
+    const normalizedGeminiModel = model.replace(/^models\//i, '');
     const url = gemini
-      ? `${base}/models/${encodeURIComponent(model)}:generateContent`
+      ? `${base}/models/${encodeURIComponent(normalizedGeminiModel)}:generateContent`
       : responsesApi
         ? `${base}/responses`
       : anthropic

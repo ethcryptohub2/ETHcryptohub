@@ -1,11 +1,29 @@
 import { pool } from '../db';
 import { isAiDispatchAllowed } from './dispatch-policy';
 
-export async function reserveProviderBudget(providerId: number, raw: string) {
-  if (!Number.isSafeInteger(providerId) || providerId < 1) return null;
-  if (!/^\d{1,4}\.\d{4}$/.test(raw)) return null;
+export type BudgetReservationResult =
+  | { ok: true; periodHour: Date }
+  | { ok: false; status: string; message: string; httpStatus: number };
+
+export async function reserveProviderBudgetDetailed(
+  providerId: number,
+  raw: string,
+): Promise<BudgetReservationResult> {
+  if (!Number.isSafeInteger(providerId) || providerId < 1) {
+    return { ok: false, status: 'INVALID_PROVIDER', message: 'Invalid provider ID.', httpStatus: 400 };
+  }
+  if (!/^\d{1,4}\.\d{4}$/.test(raw)) {
+    return {
+      ok: false,
+      status: 'BUDGET_UNAVAILABLE',
+      message: 'Test/runtime cost limit is not configured cleanly on the server.',
+      httpStatus: 403,
+    };
+  }
   const cost = Number(raw);
-  if (!Number.isFinite(cost) || cost < 0) return null;
+  if (!Number.isFinite(cost) || cost < 0) {
+    return { ok: false, status: 'BUDGET_UNAVAILABLE', message: 'Invalid estimated cost cap.', httpStatus: 403 };
+  }
   const db = await pool().connect();
   let discard = false;
   try {
@@ -14,14 +32,17 @@ export async function reserveProviderBudget(providerId: number, raw: string) {
     await db.query("SET LOCAL statement_timeout = '5s'");
     const config = await db.query<{
       id: number;
+      provider_type: string;
       enabled: boolean;
       is_free_tier: boolean;
       free_eligibility_verified: boolean;
+      daily_request_limit: number;
       daily_token_limit: number;
       max_output_tokens: number;
+      monthly_cost_limit_usd: string;
     }>(
-      `SELECT id, enabled, is_free_tier, free_eligibility_verified,
-              daily_token_limit, max_output_tokens
+      `SELECT id, provider_type, enabled, is_free_tier, free_eligibility_verified,
+              daily_request_limit, daily_token_limit, max_output_tokens, monthly_cost_limit_usd
          FROM public.ai_provider_configs
         WHERE id = $1 FOR UPDATE`,
       [providerId],
@@ -42,23 +63,80 @@ export async function reserveProviderBudget(providerId: number, raw: string) {
         WHERE singleton_id = TRUE FOR UPDATE`,
     );
     const settings = controls.rows[0];
-    const allowed = isAiDispatchAllowed({
-      settings: settings ?? null,
-      environmentEnabled:
-        process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true',
-      estimatedRequestCostUsd: cost,
-      freeEligibilityVerified: Boolean(
-        provider?.enabled &&
-        provider.is_free_tier &&
-        provider.free_eligibility_verified,
-      ),
-      freeUseAuthorized:
-        process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true',
-    });
-    if (!provider?.enabled || !settings || !allowed ||
-        provider.daily_token_limit < provider.max_output_tokens) {
+
+    if (!provider) {
       await db.query('ROLLBACK');
-      return null;
+      return { ok: false, status: 'NOT_FOUND', message: 'Provider not found.', httpStatus: 404 };
+    }
+    if (!provider.enabled) {
+      await db.query('ROLLBACK');
+      return { ok: false, status: 'PROVIDER_DISABLED', message: 'Enable the provider before testing it.', httpStatus: 409 };
+    }
+    if (!settings) {
+      await db.query('ROLLBACK');
+      return { ok: false, status: 'DISPATCH_BLOCKED', message: 'Global AI supervisor settings are unavailable.', httpStatus: 503 };
+    }
+
+    const freeVerified = provider.provider_type === 'OLLAMA' || (provider.is_free_tier && provider.free_eligibility_verified);
+    const allowed = isAiDispatchAllowed({
+      settings,
+      environmentEnabled: process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true',
+      estimatedRequestCostUsd: cost,
+      freeEligibilityVerified: freeVerified,
+      freeUseAuthorized: process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true',
+      paidCallsAuthorized: process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true',
+    });
+
+    if (!allowed) {
+      await db.query('ROLLBACK');
+      if (settings.emergency_stop) {
+        return { ok: false, status: 'DISPATCH_BLOCKED', message: 'Emergency Stop is active in Global AI Controls.', httpStatus: 403 };
+      }
+      if (!settings.external_calls_enabled) {
+        return { ok: false, status: 'DISPATCH_BLOCKED', message: 'Enable external provider calls in Global AI Controls first.', httpStatus: 403 };
+      }
+      if (settings.daily_request_limit < 1 || settings.daily_token_limit < 1) {
+        return {
+          ok: false,
+          status: 'QUOTA_EXHAUSTED',
+          message: 'Global AI Controls daily request or token limit is 0 (0 blocks all requests).',
+          httpStatus: 429,
+        };
+      }
+      if (cost === 0 && !freeVerified) {
+        return {
+          ok: false,
+          status: 'DISPATCH_BLOCKED',
+          message: 'Provider is not marked with verified free-tier eligibility.',
+          httpStatus: 403,
+        };
+      }
+      if (cost > 0 && process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED !== 'true') {
+        return {
+          ok: false,
+          status: 'DISPATCH_BLOCKED',
+          message: 'Paid API usage is not authorized by owner. Use an owner-verified free provider or authorize paid calls.',
+          httpStatus: 403,
+        };
+      }
+      return {
+        ok: false,
+        status: 'BUDGET_UNAVAILABLE',
+        message: 'Global daily spend limit or authorization gates block this request.',
+        httpStatus: 403,
+      };
+    }
+
+    if (provider.daily_token_limit < provider.max_output_tokens) {
+      await db.query('ROLLBACK');
+      return {
+        ok: false,
+        status: 'QUOTA_EXHAUSTED',
+        message: provider.daily_token_limit === 0
+          ? `Provider daily token limit is 0 (0 blocks requests). Set it to at least ${provider.max_output_tokens}.`
+          : `Provider daily token limit (${provider.daily_token_limit}) is below max output tokens (${provider.max_output_tokens}).`,
+        httpStatus: 429,
+      };
     }
 
     const usage = await db.query<{
@@ -85,7 +163,12 @@ export async function reserveProviderBudget(providerId: number, raw: string) {
         Number(currentUsage.total_cost) + cost >
           Number(settings.daily_spend_limit_usd)) {
       await db.query('ROLLBACK');
-      return null;
+      return {
+        ok: false,
+        status: 'QUOTA_EXHAUSTED',
+        message: 'Daily request, token, or spend quota has been reached for today.',
+        httpStatus: 429,
+      };
     }
 
     const result = await db.query<{ period_hour: Date }>(
@@ -110,8 +193,17 @@ export async function reserveProviderBudget(providerId: number, raw: string) {
        RETURNING period_hour`,
       [providerId, raw],
     );
+    if (!result.rows[0]?.period_hour) {
+      await db.query('ROLLBACK');
+      return {
+        ok: false,
+        status: 'QUOTA_EXHAUSTED',
+        message: 'Provider daily request limit or monthly spend cap is exhausted.',
+        httpStatus: 429,
+      };
+    }
     await db.query('COMMIT');
-    return result.rows[0]?.period_hour ?? null;
+    return { ok: true, periodHour: result.rows[0].period_hour };
   } catch (error) {
     await db.query('ROLLBACK').catch(() => {
       discard = true;
@@ -122,11 +214,28 @@ export async function reserveProviderBudget(providerId: number, raw: string) {
   }
 }
 
+export async function reserveProviderBudget(providerId: number, raw: string) {
+  const res = await reserveProviderBudgetDetailed(providerId, raw);
+  return res.ok ? res.periodHour : null;
+}
 
-export async function reserveProviderTest(providerId: number) {
+export async function reserveProviderTest(
+  providerId: number,
+  effectiveCostRaw?: string,
+) {
   return reserveProviderBudget(
     providerId,
-    process.env.SMARTEXIT_AI_TEST_MAX_COST_USD ?? '',
+    effectiveCostRaw ?? process.env.SMARTEXIT_AI_TEST_MAX_COST_USD ?? '',
+  );
+}
+
+export async function reserveProviderTestWithReason(
+  providerId: number,
+  effectiveCostRaw?: string,
+): Promise<BudgetReservationResult> {
+  return reserveProviderBudgetDetailed(
+    providerId,
+    effectiveCostRaw ?? process.env.SMARTEXIT_AI_TEST_MAX_COST_USD ?? '',
   );
 }
 

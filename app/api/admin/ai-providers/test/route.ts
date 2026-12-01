@@ -5,7 +5,7 @@ import { AuthError, requireAdmin } from '../../../../../lib/auth';
 import { query } from '../../../../../lib/db';
 import { validCsrf } from '../../../../../lib/http';
 import { decryptApiKey } from '../../../../../lib/ai/key-encryption';
-import { reserveProviderTest } from '../../../../../lib/ai/test-budget';
+import { reserveProviderTestWithReason } from '../../../../../lib/ai/test-budget';
 import { createProviderTransport } from '../../../../../lib/ai/provider-transport';
 import { isAllowedProviderEndpoint } from '../../../../../lib/ai/provider-security';
 import { isAiDispatchAllowed } from '../../../../../lib/ai/dispatch-policy';
@@ -36,6 +36,7 @@ type ProviderRow = {
   free_eligibility_verified: boolean;
   daily_token_limit: number;
   max_output_tokens: number;
+  monthly_cost_limit_usd: string;
 };
 
 type SettingsRow = {
@@ -128,6 +129,12 @@ export async function POST(request: NextRequest) {
     if (!provider.api_key_encrypted && provider.provider_type !== 'OLLAMA') {
       return NextResponse.json({ ok: false, status: 'NO_KEY', message: 'No API key configured for this provider. Set a key first.' }, { headers: noStore });
     }
+    if (!provider.model_name.trim()) {
+      return NextResponse.json(
+        { ok: false, status: 'NOT_CONFIGURED', message: 'Model ID is blank. Edit the provider and enter a supported model ID.' },
+        { status: 400, headers: noStore },
+      );
+    }
 
     const controlsResult = await query<SettingsRow>(
       `SELECT emergency_stop, external_calls_enabled,
@@ -137,20 +144,36 @@ export async function POST(request: NextRequest) {
         WHERE singleton_id = TRUE`,
     );
     const controls = controlsResult.rows[0] ?? null;
-    const rawCost = process.env.SMARTEXIT_AI_TEST_MAX_COST_USD ?? '';
-    const cost = /^\d{1,4}\.\d{4}$/.test(rawCost) ? Number(rawCost) : NaN;
+    const freeVerified = provider.provider_type === 'OLLAMA'
+      || (provider.is_free_tier && provider.free_eligibility_verified);
+    const effectiveCostRaw = freeVerified && Number(provider.monthly_cost_limit_usd ?? 0) === 0
+      ? '0.0000'
+      : (process.env.SMARTEXIT_AI_TEST_MAX_COST_USD ?? '0.0100');
+    const cost = /^\d{1,4}\.\d{4}$/.test(effectiveCostRaw) ? Number(effectiveCostRaw) : NaN;
     if (!isAiDispatchAllowed({
       settings: controls,
       environmentEnabled:
         process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true',
       estimatedRequestCostUsd: cost,
-      freeEligibilityVerified:
-        provider.is_free_tier && provider.free_eligibility_verified,
+      freeEligibilityVerified: freeVerified,
       freeUseAuthorized:
         process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true',
+      paidCallsAuthorized:
+        process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true',
     })) {
+      const reason = !controls || controls.emergency_stop
+        ? 'Emergency Stop is active in Global AI Controls. Uncheck Emergency Stop and Save & Apply to test.'
+        : !controls.external_calls_enabled
+          ? 'External provider calls are disabled in Global AI Controls. Enable them and Save & Apply.'
+          : controls.daily_request_limit < 1 || controls.daily_token_limit < 1
+            ? 'Global AI Controls daily request or token limit is 0 (0 blocks all requests).'
+            : cost === 0
+              ? 'Provider requires verified zero-cost free eligibility and server free-use authorization.'
+              : process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED !== 'true'
+                ? 'Paid API usage is blocked until owner approval. Configure a zero-cost free-verified provider or authorize paid usage.'
+                : 'Global daily spend limit blocks this test request.';
       return NextResponse.json(
-        { ok: false, status: 'DISPATCH_BLOCKED', message: 'Global emergency, budget, eligibility, or deployment gates block external requests.' },
+        { ok: false, status: 'DISPATCH_BLOCKED', message: reason },
         { status: 403, headers: noStore },
       );
     }
@@ -203,10 +226,14 @@ export async function POST(request: NextRequest) {
         onUsage: usage => { usageCapture.value = usage; },
       });
 
-      reservedHour = await reserveProviderTest(parsed.data.providerId);
-      if (!reservedHour) {
-        return NextResponse.json({ ok: false, status: 'BUDGET_UNAVAILABLE', message: 'Provider or global request, token, or spending allowance is unavailable.' }, { status: 429, headers: noStore });
+      const reservation = await reserveProviderTestWithReason(parsed.data.providerId, effectiveCostRaw);
+      if (!reservation.ok) {
+        return NextResponse.json(
+          { ok: false, status: reservation.status, message: reservation.message },
+          { status: reservation.httpStatus, headers: noStore },
+        );
       }
+      reservedHour = reservation.periodHour;
       const dispatch = await query<{
         emergency_stop: boolean;
         external_calls_enabled: boolean;
@@ -226,12 +253,14 @@ export async function POST(request: NextRequest) {
           process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED !== 'true') {
         throw new ProviderFailure('PROVIDER');
       }
-      await requestProvider(
+      const responseText = await requestProvider(
         'Reply with a short connection confirmation.',
         provider.model_name,
         signal,
       );
       const latencyMs = Date.now() - startMs;
+      const testedAt = new Date().toISOString();
+      const responsePreview = String(responseText ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
       try {
         await recordAiUsageAttempt({
           requestId,
@@ -252,9 +281,22 @@ export async function POST(request: NextRequest) {
         console.error('[ai-provider-test usage event]', loggingError);
       }
 
-      return NextResponse.json({ ok: true, status: 'CONNECTED', message: `Connected to ${provider.provider_name} in ${latencyMs}ms`, latencyMs }, { headers: noStore });
+      return NextResponse.json({
+        ok: true,
+        status: 'CONNECTED',
+        message: `Connected to ${provider.provider_name} (${provider.model_name}) in ${latencyMs}ms`,
+        model: provider.model_name,
+        responsePreview,
+        latencyMs,
+        tokenUsage: {
+          inputTokens: usageCapture.value?.inputTokens ?? null,
+          outputTokens: usageCapture.value?.outputTokens ?? null,
+        },
+        testedAt,
+      }, { headers: noStore });
     } catch (error) {
       const latencyMs = Date.now() - startMs;
+      const testedAt = new Date().toISOString();
       const status = error instanceof Error && 'kind' in error
         ? String(error.kind)
         : 'CONNECTION_FAILED';
@@ -289,6 +331,7 @@ export async function POST(request: NextRequest) {
           ...(httpStatus ? { httpStatus } : {}),
           message: formatProviderFailureMessage(status, httpStatus),
           latencyMs,
+          testedAt,
         },
         { headers: noStore },
       );
