@@ -29,6 +29,13 @@ export const EXPECTED_MIGRATIONS = [
   '202611110006_multi_exchange_execution_defaults_disabled.sql',
   '202611110007_admin_demo_exchange_neutral.sql',
   '202611140001_password_recovery.sql',
+  '202611270001_execution_notification_event_types.sql',
+  '202611280001_trade_performance_reporting.sql',
+  '202611290001_trade_lifecycle_events.sql',
+  '202611290002_adaptive_profit_protection.sql',
+  '202611290004_signal_seen_state.sql',
+  '202611290005_ai_provider_configs.sql',
+  '202612010001_binance_square_social_automation.sql',
 ];
 
 export const EXPECTED_VERIFICATION_FILES = EXPECTED_MIGRATIONS.map((name) => name);
