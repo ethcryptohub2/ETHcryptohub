@@ -84,6 +84,7 @@ const EVENT_NAMES = [
 type PostPreview = {
   content: string;
   chartDataUrl: string | null;
+  chartError?: string | null;
   chartWidth: number;
   chartHeight: number;
 };
@@ -352,6 +353,7 @@ export function SquareAutomationDashboard() {
           <button type="button" onClick={() => setPreview(null)}>Close preview</button>
         </div>
         <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preview.content}</pre>
+        {preview.chartError && <p className="muted">Chart preview unavailable: {preview.chartError}</p>}
         {preview.chartDataUrl && <Image
           src={preview.chartDataUrl}
           alt="Signal chart preview"

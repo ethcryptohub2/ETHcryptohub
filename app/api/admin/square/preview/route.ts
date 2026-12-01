@@ -54,36 +54,46 @@ export async function GET(request: NextRequest) {
       item.templates ?? {},
     );
     let chartDataUrl: string | null = null;
+    let chartError: string | null = null;
     if (item.chart_attachment_enabled) {
-      const eventAt = Date.parse(item.payload.eventTimestamp ?? item.payload.generatedAt);
-      if (!Number.isFinite(eventAt)) throw new Error('Queued event timestamp is invalid.');
-      const candles = await fetchSignalCandles(
-        item.payload.symbol,
-        item.chart_timeframe,
-        item.candle_count,
-        eventAt,
-      );
-      if (candles.length < 2) throw new Error('Insufficient historical candles for this signal timestamp.');
-      const image = await generateSignalChart(item.payload, candles, {
-        width: item.image_width,
-        height: item.image_height,
-        theme: item.chart_theme,
-        arrows: item.arrows_enabled,
-        watermarkText: item.watermark_text,
-        candleTimeframe: item.chart_timeframe,
-      });
-      chartDataUrl = `data:image/png;base64,${image.toString('base64')}`;
+      try {
+        const eventAt = Date.parse(item.payload.eventTimestamp ?? item.payload.generatedAt);
+        if (!Number.isFinite(eventAt)) throw new Error('Queued event timestamp is invalid.');
+        const candles = await fetchSignalCandles(
+          item.payload.symbol,
+          item.chart_timeframe,
+          item.candle_count,
+          eventAt,
+        );
+        if (candles.length < 2) throw new Error('Insufficient historical candles for this signal timestamp.');
+        const image = await generateSignalChart(item.payload, candles, {
+          width: item.image_width,
+          height: item.image_height,
+          theme: item.chart_theme,
+          arrows: item.arrows_enabled,
+          watermarkText: item.watermark_text,
+          candleTimeframe: item.chart_timeframe,
+        });
+        chartDataUrl = `data:image/png;base64,${image.toString('base64')}`;
+      } catch (chartFailure) {
+        console.error('[square/preview chart]', chartFailure);
+        chartError = chartFailure instanceof Error
+          ? chartFailure.message
+          : 'Chart preview could not be rendered.';
+      }
     }
     return NextResponse.json({
       ok: true,
       content,
       chartDataUrl,
+      chartError,
       chartWidth: item.image_width,
       chartHeight: item.image_height,
       previewOnly: true,
       publicPostCreated: false,
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
+    console.error('[square/preview]', error);
     return NextResponse.json({
       error: error instanceof AuthError ? error.message : 'Post preview could not be generated.',
     }, {

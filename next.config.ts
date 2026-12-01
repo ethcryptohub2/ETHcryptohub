@@ -4,7 +4,7 @@ const nextConfig: NextConfig = {
   experimental: {
     authInterrupts: true,
   },
-  serverExternalPackages: ['pg'],
+  serverExternalPackages: ['pg', 'sharp'],
   outputFileTracingIncludes: {
     '/*': ['./supabase/migrations/*.sql'],
   },
