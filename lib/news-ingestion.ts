@@ -16,6 +16,13 @@ import {
 
 const NEWS_INGESTION_LOCK = 'ethcryptohub-news-ingestion';
 const MAX_STORED_PER_RUN = 500;
+const NEWS_RETENTION_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export function isNewsOlderThanRetention(publishedAt: string | null, nowMs = Date.now()): boolean {
+  if (!publishedAt) return false;
+  const parsed = Date.parse(publishedAt);
+  return Number.isFinite(parsed) && parsed < nowMs - NEWS_RETENTION_WINDOW_MS;
+}
 
 function sourceAdapterConfig(source: Awaited<ReturnType<typeof listRunnableNewsSources>>[number]): NewsSourceAdapterConfig {
   return {
@@ -44,12 +51,34 @@ async function categoryMap(client: PoolClient): Promise<Map<string, number>> {
   return new Map(result.rows.filter((row) => row.is_enabled).map((row) => [row.category_key, row.id]));
 }
 
+async function isPreviouslyDeletedNews(
+  client: PoolClient,
+  sourceId: number,
+  externalId: string,
+  canonicalUrl: string,
+  headline: string,
+): Promise<boolean> {
+  const result = await client.query<{ deleted: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM public.news_deleted_tombstones
+        WHERE expires_at > NOW()
+          AND (
+            canonical_url = $1
+            OR (source_id = $2 AND external_id = $3)
+            OR headline_lower = LOWER($4)
+          )
+     ) AS deleted`,
+    [canonicalUrl, sourceId, externalId, headline],
+  );
+  return result.rows[0]?.deleted ?? false;
+}
+
 async function isNearDuplicate(client: PoolClient, headline: string, canonicalUrl: string): Promise<boolean> {
   const result = await client.query<{ duplicate: boolean }>(
     `SELECT EXISTS (
        SELECT 1 FROM public.news_articles
         WHERE canonical_url = $1
-           OR (LOWER(headline) = LOWER($2) AND fetched_at >= NOW() - INTERVAL '7 days')
+           OR (LOWER(headline) = LOWER($2) AND fetched_at >= NOW() - INTERVAL '24 hours')
      ) AS duplicate`,
     [canonicalUrl, headline],
   );
@@ -129,6 +158,14 @@ export async function runNewsIngestion(options: { manual?: boolean } = {}) {
           if (!permittedCategories.has(article.categoryKey)) continue;
           const categoryId = categories.get(article.categoryKey);
           if (!categoryId) continue;
+          if (isNewsOlderThanRetention(article.publishedAt, now)) {
+            duplicates += 1;
+            continue;
+          }
+          if (await isPreviouslyDeletedNews(client, source.id, article.externalId, article.canonicalUrl, article.headline)) {
+            duplicates += 1;
+            continue;
+          }
           if (settings.duplicate_detection_enabled &&
               await isNearDuplicate(client, article.headline, article.canonicalUrl)) {
             duplicates += 1;

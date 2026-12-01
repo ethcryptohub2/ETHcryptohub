@@ -228,6 +228,7 @@ export async function listAdminNewsArticles(input: { page?: number; status?: 'PE
          FROM public.news_articles a
          JOIN public.news_categories c ON c.id = a.category_id
         WHERE a.publication_status = $1
+          AND COALESCE(a.published_at, a.fetched_at, a.created_at) >= NOW() - INTERVAL '24 hours'
         ORDER BY a.fetched_at DESC, a.id DESC
         LIMIT $2 OFFSET $3`,
       [status, ADMIN_NEWS_PAGE_SIZE, offset],
@@ -235,7 +236,8 @@ export async function listAdminNewsArticles(input: { page?: number; status?: 'PE
     query<{ pending: string; published: string }>(
       `SELECT COUNT(*) FILTER (WHERE publication_status = 'PENDING')::TEXT AS pending,
               COUNT(*) FILTER (WHERE publication_status = 'PUBLISHED')::TEXT AS published
-         FROM public.news_articles`,
+         FROM public.news_articles
+        WHERE COALESCE(published_at, fetched_at, created_at) >= NOW() - INTERVAL '24 hours'`,
     ),
   ]);
   const pendingTotal = Number(counts.rows[0]?.pending ?? 0);
@@ -308,23 +310,30 @@ export async function storeFetchedNewsArticle(
   const ownsConnection = !connection;
   try {
     await client.query('BEGIN');
+    const articleKey = createHash('sha256').update(`${source.id}:${article.externalId}:${article.canonicalUrl}`).digest('hex');
     const saved = await client.query<{ id: string }>(
       `INSERT INTO public.news_articles (
          source_id, external_id, article_key, canonical_url, headline, description, image_url,
          original_url, source_name, published_at, ticker_symbols, category_id,
          sentiment, priority, verification_status, publication_status,
          published_at_admin
-       ) VALUES (
+       )
+       SELECT
          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::TIMESTAMPTZ, $11::TEXT[], $12,
          $13, $14, $15, $16,
          CASE WHEN $17 THEN NOW() ELSE NULL END
-       )
+       WHERE ($10::TIMESTAMPTZ IS NULL OR $10::TIMESTAMPTZ >= NOW() - INTERVAL '24 hours')
+         AND NOT EXISTS (
+           SELECT 1 FROM public.news_deleted_tombstones t
+            WHERE t.expires_at > NOW()
+              AND (t.canonical_url = $4 OR t.article_key = $3 OR (t.source_id = $1 AND t.external_id = $2))
+         )
        ON CONFLICT DO NOTHING
        RETURNING id::TEXT AS id`,
       [
         source.id,
         article.externalId,
-        createHash('sha256').update(`${source.id}:${article.externalId}:${article.canonicalUrl}`).digest('hex'),
+        articleKey,
         article.canonicalUrl,
         article.headline,
         article.description,
@@ -491,6 +500,7 @@ export async function getPublishedNews(input: {
   const clauses = [
     `a.publication_status = 'PUBLISHED'`,
     `a.verification_status = 'VERIFIED'`,
+    `COALESCE(a.published_at, a.fetched_at, a.created_at) >= NOW() - INTERVAL '24 hours'`,
     `c.is_enabled = TRUE`,
     `c.category_key = ANY($1::TEXT[])`,
     `c.category_key = ANY($2::TEXT[])`,
@@ -543,7 +553,12 @@ export async function getPublishedNews(input: {
 
 export async function getUnreadNewsCount(userId: number): Promise<number> {
   const result = await query<{ count: string }>(
-    `SELECT COUNT(*)::TEXT AS count FROM public.news_notifications WHERE user_id = $1 AND read_at IS NULL`,
+    `SELECT COUNT(*)::TEXT AS count
+       FROM public.news_notifications n
+       JOIN public.news_articles a ON a.id = n.article_id
+      WHERE n.user_id = $1
+        AND n.read_at IS NULL
+        AND COALESCE(a.published_at, a.fetched_at, a.created_at) >= NOW() - INTERVAL '24 hours'`,
     [userId],
   );
   return Number(result.rows[0]?.count ?? 0);
