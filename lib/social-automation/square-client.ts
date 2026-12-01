@@ -110,9 +110,15 @@ export async function publishSquarePost(
   if (result.publishStatus === 'success_without_post_id') {
     return { postId: null, publicUrl: null, unknownSubmissionOutcome: true };
   }
+  const postId = result.id ? String(result.id) : null;
+  const publicUrl = result.shareLink
+    ? String(result.shareLink)
+    : postId
+      ? `https://www.binance.com/square/post/${postId}`
+      : null;
   return {
-    postId: result.id ? String(result.id) : null,
-    publicUrl: result.shareLink ? String(result.shareLink) : null,
+    postId,
+    publicUrl,
     unknownSubmissionOutcome: false,
   };
 }

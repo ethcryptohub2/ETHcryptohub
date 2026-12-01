@@ -39,7 +39,7 @@ const schema = z.object({
   imageHeight: z.number().int().min(540).max(2160),
   chartFailureBehavior: z.enum(['TEXT_ONLY','HOLD_REVIEW']),
   maximumSignalAgeSeconds: z.number().int().min(30).max(86400),
-  minimumIntervalSeconds: z.number().int().min(0).max(3600),
+  minimumIntervalSeconds: z.number().int().min(0).max(86400),
   dailyPostLimit: z.number().int().min(1).max(100),
   dailyMediaLimit: z.number().int().min(1).max(400),
   reserveFinalOutcomes: z.number().int().min(0).max(100),

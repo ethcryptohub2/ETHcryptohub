@@ -1,5 +1,13 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
+    if (process.env.VERCEL !== '1' && process.env.DISABLE_SQUARE_WORKER !== 'true' && !process.env.NODE_TEST_CONTEXT) {
+      try {
+        const { ensureSquareWorkerStarted } = await import('./workers/square-publisher-worker');
+        ensureSquareWorkerStarted();
+      } catch (error) {
+        console.error('Square publisher worker startup skipped due to error:', error);
+      }
+    }
     if (process.env.VERCEL === '1' || process.env.DISABLE_BACKGROUND_SCANNER === 'true') {
       return;
     }

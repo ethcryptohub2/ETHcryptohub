@@ -64,15 +64,42 @@ type QueueItem = {
   public_url?: string | null;
   post_id?: string | null;
   content: string | null;
+  custom_content_edited?: boolean;
+  scheduled_for?: string | null;
+  next_attempt_at?: string | null;
+  signal_status?: string | null;
+  signal_expires_at?: string | null;
   error_reason: string | null;
   chart_url?: string | null;
   chart_asset_id?: string | null;
-  payload: { publicSignalId?: string };
+  payload: { publicSignalId?: string; symbol?: string };
+};
+
+type SchedulerInfo = {
+  workerOnline: boolean;
+  workerStatus: string;
+  lastHeartbeat: string | null;
+  lastWorkerError: string | null;
+  minimumIntervalSeconds: number;
+  lastSuccessfulPost: string | null;
+  lastSuccessfulPostId: string | null;
+  lastSuccessfulPostUrl: string | null;
+  nextPublishAt: string | null;
+  nextScheduledPost: {
+    id: string;
+    symbol: string;
+    event_type: string;
+    status: string;
+    next_attempt_at: string;
+    scheduled_for: string | null;
+  } | null;
+  exactFailureReason: string | null;
 };
 
 type Overview = {
   settings: Settings;
-  workers: Array<{ status: string; last_seen_at: string; last_error: string | null }>;
+  workers: Array<{ worker_id?: string; status: string; last_seen_at: string; last_error: string | null }>;
+  scheduler?: SchedulerInfo;
   counters: Record<string, number | string | null>;
 };
 
@@ -81,13 +108,45 @@ const EVENT_NAMES = [
   'TRAILING_ACTIVATED','TRAILING_UPDATED','TRAILING_EXIT','SIGNAL_EXPIRED','SIGNAL_CANCELLED',
 ];
 
+const INTERVAL_PRESETS = [
+  { label: '5m', seconds: 300 },
+  { label: '10m', seconds: 600 },
+  { label: '15m', seconds: 900 },
+  { label: '30m', seconds: 1800 },
+  { label: '60m', seconds: 3600 },
+];
+
 type PostPreview = {
+  queueId?: string;
+  status?: string;
+  customContentEdited?: boolean;
+  scheduledFor?: string | null;
   content: string;
   chartDataUrl: string | null;
   chartError?: string | null;
   chartWidth: number;
   chartHeight: number;
 };
+
+function formatCountdown(targetIso: string | null | undefined, nowMs: number): string {
+  if (!targetIso) return '—';
+  const targetMs = Date.parse(targetIso);
+  if (!Number.isFinite(targetMs)) return '—';
+  const diffSec = Math.round((targetMs - nowMs) / 1000);
+  if (diffSec <= 0) return 'Due now';
+  const hours = Math.floor(diffSec / 3600);
+  const mins = Math.floor((diffSec % 3600) / 60);
+  const secs = diffSec % 60;
+  if (hours > 0) return `${hours}h ${mins}m ${secs}s`;
+  if (mins > 0) return `${mins}m ${secs}s`;
+  return `${secs}s`;
+}
+
+function defaultScheduleInput(): string {
+  const target = new Date(Date.now() + 30 * 60_000);
+  const local = new Date(target.getTime() - target.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
+}
 
 type HistoryFilters = {
   status: string;
@@ -110,6 +169,9 @@ export function SquareAutomationDashboard() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [queueTotal, setQueueTotal] = useState(0);
+  const [queuePage, setQueuePage] = useState(1);
+  const [queueStatusFilter, setQueueStatusFilter] = useState('');
   const [history, setHistory] = useState<QueueItem[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
@@ -128,15 +190,26 @@ export function SquareAutomationDashboard() {
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<PostPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingContent, setEditingContent] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmPublishId, setConfirmPublishId] = useState<string | null>(null);
+  const [publishingId, setPublishingId] = useState<string | null>(null);
+  const [schedulingId, setSchedulingId] = useState<string | null>(null);
+  const [scheduleValue, setScheduleValue] = useState(defaultScheduleInput);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const load = useCallback(async () => {
+    const queueParams = new URLSearchParams({ page: String(queuePage), pageSize: '15' });
+    if (queueStatusFilter) queueParams.set('status', queueStatusFilter);
     const historyParams = historyFilterParams(appliedHistoryFilters);
     historyParams.set('page', String(historyPage));
     historyParams.set('pageSize', '10');
     const [healthResponse, settingsResponse, queueResponse, historyResponse, credentialResponse, notificationResponse] = await Promise.all([
       fetch('/api/admin/square/health', { cache: 'no-store' }),
       fetch('/api/admin/square/settings', { cache: 'no-store' }),
-      fetch('/api/admin/square/queue?page=1&pageSize=10', { cache: 'no-store' }),
+      fetch(`/api/admin/square/queue?${queueParams.toString()}`, { cache: 'no-store' }),
       fetch(`/api/admin/square/history?${historyParams.toString()}`, { cache: 'no-store' }),
       fetch('/api/admin/square/credentials', { cache: 'no-store' }),
       fetch('/api/admin/square/notifications', { cache: 'no-store' }),
@@ -161,11 +234,17 @@ export function SquareAutomationDashboard() {
       setSettings(null);
     }
     setQueue(queueBody.items ?? []);
+    setQueueTotal(queueBody.total ?? 0);
     setHistory(historyBody.items ?? []);
     setHistoryTotal(historyBody.total ?? 0);
     setNotifications(notificationBody.events ?? []);
     setCredential(credentialBody);
-  }, [appliedHistoryFilters, historyPage]);
+  }, [appliedHistoryFilters, historyPage, queuePage, queueStatusFilter]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   async function refreshNotifications() {
     try {
@@ -316,7 +395,7 @@ export function SquareAutomationDashboard() {
     else await load();
   }
 
-  async function showPreview(queueId: string) {
+  async function showPreview(queueId: string, openPublishReview = false) {
     setError('');
     setPreviewLoading(queueId);
     try {
@@ -324,6 +403,7 @@ export function SquareAutomationDashboard() {
       const body = await response.json() as PostPreview & { error?: string };
       if (!response.ok) throw new Error(body.error ?? 'Post preview could not be generated.');
       setPreview(body);
+      setConfirmPublishId(openPublishReview ? queueId : null);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Post preview could not be generated.');
     } finally {
@@ -331,7 +411,145 @@ export function SquareAutomationDashboard() {
     }
   }
 
+  async function openEditor(item: QueueItem) {
+    setError('');
+    setConfirmCancelId(null);
+    if (item.content && item.content.trim().length > 0) {
+      setEditingId(item.id);
+      setEditingContent(item.content);
+      return;
+    }
+    setPreviewLoading(item.id);
+    try {
+      const response = await fetch(`/api/admin/square/preview?id=${encodeURIComponent(item.id)}`, { cache: 'no-store' });
+      const body = await response.json() as PostPreview & { error?: string };
+      if (!response.ok) throw new Error(body.error ?? 'Could not load post text for editing.');
+      setEditingId(item.id);
+      setEditingContent(body.content ?? '');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load post text for editing.');
+    } finally {
+      setPreviewLoading(null);
+    }
+  }
+
+  async function saveEdit() {
+    if (!editingId || !csrf) return;
+    setError('');
+    setSavingEdit(true);
+    try {
+      const response = await fetch('/api/admin/square/edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ queueId: editingId, content: editingContent }),
+      });
+      const body = await response.json() as { error?: string; content?: string };
+      if (!response.ok) throw new Error(body.error ?? 'Could not save post edit.');
+      if (preview?.queueId === editingId && body.content) {
+        setPreview({ ...preview, content: body.content, customContentEdited: true });
+      }
+      setEditingId(null);
+      setEditingContent('');
+      setMessage('Post content saved.');
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not save post edit.');
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function confirmPublishNow(queueId: string) {
+    if (!csrf) return;
+    setError('');
+    setPublishingId(queueId);
+    try {
+      const response = await fetch('/api/admin/square/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ queueId }),
+      });
+      const body = await response.json() as {
+        ok?: boolean;
+        status?: string;
+        postId?: string | null;
+        publicUrl?: string | null;
+        error?: string;
+      };
+      if (!response.ok) throw new Error(body.error ?? 'Manual publish failed.');
+      setConfirmPublishId(null);
+      setPreview(null);
+      setMessage(
+        body.status === 'DRY_RUN'
+          ? `Dry-run completed for queue item #${queueId}. No public post was sent.`
+          : `Published post #${queueId} (${body.postId ?? body.status ?? 'PUBLISHED'}).`,
+      );
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Manual publish failed.');
+      await load();
+    } finally {
+      setPublishingId(null);
+    }
+  }
+
+  function openScheduler(item: QueueItem) {
+    setError('');
+    setConfirmCancelId(null);
+    setSchedulingId(item.id);
+    if (item.scheduled_for && Number.isFinite(Date.parse(item.scheduled_for))) {
+      const d = new Date(item.scheduled_for);
+      const local = new Date(d.getTime() - d.getTimezoneOffset() * 60_000);
+      setScheduleValue(local.toISOString().slice(0, 16));
+    } else {
+      setScheduleValue(defaultScheduleInput());
+    }
+  }
+
+  async function saveSchedule(queueId: string) {
+    if (!csrf || !scheduleValue) return;
+    setError('');
+    const parsedMs = Date.parse(scheduleValue);
+    if (!Number.isFinite(parsedMs)) {
+      setError('Please select a valid future date and time.');
+      return;
+    }
+    const response = await fetch('/api/admin/square/schedule', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify({ queueId, scheduledFor: new Date(parsedMs).toISOString() }),
+    });
+    const body = await response.json() as { error?: string; scheduledFor?: string };
+    if (!response.ok) {
+      setError(body.error ?? 'Could not schedule post.');
+      return;
+    }
+    setSchedulingId(null);
+    setMessage(`Post #${queueId} scheduled for ${new Date(parsedMs).toLocaleString()}.`);
+    await load();
+  }
+
+  async function cancelPost(queueId: string) {
+    if (!csrf) return;
+    setError('');
+    const response = await fetch('/api/admin/square/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify({ queueId }),
+    });
+    const body = await response.json() as { error?: string };
+    if (!response.ok) {
+      setError(body.error ?? 'Could not cancel queued post.');
+      return;
+    }
+    setConfirmCancelId(null);
+    if (preview?.queueId === queueId) setPreview(null);
+    setMessage(`Queue item #${queueId} cancelled.`);
+    await load();
+  }
+
   const counters = overview?.counters;
+  const scheduler = overview?.scheduler;
   const historyExportQuery = historyFilterParams(appliedHistoryFilters).toString();
   const checkbox = (label: string, value: boolean, onChange: (value: boolean) => void, disabled = false) => (
     <label key={label} style={{ display: 'block', margin: '8px 0' }}>
@@ -348,10 +566,26 @@ export function SquareAutomationDashboard() {
       {error && <p className="error" role="alert">{error}</p>}
       {message && <p className="success" role="status">{message}</p>}
       {preview && <section className="card" aria-label="Post preview">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <h2>Preview only · no public post created</h2>
-          <button type="button" onClick={() => setPreview(null)}>Close preview</button>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <h2>
+            {confirmPublishId === preview.queueId
+              ? `Review & Confirm Publish · Queue #${preview.queueId}`
+              : 'Preview only · no public post created'}
+          </h2>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {preview.queueId && !['PUBLISHED', 'PROCESSING', 'UNKNOWN_SUBMISSION_OUTCOME'].includes(preview.status ?? '') && (
+              <>
+                <button type="button" onClick={() => {
+                  setEditingId(preview.queueId ?? null);
+                  setEditingContent(preview.content);
+                }}>Edit text</button>
+                <button type="button" onClick={() => setConfirmPublishId(preview.queueId ?? null)}>Publish Now</button>
+              </>
+            )}
+            <button type="button" onClick={() => { setPreview(null); setConfirmPublishId(null); }}>Close preview</button>
+          </div>
         </div>
+        {preview.customContentEdited && <p className="mono muted">Custom edited text active</p>}
         <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preview.content}</pre>
         {preview.chartError && <p className="muted">Chart preview unavailable: {preview.chartError}</p>}
         {preview.chartDataUrl && <Image
@@ -363,18 +597,95 @@ export function SquareAutomationDashboard() {
           style={{ maxWidth: '100%', height: 'auto' }}
         />}
         {!preview.chartDataUrl && !preview.chartError && <p className="muted">Chart attachment is disabled for this post.</p>}
+        {preview.queueId && confirmPublishId === preview.queueId && (
+          <div style={{ marginTop: 14, padding: 12, border: '1px solid rgba(255,255,255,0.2)', borderRadius: 8 }}>
+            <p style={{ margin: '0 0 8px' }}>
+              <strong>Publishing Mode:</strong> {settings?.publishing_mode ?? 'DRY_RUN'}{' '}
+              {settings?.publishing_mode === 'DRY_RUN'
+                ? '(Simulates publish locally and records DRY_RUN history — no Binance Square post created.)'
+                : '(Will send this text and chart to live Binance Square right now.)'}
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="button"
+                disabled={publishingId === preview.queueId || !csrf}
+                onClick={() => void confirmPublishNow(preview.queueId!)}
+              >
+                {publishingId === preview.queueId
+                  ? 'Publishing…'
+                  : settings?.publishing_mode === 'DRY_RUN'
+                    ? 'Confirm Publish Now (DRY RUN)'
+                    : 'Confirm Publish Now (LIVE)'}
+              </button>
+              <button type="button" onClick={() => setConfirmPublishId(null)}>Cancel confirmation</button>
+            </div>
+          </div>
+        )}
       </section>}
 
       <section className="card" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: 12 }}>
         {[
           ['Posts published today', counters?.postsPublishedToday],
           ['Pending posts', counters?.pendingPosts],
+          ['Scheduled posts', counters?.scheduledPosts],
           ['Failed posts', counters?.failedPosts],
           ['Remaining daily quota', counters?.remainingDailyQuota],
           ['Media uploads today', counters?.mediaUploadsToday],
           ['Unknown outcomes', counters?.unknownSubmissionOutcomes],
           ['Average latency (ms)', counters?.averagePublishingLatencyMs],
         ].map(([label, value]) => <div key={String(label)}><span className="mono muted">{label}</span><br/><strong>{String(value ?? 0)}</strong></div>)}
+      </section>
+
+      <section className="card" style={{ marginTop: 16 }} aria-label="Scheduler health summary">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <h2 style={{ margin: 0 }}>Worker &amp; Scheduler Health</h2>
+          <span
+            className="mono"
+            style={{
+              padding: '4px 10px',
+              borderRadius: 999,
+              fontWeight: 700,
+              backgroundColor: scheduler?.workerOnline ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.2)',
+              color: scheduler?.workerOnline ? '#34d399' : '#f87171',
+            }}
+          >
+            {scheduler?.workerOnline ? 'WORKER ONLINE' : `WORKER ${scheduler?.workerStatus ?? 'OFFLINE'}`}
+          </span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: 12, marginTop: 12 }}>
+          <div>
+            <span className="mono muted">Last heartbeat</span><br/>
+            <strong>{scheduler?.lastHeartbeat ? new Date(scheduler.lastHeartbeat).toLocaleString() : 'Never recorded'}</strong>
+          </div>
+          <div>
+            <span className="mono muted">Last successful post</span><br/>
+            <strong>{scheduler?.lastSuccessfulPost ? new Date(scheduler.lastSuccessfulPost).toLocaleString() : 'None yet'}</strong>
+            {scheduler?.lastSuccessfulPostUrl && (
+              <>
+                <br/>
+                <a href={scheduler.lastSuccessfulPostUrl} target="_blank" rel="noreferrer">View post #{scheduler.lastSuccessfulPostId ?? ''}</a>
+              </>
+            )}
+          </div>
+          <div>
+            <span className="mono muted">Next publishing time</span><br/>
+            <strong>{scheduler?.nextPublishAt ? new Date(scheduler.nextPublishAt).toLocaleString() : 'Waiting for eligible post'}</strong>
+            {scheduler?.nextPublishAt && (
+              <div className="mono muted">Countdown: {formatCountdown(scheduler.nextPublishAt, nowMs)}</div>
+            )}
+          </div>
+          <div>
+            <span className="mono muted">Posting interval limit</span><br/>
+            <strong>{Math.round((scheduler?.minimumIntervalSeconds ?? settings?.minimum_interval_seconds ?? 1800) / 60)} min</strong>
+            <div className="muted" style={{ fontSize: 12 }}>1 eligible post per interval</div>
+          </div>
+        </div>
+        {scheduler?.exactFailureReason && (
+          <p className="error" style={{ marginTop: 12, marginBottom: 0 }}>
+            Exact failure reason: {scheduler.exactFailureReason}
+          </p>
+        )}
       </section>
 
       {settings && (
@@ -434,11 +745,42 @@ export function SquareAutomationDashboard() {
             <label>Image height <input type="number" min={540} max={2160} value={settings.image_height} onChange={(event) => update('image_height', Number(event.target.value))}/></label>
           </div>
           <div className="card">
-            <h2>Limits</h2>
+            <h2>Limits &amp; Posting Interval</h2>
             <label>Daily post limit <input type="number" min={1} max={100} value={settings.daily_post_limit} onChange={(event) => update('daily_post_limit', Number(event.target.value))}/></label>
             <label>Daily media limit <input type="number" min={1} max={400} value={settings.daily_media_limit} onChange={(event) => update('daily_media_limit', Number(event.target.value))}/></label>
             <label>Final outcome reserve <input type="number" min={0} max={100} value={settings.reserve_final_outcomes} onChange={(event) => update('reserve_final_outcomes', Number(event.target.value))}/></label>
             <label>Maximum signal age (seconds) <input type="number" min={30} value={settings.maximum_signal_age_seconds} onChange={(event) => update('maximum_signal_age_seconds', Number(event.target.value))}/></label>
+            <div style={{ marginTop: 12 }}>
+              <span style={{ display: 'block', marginBottom: 6 }}>Posting interval (default 30 min · publishes 1 eligible post per interval, no burst)</span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                {INTERVAL_PRESETS.map((preset) => {
+                  const selected = settings.minimum_interval_seconds === preset.seconds;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className={selected ? 'button' : 'button-secondary'}
+                      onClick={() => update('minimum_interval_seconds', preset.seconds)}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <label>
+                Custom interval (minutes){' '}
+                <input
+                  type="number"
+                  min={1}
+                  max={1440}
+                  value={Math.max(1, Math.round(settings.minimum_interval_seconds / 60))}
+                  onChange={(event) => {
+                    const mins = Math.max(1, Math.min(1440, Number(event.target.value) || 30));
+                    update('minimum_interval_seconds', mins * 60);
+                  }}
+                />
+              </label>
+            </div>
           </div>
           <div className="card">
             <h2>Publishing schedule</h2>
@@ -521,8 +863,12 @@ export function SquareAutomationDashboard() {
       )}
 
       <section className="card" style={{ marginTop: 20 }}>
-        <h2>Worker status</h2>
-        {overview?.workers.map((worker, index) => <p key={`${worker.last_seen_at}-${index}`}>{worker.status} · last heartbeat {worker.last_seen_at} {worker.last_error ? `· ${worker.last_error}` : ''}</p>)}
+        <h2>Worker status history</h2>
+        {overview?.workers.map((worker, index) => (
+          <p key={`${worker.last_seen_at}-${index}`}>
+            {worker.worker_id ? `${worker.worker_id} · ` : ''}{worker.status} · last heartbeat {new Date(worker.last_seen_at).toLocaleString()} {worker.last_error ? `· ${worker.last_error}` : ''}
+          </p>
+        ))}
         {!overview?.workers.length && <p className="muted">No worker heartbeat recorded.</p>}
       </section>
 
@@ -542,18 +888,144 @@ export function SquareAutomationDashboard() {
       </section>
 
       <section className="card" style={{ marginTop: 20 }}>
-        <h2>Publishing queue</h2>
-        <div style={{ overflowX: 'auto' }}><table className="scan-table"><thead><tr><th>Signal</th><th>Event</th><th>Mode status</th><th>Content</th><th>Actions</th></tr></thead><tbody>
-          {queue.map((item) => <tr key={item.id}><td>{item.symbol} {item.side}<br/>{item.payload?.publicSignalId}</td><td>{item.event_type}</td><td>{item.status}<br/>{item.error_reason}</td><td>{item.content}</td><td>
-            <button type="button" disabled={previewLoading === item.id} onClick={() => void showPreview(item.id)}>
-              {previewLoading === item.id ? 'Generating…' : 'Preview post'}
-            </button>
-            {item.status === 'AWAITING_APPROVAL' && <button onClick={() => void approve(item.id)}>Approve</button>}
-            {['FAILED','QUOTA_HOLD','STALE'].includes(item.status) && <button onClick={() => void retry(item.id)}>Retry</button>}
-            {item.chart_url && <a href={item.chart_url} target="_blank" rel="noreferrer">Published chart</a>}
-            {!item.chart_url && item.chart_asset_id && <a href={`/api/admin/square/chart-preview?id=${item.chart_asset_id}`} target="_blank" rel="noreferrer">Preview chart</a>}
-          </td></tr>)}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 12 }}>
+          <h2 style={{ margin: 0 }}>Publishing queue</h2>
+          <label>
+            Filter status{' '}
+            <select
+              value={queueStatusFilter}
+              onChange={(event) => {
+                setQueueStatusFilter(event.target.value);
+                setQueuePage(1);
+              }}
+            >
+              <option value="">All statuses</option>
+              {['PENDING','SCHEDULED','AWAITING_APPROVAL','RETRY_SCHEDULED','PROCESSING','QUOTA_HOLD','FAILED','STALE','CANCELLED','DRY_RUN','PUBLISHED','UNKNOWN_SUBMISSION_OUTCOME'].map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        {editingId && (
+          <div className="card" style={{ marginBottom: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0 }}>Edit Post Content · Queue #{editingId}</h3>
+              <button type="button" onClick={() => { setEditingId(null); setEditingContent(''); }}>Close editor</button>
+            </div>
+            <textarea
+              rows={7}
+              maxLength={2000}
+              value={editingContent}
+              onChange={(event) => setEditingContent(event.target.value)}
+              style={{ display: 'block', width: '100%', marginTop: 8, fontFamily: 'inherit' }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
+              <span className="mono muted">{editingContent.length} / 2000 characters</span>
+              <button type="button" className="button" disabled={savingEdit || !editingContent.trim() || !csrf} onClick={() => void saveEdit()}>
+                {savingEdit ? 'Saving…' : 'Save edited text'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {schedulingId && (
+          <div className="card" style={{ marginBottom: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0 }}>Schedule Post · Queue #{schedulingId}</h3>
+              <button type="button" onClick={() => setSchedulingId(null)}>Close</button>
+            </div>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+              <label>
+                Publish at{' '}
+                <input
+                  type="datetime-local"
+                  value={scheduleValue}
+                  onChange={(event) => setScheduleValue(event.target.value)}
+                />
+              </label>
+              <button type="button" className="button" disabled={!scheduleValue || !csrf} onClick={() => void saveSchedule(schedulingId)}>
+                Confirm Schedule
+              </button>
+            </div>
+            <p className="muted" style={{ marginBottom: 0 }}>Persists across restarts; signal freshness is revalidated before publishing.</p>
+          </div>
+        )}
+
+        <div style={{ overflowX: 'auto' }}><table className="scan-table"><thead><tr><th>Signal</th><th>Event</th><th>Status</th><th>Schedule / Next Try</th><th>Content</th><th>Actions</th></tr></thead><tbody>
+          {queue.map((item) => {
+            const targetTime = item.scheduled_for ?? item.next_attempt_at;
+            const isTerminalOrActive = ['PUBLISHED', 'PROCESSING', 'UNKNOWN_SUBMISSION_OUTCOME'].includes(item.status);
+            return (
+              <tr key={item.id}>
+                <td>
+                  {item.symbol} {item.side}<br/>
+                  <span className="mono muted">{item.payload?.publicSignalId ?? `#${item.id}`}</span>
+                  {item.signal_status && <div className="muted" style={{ fontSize: 12 }}>Signal: {item.signal_status}</div>}
+                </td>
+                <td>{item.event_type}</td>
+                <td>
+                  <strong>{item.status}</strong>
+                  {item.custom_content_edited && <div className="mono muted">Edited</div>}
+                  {item.error_reason && <div className="muted" style={{ fontSize: 12 }}>{item.error_reason}</div>}
+                </td>
+                <td>
+                  {item.scheduled_for ? (
+                    <>
+                      <div className="mono">Scheduled: {new Date(item.scheduled_for).toLocaleString()}</div>
+                      <div className="mono muted">In: {formatCountdown(item.scheduled_for, nowMs)}</div>
+                    </>
+                  ) : targetTime && ['PENDING', 'RETRY_SCHEDULED', 'AWAITING_APPROVAL'].includes(item.status) ? (
+                    <>
+                      <div className="mono">{new Date(targetTime).toLocaleString()}</div>
+                      <div className="mono muted">{formatCountdown(targetTime, nowMs)}</div>
+                    </>
+                  ) : (
+                    <span className="muted">—</span>
+                  )}
+                </td>
+                <td style={{ maxWidth: 280, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{item.content ?? <span className="muted">(Rendered on publish / preview)</span>}</td>
+                <td>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    <button type="button" disabled={previewLoading === item.id} onClick={() => void showPreview(item.id)}>
+                      {previewLoading === item.id ? 'Generating…' : 'Preview'}
+                    </button>
+                    {!isTerminalOrActive && (
+                      <>
+                        <button type="button" onClick={() => void openEditor(item)}>Edit</button>
+                        <button type="button" disabled={publishingId === item.id || previewLoading === item.id} onClick={() => void showPreview(item.id, true)}>
+                          {publishingId === item.id ? 'Publishing…' : 'Publish Now'}
+                        </button>
+                        <button type="button" onClick={() => openScheduler(item)}>Schedule</button>
+                      </>
+                    )}
+                    {item.status === 'AWAITING_APPROVAL' && <button type="button" onClick={() => void approve(item.id)}>Approve</button>}
+                    {['FAILED', 'QUOTA_HOLD', 'STALE', 'CANCELLED'].includes(item.status) && <button type="button" onClick={() => void retry(item.id)}>Retry</button>}
+                    {!isTerminalOrActive && item.status !== 'CANCELLED' && (
+                      confirmCancelId === item.id ? (
+                        <>
+                          <button type="button" onClick={() => void cancelPost(item.id)}>Confirm Cancel</button>
+                          <button type="button" onClick={() => setConfirmCancelId(null)}>Keep</button>
+                        </>
+                      ) : (
+                        <button type="button" onClick={() => setConfirmCancelId(item.id)}>Cancel</button>
+                      )
+                    )}
+                    {item.chart_url && <a href={item.chart_url} target="_blank" rel="noreferrer">Published chart</a>}
+                    {!item.chart_url && item.chart_asset_id && <a href={`/api/admin/square/chart-preview?id=${item.chart_asset_id}`} target="_blank" rel="noreferrer">Preview chart</a>}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
         </tbody></table></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+          <span>Showing {queue.length ? (queuePage - 1) * 15 + 1 : 0}–{Math.min(queuePage * 15, queueTotal)} of {queueTotal}</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" disabled={queuePage <= 1} onClick={() => setQueuePage(queuePage - 1)}>Previous</button>
+            <button type="button" disabled={queuePage * 15 >= queueTotal} onClick={() => setQueuePage(queuePage + 1)}>Next</button>
+          </div>
+        </div>
       </section>
       <section className="card" style={{ marginTop: 20 }}>
         <h2>Post history</h2>

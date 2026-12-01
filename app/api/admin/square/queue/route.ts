@@ -21,8 +21,11 @@ export async function GET(request: NextRequest) {
     const offset = (parsed.data.page - 1) * parsed.data.pageSize;
     const rows = await query(
       `SELECT q.id::TEXT AS id,q.status,q.attempt_count,q.next_attempt_at,q.lease_owner,q.lease_until,
-              q.content,q.error_code,q.error_reason,q.created_at,q.updated_at,
-              e.event_type,e.payload,e.signal_id::TEXT AS signal_id,s.symbol,s.scanner_type,s.side,
+              q.content,COALESCE(q.custom_content_edited,FALSE) AS custom_content_edited,
+              q.scheduled_for,q.approved_at,q.cancelled_at,
+              q.error_code,q.error_reason,q.created_at,q.updated_at,
+              e.event_type,e.payload,e.signal_id::TEXT AS signal_id,
+              s.symbol,s.scanner_type,s.side,s.status AS signal_status,s.expires_at AS signal_expires_at,
               h.post_id,h.public_url,h.chart_url,q.chart_asset_id::TEXT AS chart_asset_id
          FROM public.square_post_queue q
          JOIN public.square_signal_events e ON e.id=q.signal_event_id
@@ -32,7 +35,7 @@ export async function GET(request: NextRequest) {
             WHERE queue_id=q.id ORDER BY created_at DESC LIMIT 1
          ) h ON TRUE
          ${where}
-        ORDER BY q.created_at DESC
+        ORDER BY CASE WHEN q.status='SCHEDULED' THEN 0 ELSE 1 END, q.created_at DESC
         LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
       [...values, parsed.data.pageSize, offset],
     );

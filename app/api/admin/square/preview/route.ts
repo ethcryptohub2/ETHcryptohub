@@ -10,6 +10,10 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 type PreviewData = {
+  status: string;
+  content: string | null;
+  custom_content_edited: boolean;
+  scheduled_for: string | null;
   event_type: SquareEventType;
   payload: SquareSignalPayload;
   custom_hashtags: string[];
@@ -34,7 +38,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'A valid queued post ID is required.' }, { status: 400 });
     }
     const result = await query<PreviewData>(
-      `SELECT e.event_type,e.payload,s.custom_hashtags,s.custom_hashtags_enabled,s.watermark_text,s.automatic_cashtags,
+      `SELECT q.status,q.content,COALESCE(q.custom_content_edited,FALSE) AS custom_content_edited,q.scheduled_for,
+              e.event_type,e.payload,s.custom_hashtags,s.custom_hashtags_enabled,s.watermark_text,s.automatic_cashtags,
               s.chart_attachment_enabled,s.arrows_enabled,s.chart_timeframe,s.candle_count,
               s.image_width,s.image_height,s.chart_theme,s.templates
          FROM public.square_post_queue q
@@ -46,13 +51,16 @@ export async function GET(request: NextRequest) {
     const item = result.rows[0];
     if (!item) return NextResponse.json({ error: 'Queued post was not found.' }, { status: 404 });
 
-    const content = renderSquareTemplate(
+    const rendered = renderSquareTemplate(
       item.payload,
       item.event_type,
       item.custom_hashtags_enabled ? item.custom_hashtags ?? [] : [],
       item.automatic_cashtags,
       item.templates ?? {},
     );
+    const content = item.custom_content_edited && item.content?.trim()
+      ? item.content.trim()
+      : rendered;
     let chartDataUrl: string | null = null;
     let chartError: string | null = null;
     if (item.chart_attachment_enabled) {
@@ -84,6 +92,10 @@ export async function GET(request: NextRequest) {
     }
     return NextResponse.json({
       ok: true,
+      queueId,
+      status: item.status,
+      customContentEdited: item.custom_content_edited,
+      scheduledFor: item.scheduled_for,
       content,
       chartDataUrl,
       chartError,

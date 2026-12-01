@@ -10,6 +10,9 @@ export interface ClaimedSquareJob {
   template_version: number;
   attempt_count: number;
   approved_at: string | null;
+  content: string | null;
+  custom_content_edited: boolean;
+  scheduled_for: string | null;
 }
 
 export async function claimNextSquareJob(workerId: string): Promise<ClaimedSquareJob | null> {
@@ -34,7 +37,7 @@ export async function claimNextSquareJob(workerId: string): Promise<ClaimedSquar
       `WITH claim AS (
          SELECT q.id
            FROM public.square_post_queue q
-          WHERE q.status IN ('PENDING','RETRY_SCHEDULED')
+          WHERE q.status IN ('PENDING','SCHEDULED','RETRY_SCHEDULED')
             AND q.next_attempt_at <= NOW()
             AND (q.lease_until IS NULL OR q.lease_until <= NOW())
             AND NOT EXISTS (
@@ -46,7 +49,9 @@ export async function claimNextSquareJob(workerId: string): Promise<ClaimedSquar
                  AND prior_event.event_sequence < next_event.event_sequence
                  AND prior_queue.status NOT IN ('PUBLISHED','DRY_RUN','FAILED','STALE','CANCELLED')
             )
-          ORDER BY q.created_at ASC
+          ORDER BY CASE WHEN q.status = 'SCHEDULED' THEN 0 ELSE 1 END,
+                   q.next_attempt_at ASC,
+                   q.created_at ASC
           FOR UPDATE SKIP LOCKED
           LIMIT 1
        )
@@ -65,7 +70,58 @@ export async function claimNextSquareJob(workerId: string): Promise<ClaimedSquar
     const queueId = result.rows[0]!.id;
     const job = await client.query<ClaimedSquareJob>(
       `SELECT q.id::TEXT AS id, e.id::TEXT AS event_id, e.signal_id::TEXT AS signal_id,
-              e.event_type, e.payload, q.settings_version, q.template_version, q.attempt_count, q.approved_at
+              e.event_type, e.payload, q.settings_version, q.template_version,
+              q.attempt_count, q.approved_at, q.content,
+              COALESCE(q.custom_content_edited, FALSE) AS custom_content_edited,
+              q.scheduled_for
+         FROM public.square_post_queue q
+         JOIN public.square_signal_events e ON e.id=q.signal_event_id
+        WHERE q.id=$1`,
+      [queueId],
+    );
+    await client.query('COMMIT');
+    return job.rows[0] ?? null;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function claimSpecificSquareJobForManualPublish(
+  queueId: string,
+  workerId: string,
+): Promise<ClaimedSquareJob | null> {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const claimed = await client.query<{ id: string }>(
+      `UPDATE public.square_post_queue
+          SET status='PROCESSING',
+              lease_owner=$2,
+              lease_until=NOW()+INTERVAL '2 minutes',
+              approved_at=COALESCE(approved_at, NOW()),
+              attempt_count=attempt_count+1,
+              submission_started_at=NULL,
+              error_code=NULL,
+              error_reason=NULL,
+              updated_at=NOW()
+        WHERE id=$1
+          AND status NOT IN ('PUBLISHED','PROCESSING','UNKNOWN_SUBMISSION_OUTCOME')
+        RETURNING id::TEXT AS id`,
+      [queueId, workerId],
+    );
+    if (!claimed.rowCount) {
+      await client.query('COMMIT');
+      return null;
+    }
+    const job = await client.query<ClaimedSquareJob>(
+      `SELECT q.id::TEXT AS id, e.id::TEXT AS event_id, e.signal_id::TEXT AS signal_id,
+              e.event_type, e.payload, q.settings_version, q.template_version,
+              q.attempt_count, q.approved_at, q.content,
+              COALESCE(q.custom_content_edited, FALSE) AS custom_content_edited,
+              q.scheduled_for
          FROM public.square_post_queue q
          JOIN public.square_signal_events e ON e.id=q.signal_event_id
         WHERE q.id=$1`,
