@@ -1,4 +1,13 @@
-export type ProviderId = 'OPENAI' | 'GEMINI' | 'DEEPSEEK' | 'GROQ' | 'OPENROUTER' | 'OLLAMA' | 'CUSTOM';
+export type ProviderId =
+  | 'OPENAI'
+  | 'GEMINI'
+  | 'DEEPSEEK'
+  | 'GROQ'
+  | 'OPENROUTER'
+  | 'XAI'
+  | 'ANTHROPIC'
+  | 'OLLAMA'
+  | 'CUSTOM';
 export type Failure = 'TIMEOUT' | 'RATE_LIMIT' | 'NETWORK' | 'INVALID_OUTPUT' | 'PROVIDER';
 
 export class ProviderFailure extends Error {
@@ -25,6 +34,12 @@ export type Provider = {
   monthlyCostMicros: number;
   /** Configured conservative upper bound, including unsuccessful attempts. */
   requestCostMicros: number;
+  freeEligibilityVerified?: boolean;
+  consumeUsage?: () => {
+    inputTokens: number | null;
+    outputTokens: number | null;
+    reportedCostUsd: string | null;
+  } | null;
   request(input: string, model: string, signal: AbortSignal): Promise<unknown>;
 };
 
@@ -39,7 +54,7 @@ export function createAiGateway(
   options: {
     enabled: () => boolean;
     now?: () => number;
-    reserveDurable?: (provider: Provider) => Promise<boolean>;
+    reserveDurable?: (provider: Provider, input: string) => Promise<boolean>;
     requireDurableBudget?: boolean;
   },
 ) {
@@ -59,6 +74,8 @@ export function createAiGateway(
         states.has(identity(provider)) ||
         !provider.model.trim() || !Number.isFinite(provider.priority) ||
         limits.some((value) => !Number.isSafeInteger(value) || value < 0) ||
+        (provider.requestCostMicros === 0 &&
+          provider.freeEligibilityVerified !== true) ||
         provider.timeoutMs === 0 || provider.timeoutMs > 60_000 || provider.failuresBeforeOpen === 0) {
       throw new Error('Invalid AI provider configuration.');
     }
@@ -102,7 +119,7 @@ export function createAiGateway(
         try {
           admitted = Boolean(
             options.reserveDurable &&
-            await options.reserveDurable(provider)
+            await options.reserveDurable(provider, input)
           );
         } catch {
           admitted = false;

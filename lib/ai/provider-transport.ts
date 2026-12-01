@@ -1,34 +1,75 @@
 import { ProviderFailure } from './gateway';
-import { isAllowedProviderEndpoint } from './provider-security';
+import {
+  assertCustomEndpointPublic,
+  isAllowedProviderEndpoint,
+} from './provider-security';
+import { fetchPinnedCustomEndpoint } from './custom-endpoint-fetch';
 
 type TransportConfig = {
   type: string;
   baseUrl: string;
   apiKey: string;
   model: string;
+  apiVersion?: string;
+  maxOutputTokens?: number;
+  allowedOrigins?: string;
 };
+
+export type ProviderUsage = {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  reportedCostUsd: string | null;
+};
+
+function optionalInteger(value: unknown): number | null {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) && value >= 0
+    ? value
+    : null;
+}
+
+function optionalReportedCost(value: unknown, nanoUsd: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return value.toFixed(8);
+  }
+  if (typeof nanoUsd === 'number' &&
+      Number.isSafeInteger(nanoUsd) && nanoUsd >= 0) {
+    return (nanoUsd / 1_000_000_000).toFixed(8);
+  }
+  return null;
+}
 
 export function createProviderTransport(
   config: TransportConfig,
   options: {
     enabled: () => boolean;
     fetcher?: typeof fetch;
+    validateCustomEndpoint?: (url: string) => Promise<void>;
+    onUsage?: (usage: ProviderUsage) => void;
   },
 ) {
   const supported = [
     'OPENAI', 'GEMINI', 'DEEPSEEK',
-    'GROQ', 'OPENROUTER',
+    'GROQ', 'OPENROUTER', 'XAI', 'ANTHROPIC', 'OLLAMA', 'CUSTOM',
   ];
+  const usesApiKey = config.type !== 'OLLAMA';
+  const maxOutputTokens = config.maxOutputTokens ?? 256;
 
   if (!supported.includes(config.type) ||
-      !isAllowedProviderEndpoint(config.type, config.baseUrl) ||
-      !config.apiKey.trim() ||
-      !config.model.trim()) {
+      !isAllowedProviderEndpoint(
+        config.type, config.baseUrl, config.allowedOrigins,
+      ) ||
+      (usesApiKey && !config.apiKey.trim()) ||
+      !config.model.trim() ||
+      !Number.isInteger(maxOutputTokens) ||
+      maxOutputTokens < 1 ||
+      maxOutputTokens > 8192) {
     throw new Error('Invalid advisory transport configuration.');
   }
 
   const base = config.baseUrl.replace(/\/+$/, '');
   const fetcher = options.fetcher ?? fetch;
+  const providerType = config.type;
 
   return async function request(
     input: string,
@@ -41,11 +82,20 @@ export function createProviderTransport(
       throw new ProviderFailure('PROVIDER');
     }
 
-    const gemini = config.type === 'GEMINI';
+    const gemini = providerType === 'GEMINI';
+    const anthropic = providerType === 'ANTHROPIC';
+    const ollama = providerType === 'OLLAMA';
+    const responsesApi = providerType === 'OPENAI' || providerType === 'XAI';
 
     const url = gemini
       ? `${base}/models/${encodeURIComponent(model)}:generateContent`
-      : `${base}/chat/completions`;
+      : responsesApi
+        ? `${base}/responses`
+      : anthropic
+        ? `${base}/messages`
+        : ollama
+          ? `${base}/api/chat`
+          : `${base}/chat/completions`;
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -53,19 +103,42 @@ export function createProviderTransport(
 
     if (gemini) {
       headers['x-goog-api-key'] = config.apiKey;
-    } else {
+    } else if (anthropic) {
+      headers['x-api-key'] = config.apiKey;
+      headers['anthropic-version'] = config.apiVersion || '2023-06-01';
+    } else if (!ollama) {
       headers.Authorization = `Bearer ${config.apiKey}`;
     }
 
     const body = gemini
       ? {
           contents: [{ parts: [{ text: input }] }],
-          generationConfig: { maxOutputTokens: 256 },
+          generationConfig: { maxOutputTokens },
         }
+      : responsesApi
+        ? {
+            model,
+            input,
+            max_output_tokens: maxOutputTokens,
+            store: false,
+          }
+      : anthropic
+        ? {
+            model,
+            max_tokens: maxOutputTokens,
+            messages: [{ role: 'user', content: input }],
+          }
+        : ollama
+          ? {
+              model,
+              messages: [{ role: 'user', content: input }],
+              stream: false,
+              options: { num_predict: maxOutputTokens },
+            }
       : {
           model,
           messages: [{ role: 'user', content: input }],
-          max_tokens: 256,
+          max_tokens: maxOutputTokens,
           stream: false,
         };
 
@@ -75,14 +148,29 @@ export function createProviderTransport(
 
     let response: Response;
 
+    if (providerType === 'CUSTOM') {
+      try {
+        if (options.validateCustomEndpoint) {
+          await options.validateCustomEndpoint(config.baseUrl);
+        } else if (options.fetcher) {
+          await assertCustomEndpointPublic(config.baseUrl);
+        }
+      } catch {
+        throw new ProviderFailure('PROVIDER');
+      }
+    }
+
     try {
-      response = await fetcher(url, {
+      const requestInit: RequestInit = {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
         redirect: 'error',
         signal,
-      });
+      };
+      response = providerType === 'CUSTOM' && !options.fetcher
+        ? await fetchPinnedCustomEndpoint(url, requestInit)
+        : await fetcher(url, requestInit);
     } catch {
       throw new ProviderFailure(
         signal.aborted ? 'TIMEOUT' : 'NETWORK',
@@ -152,6 +240,29 @@ export function createProviderTransport(
       candidates?: Array<{
         content?: { parts?: Array<{ text?: unknown }> };
       }>;
+      output?: Array<{
+        content?: Array<{ type?: string; text?: unknown }>;
+      }>;
+      content?: Array<{ type?: string; text?: unknown }>;
+      message?: { content?: unknown };
+      usage?: {
+        prompt_tokens?: unknown;
+        completion_tokens?: unknown;
+        input_tokens?: unknown;
+        output_tokens?: unknown;
+        cost?: unknown;
+        cost_in_nano_usd?: unknown;
+        context_details?: {
+          input_tokens?: unknown;
+          output_tokens?: unknown;
+        };
+      };
+      usageMetadata?: {
+        promptTokenCount?: unknown;
+        candidatesTokenCount?: unknown;
+      };
+      prompt_eval_count?: unknown;
+      eval_count?: unknown;
     };
 
     try {
@@ -162,7 +273,15 @@ export function createProviderTransport(
 
     const text = gemini
       ? result?.candidates?.[0]?.content?.parts?.[0]?.text
-      : result?.choices?.[0]?.message?.content;
+      : responsesApi
+        ? result?.output
+            ?.flatMap(item => item.content ?? [])
+            .find(part => part.type === 'output_text')?.text
+      : anthropic
+        ? result?.content?.find(part => part.type === 'text')?.text
+        : ollama
+          ? result?.message?.content
+          : result?.choices?.[0]?.message?.content;
 
     if (!options.enabled() || signal.aborted) {
       throw new ProviderFailure('PROVIDER');
@@ -172,6 +291,29 @@ export function createProviderTransport(
         !text.trim() || text.length > 8192) {
       throw new ProviderFailure('INVALID_OUTPUT');
     }
+
+    const usage = result.usage;
+    const geminiUsage = result.usageMetadata;
+    options.onUsage?.({
+      inputTokens: optionalInteger(
+        usage?.input_tokens ??
+        usage?.context_details?.input_tokens ??
+        usage?.prompt_tokens ??
+        geminiUsage?.promptTokenCount ??
+        result.prompt_eval_count,
+      ),
+      outputTokens: optionalInteger(
+        usage?.output_tokens ??
+        usage?.context_details?.output_tokens ??
+        usage?.completion_tokens ??
+        geminiUsage?.candidatesTokenCount ??
+        result.eval_count,
+      ),
+      reportedCostUsd: optionalReportedCost(
+        usage?.cost,
+        usage?.cost_in_nano_usd,
+      ),
+    });
 
     return text.trim();
   };

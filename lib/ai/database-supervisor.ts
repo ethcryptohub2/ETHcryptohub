@@ -10,6 +10,15 @@ import {
   selectAgentProviders,
   type AgentAssignment,
 } from './agent-routing';
+import {
+  advisoryAssessmentSchema,
+  runMultiAiConsensus,
+} from './consensus';
+
+type ExecutionMode =
+  | 'SINGLE_PROVIDER'
+  | 'AUTOMATIC_FAILOVER'
+  | 'MULTI_AI_CONSENSUS';
 
 export function createDatabaseAdvisorySupervisor(
   providers: readonly Provider[],
@@ -32,6 +41,23 @@ export function createDatabaseAdvisorySupervisor(
     if (!baseline.findings.length) return baseline;
 
     try {
+      const settingsResult = await query<{
+        emergency_stop: boolean;
+        external_calls_enabled: boolean;
+        execution_mode: ExecutionMode;
+        primary_provider_id: number | null;
+      }>(`
+        SELECT emergency_stop, external_calls_enabled, execution_mode,
+               primary_provider_id
+          FROM public.ai_supervisor_settings
+         WHERE singleton_id = TRUE
+      `);
+      const settings = settingsResult.rows[0];
+      if (!settings || settings.emergency_stop ||
+          !settings.external_calls_enabled) {
+        return baseline;
+      }
+
       const assignments = await query<AgentAssignment>(`
         SELECT a.id, a.agent_role, a.provider_id,
                a.priority, a.enabled
@@ -43,24 +69,150 @@ export function createDatabaseAdvisorySupervisor(
          LIMIT 100
       `);
 
+      const activeRoles = [
+        ...new Set(baseline.findings.map(finding => finding.role)),
+      ];
+
+      if (settings.execution_mode === 'MULTI_AI_CONSENSUS') {
+        const explanations: string[] = [];
+        for (const role of activeRoles) {
+          if (!externalAiEnabled()) return baseline;
+          const scoped = baseline.findings.filter(
+            finding => finding.role === role,
+          );
+          const roleEnabled = assignments.rows.some(
+            assignment => assignment.enabled &&
+              assignment.agent_role === role,
+          );
+          if (!roleEnabled) continue;
+
+          let selected = selectAgentProviders(
+            role, assignments.rows, providers,
+          );
+          const primary = settings.primary_provider_id === null
+            ? undefined
+            : providers.find(provider =>
+                provider.enabled &&
+                provider.configurationId === settings.primary_provider_id,
+              );
+          if (primary && !selected.some(
+            provider => provider.configurationId === primary.configurationId,
+          )) {
+            selected = [primary, ...selected];
+          } else if (primary) {
+            selected = [
+              primary,
+              ...selected.filter(
+                provider => provider.configurationId !== primary.configurationId,
+              ),
+            ];
+          }
+          if (!selected.length) continue;
+
+          const prompt = JSON.stringify({
+            instructions: 'Return only a JSON object with marketDirection (BULLISH, BEARISH, NEUTRAL, UNCERTAIN), riskAssessment (LOW, MEDIUM, HIGH, UNCERTAIN), confidence (0 to 1), summary (at most 500 characters), and uncertainty (up to five short strings). This is advisory only; do not make a trade decision.',
+            evidence: {
+              kind: event.kind,
+              findings: scoped,
+            },
+          });
+          const result = await runMultiAiConsensus(
+            selected,
+            async provider => {
+              const startedAt = Date.now();
+              const runtime = createDatabaseBackedAdvisoryRuntime(
+                [provider],
+                { agentRole: role, executionMode: 'MULTI_AI_CONSENSUS' },
+              );
+              const analysis = await runtime.analyze(
+                prompt,
+                raw => {
+                  let decoded: unknown = raw;
+                  if (typeof raw === 'string') {
+                    try {
+                      decoded = JSON.parse(raw);
+                    } catch {
+                      throw new Error('Invalid structured advisory JSON.');
+                    }
+                  }
+                  return advisoryAssessmentSchema.parse(decoded);
+                },
+              );
+              if (analysis.status === 'OK') {
+                return {
+                  providerId: provider.id,
+                  model: provider.model,
+                  status: 'SUCCESS',
+                  responseMs: Math.max(0, Date.now() - startedAt),
+                  value: analysis.value,
+                };
+              }
+              const wasRateLimited = analysis.status === 'UNAVAILABLE' &&
+                analysis.attempts.some(
+                  attempt => attempt.failure === 'RATE_LIMIT',
+                );
+              return {
+                providerId: provider.id,
+                model: provider.model,
+                status: wasRateLimited ? 'RATE_LIMITED' : 'INVALID_RESPONSE',
+                responseMs: Math.max(0, Date.now() - startedAt),
+              };
+            },
+          );
+          explanations.push(`${role}: ${result.summary}`);
+        }
+
+        return {
+          findings: baseline.findings,
+          explanation: explanations.join('\n').slice(0, 1200) || null,
+        };
+      }
+
       const gateways = new Map<
         Finding['role'],
         ReturnType<typeof createDatabaseBackedAdvisoryRuntime>
       >();
 
-      for (const role of new Set(
-        baseline.findings.map(finding => finding.role),
-      )) {
+      for (const role of activeRoles) {
         if (!externalAiEnabled()) return baseline;
 
-        const selected = selectAgentProviders(
+        let selected = selectAgentProviders(
           role, assignments.rows, providers,
         );
+        const roleEnabled = assignments.rows.some(
+          assignment => assignment.enabled &&
+            assignment.agent_role === role,
+        );
+        if (!roleEnabled) continue;
+        const primary = settings.primary_provider_id === null
+          ? undefined
+          : providers.find(provider =>
+              provider.enabled &&
+              provider.configurationId === settings.primary_provider_id,
+            );
+        if (primary && !selected.some(
+          provider => provider.configurationId === primary.configurationId,
+        )) {
+          selected = [primary, ...selected];
+        } else if (primary) {
+          selected = [
+            primary,
+            ...selected.filter(
+              provider => provider.configurationId !== primary.configurationId,
+            ),
+          ];
+        }
+        if (settings.execution_mode === 'SINGLE_PROVIDER') {
+          selected = selected.slice(0, 1);
+        }
 
         if (selected.length) {
           gateways.set(
             role,
-            createDatabaseBackedAdvisoryRuntime(selected),
+            createDatabaseBackedAdvisoryRuntime(selected, {
+              agentRole: role,
+              executionMode: settings.execution_mode,
+            }),
           );
         }
       }
@@ -71,7 +223,8 @@ export function createDatabaseAdvisorySupervisor(
       });
 
       return supervisor(event);
-    } catch {
+    } catch (error) {
+      console.error('[ai-advisory-supervisor]', error);
       return baseline;
     }
   };

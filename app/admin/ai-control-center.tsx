@@ -9,7 +9,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AiAgentManagement } from './ai-agent-management';
 
-const PROVIDER_TYPES = ['OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER', 'OLLAMA', 'CUSTOM'] as const;
+const PROVIDER_TYPES = [
+  'OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER',
+  'XAI', 'ANTHROPIC', 'OLLAMA', 'CUSTOM',
+] as const;
 type ProviderType = typeof PROVIDER_TYPES[number];
 
 type ProviderUsage = {
@@ -35,6 +38,8 @@ type Provider = {
   enabled: boolean;
   isFreeTier: boolean;
   dailyRequestLimit: number;
+  dailyTokenLimit: number;
+  maxOutputTokens: number;
   monthlyCostLimitUsd: number;
   timeoutMs: number;
   cooldownMs: number;
@@ -48,18 +53,70 @@ type FormState = Omit<Provider, 'id' | 'apiKeyMasked' | 'hasApiKey' | 'createdAt
   apiKey: string; // plaintext, never stored; empty = keep existing
 };
 
+type SupervisorSettingsInput = {
+  emergencyStop: boolean;
+  externalCallsEnabled: boolean;
+  executionMode: 'SINGLE_PROVIDER' | 'AUTOMATIC_FAILOVER' | 'MULTI_AI_CONSENSUS';
+  primaryProviderId: number | null;
+  dailyRequestLimit: number;
+  dailyTokenLimit: number;
+  dailySpendLimitUsd: number;
+  maxOutputTokens: number;
+  requestTimeoutMs: number;
+  responseCacheTtlSeconds: number;
+};
+
+type SupervisorSettings = SupervisorSettingsInput & {
+  updatedAt: string;
+  environmentCallsEnabled: boolean;
+  paidCallsAuthorized: boolean;
+  freeUseAuthorized: boolean;
+};
+
+type AiUsageSummary = {
+  provider_id: number | null;
+  provider_name: string;
+  provider_type: string;
+  requests_total: number;
+  requests_successful: number;
+  requests_failed: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  estimated_cost_usd: string | null;
+  reported_cost_usd: string | null;
+  cache_hits: number;
+  failover_events: number;
+  rate_limit_events: number;
+  average_response_ms: number | null;
+};
+
+const EMPTY_SUPERVISOR_SETTINGS: SupervisorSettingsInput = {
+  emergencyStop: true,
+  externalCallsEnabled: false,
+  executionMode: 'AUTOMATIC_FAILOVER',
+  primaryProviderId: null,
+  dailyRequestLimit: 0,
+  dailyTokenLimit: 0,
+  dailySpendLimitUsd: 0,
+  maxOutputTokens: 256,
+  requestTimeoutMs: 15000,
+  responseCacheTtlSeconds: 0,
+};
+
 const DEFAULTS: FormState = {
   providerName: '',
   providerType: 'OPENAI',
   apiBaseUrl: 'https://api.openai.com/v1',
   apiKey: '',
-  modelName: 'gpt-4o',
+  modelName: '',
   apiVersion: '',
   priority: 10,
   enabled: false,
   isFreeTier: false,
-  dailyRequestLimit: 200,
-  monthlyCostLimitUsd: 10,
+  dailyRequestLimit: 1,
+  dailyTokenLimit: 0,
+  maxOutputTokens: 256,
+  monthlyCostLimitUsd: 0,
   timeoutMs: 15000,
   cooldownMs: 5000,
   failuresBeforeOpen: 3,
@@ -68,20 +125,12 @@ const DEFAULTS: FormState = {
 const BASE_URLS: Record<ProviderType, string> = {
   OPENAI: 'https://api.openai.com/v1',
   GEMINI: 'https://generativelanguage.googleapis.com/v1beta',
-  DEEPSEEK: 'https://api.deepseek.com/v1',
+  DEEPSEEK: 'https://api.deepseek.com',
   GROQ: 'https://api.groq.com/openai/v1',
   OPENROUTER: 'https://openrouter.ai/api/v1',
+  XAI: 'https://api.x.ai/v1',
+  ANTHROPIC: 'https://api.anthropic.com/v1',
   OLLAMA: 'http://localhost:11434',
-  CUSTOM: '',
-};
-
-const DEFAULT_MODELS: Record<ProviderType, string> = {
-  OPENAI: 'gpt-4o',
-  GEMINI: 'gemini-1.5-flash',
-  DEEPSEEK: 'deepseek-chat',
-  GROQ: 'llama3-70b-8192',
-  OPENROUTER: 'anthropic/claude-3-haiku',
-  OLLAMA: 'llama3',
   CUSTOM: '',
 };
 
@@ -147,7 +196,7 @@ function ProviderCard({ provider, onEdit, onDelete, onTest, testingId }: {
         </span>
         {provider.isFreeTier && (
           <span style={{ fontSize: 10, color: '#10b981', background: 'rgba(16,185,129,0.1)', borderRadius: 3, padding: '1px 5px', fontWeight: 600 }}>
-            FREE TIER
+            FREE VERIFIED
           </span>
         )}
       </div>
@@ -167,7 +216,7 @@ function ProviderCard({ provider, onEdit, onDelete, onTest, testingId }: {
           <div><div style={{ color: 'var(--text-muted)' }}>Total</div><b>{u.requestsTotal}</b></div>
           <div><div style={{ color: '#10b981' }}>OK</div><b style={{ color: '#10b981' }}>{u.requestsOk}</b></div>
           <div><div style={{ color: '#ef4444' }}>Failed</div><b style={{ color: '#ef4444' }}>{u.requestsFailed}</b></div>
-          <div><div style={{ color: 'var(--text-muted)' }}>Cost</div><b>${u.estimatedCostUsd.toFixed(4)}</b></div>
+          <div><div style={{ color: 'var(--text-muted)' }}>Reserved estimate</div><b>${u.estimatedCostUsd.toFixed(4)}</b></div>
           {u.lastOkAt && <div style={{ gridColumn: '1/-1', color: '#10b981' }}>✓ Last OK: {formatDate(u.lastOkAt)}</div>}
           {u.lastError && <div style={{ gridColumn: '1/-1', color: '#ef4444' }}>⚠ {u.lastError.slice(0, 100)}</div>}
         </div>
@@ -215,8 +264,8 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
     setForm((prev) => ({
       ...prev,
       providerType: type,
-      apiBaseUrl: BASE_URLS[type] || prev.apiBaseUrl,
-      modelName: DEFAULT_MODELS[type] || prev.modelName,
+      apiBaseUrl: BASE_URLS[type],
+      modelName: '',
     }));
   }
 
@@ -248,15 +297,17 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, gridColumn: '1/-1' }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>
-            API Key {isEdit ? '(leave blank to keep existing)' : '*'}
+            API Key {form.providerType === 'OLLAMA'
+              ? '(not required for local Ollama)'
+              : isEdit ? '(leave blank to keep existing)' : '*'}
           </span>
           <input type="password" value={form.apiKey} onChange={(e) => set('apiKey', e.target.value)} placeholder={isEdit ? '•••• (keep existing key)' : 'sk-...'} autoComplete="new-password" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
-          <span style={{ color: '#6b7280', fontSize: 11 }}>Encrypted at rest with AES-256-GCM. Never returned to browser.</span>
+          <span style={{ color: '#6b7280', fontSize: 11 }}>Encrypted at rest with AES-256-GCM. Never returned to browser. Local Ollama does not require a key.</span>
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-          <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Model Name *</span>
-          <input value={form.modelName} onChange={(e) => set('modelName', e.target.value)} placeholder="gpt-4o" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Model ID from provider documentation *</span>
+          <input value={form.modelName} onChange={(e) => set('modelName', e.target.value)} placeholder="Enter a currently supported model ID" style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
@@ -275,7 +326,17 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-          <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Monthly Cost Cap (USD)</span>
+          <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Daily Token Limit (0 = block)</span>
+          <input type="number" min={0} value={form.dailyTokenLimit} onChange={(e) => set('dailyTokenLimit', parseInt(e.target.value) || 0)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+        </label>
+
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Maximum Output Tokens</span>
+          <input type="number" min={1} max={8192} value={form.maxOutputTokens} onChange={(e) => set('maxOutputTokens', parseInt(e.target.value) || 256)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+        </label>
+
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Monthly Spend Cap (USD)</span>
           <input type="number" min={0} step={0.5} value={form.monthlyCostLimitUsd} onChange={(e) => set('monthlyCostLimitUsd', parseFloat(e.target.value) || 0)} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
         </label>
 
@@ -301,7 +362,7 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
           </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13 }}>
             <input type="checkbox" checked={form.isFreeTier} onChange={(e) => set('isFreeTier', e.target.checked)} />
-            <span>Free tier / no cost</span>
+            <span>Owner-verified free eligibility (server authorization also required)</span>
           </label>
         </div>
       </div>
@@ -322,6 +383,8 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
 
 export function AdminAiControlCenter() {
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [supervisorSettings, setSupervisorSettings] = useState<SupervisorSettings | null>(null);
+  const [settingsDraft, setSettingsDraft] = useState<SupervisorSettingsInput>(EMPTY_SUPERVISOR_SETTINGS);
   const [advisory, setAdvisory] = useState<{
     sampled: number;
     mode?: string;
@@ -337,6 +400,14 @@ export function AdminAiControlCenter() {
   const [showForm, setShowForm] = useState(false);
   const [editProvider, setEditProvider] = useState<Provider | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState('');
+  const [usageSummary, setUsageSummary] = useState<AiUsageSummary[]>([]);
+  const [usageError, setUsageError] = useState('');
+  const [usageFrom, setUsageFrom] = useState(
+    new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10),
+  );
+  const [usageTo, setUsageTo] = useState(new Date().toISOString().slice(0, 10));
   const [saveError, setSaveError] = useState('');
   const [saveOk, setSaveOk] = useState('');
   const [testingId, setTestingId] = useState<number | null>(null);
@@ -347,11 +418,29 @@ export function AdminAiControlCenter() {
     setLoading(true);
     setError('');
     try {
-      const r = await fetch('/api/admin/ai-providers', { cache: 'no-store' });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const data = await r.json() as { providers: Provider[]; advisory?: typeof advisory };
+      const [providersResponse, settingsResponse] = await Promise.all([
+        fetch('/api/admin/ai-providers', { cache: 'no-store' }),
+        fetch('/api/admin/ai-supervisor', { cache: 'no-store' }),
+      ]);
+      if (!providersResponse.ok) throw new Error(`Provider settings HTTP ${providersResponse.status}`);
+      if (!settingsResponse.ok) throw new Error(`Supervisor settings HTTP ${settingsResponse.status}`);
+      const data = await providersResponse.json() as { providers: Provider[]; advisory?: typeof advisory };
+      const control = await settingsResponse.json() as { settings: SupervisorSettings };
       setProviders(data.providers ?? []);
       setAdvisory(data.advisory ?? null);
+      setSupervisorSettings(control.settings);
+      setSettingsDraft({
+        emergencyStop: control.settings.emergencyStop,
+        externalCallsEnabled: control.settings.externalCallsEnabled,
+        executionMode: control.settings.executionMode,
+        primaryProviderId: control.settings.primaryProviderId,
+        dailyRequestLimit: control.settings.dailyRequestLimit,
+        dailyTokenLimit: control.settings.dailyTokenLimit,
+        dailySpendLimitUsd: control.settings.dailySpendLimitUsd,
+        maxOutputTokens: control.settings.maxOutputTokens,
+        requestTimeoutMs: control.settings.requestTimeoutMs,
+        responseCacheTtlSeconds: control.settings.responseCacheTtlSeconds,
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load');
     } finally {
@@ -360,6 +449,32 @@ export function AdminAiControlCenter() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  const loadUsage = useCallback(async (from = usageFrom, to = usageTo) => {
+    setUsageError('');
+    try {
+      const start = new Date(`${from}T00:00:00.000Z`).toISOString();
+      const end = new Date(
+        new Date(`${to}T00:00:00.000Z`).getTime() + 86400000,
+      ).toISOString();
+      const response = await fetch(
+        `/api/admin/ai-usage?from=${encodeURIComponent(start)}&to=${encodeURIComponent(end)}`,
+        { cache: 'no-store' },
+      );
+      const data = await response.json() as {
+        error?: string;
+        summary?: AiUsageSummary[];
+      };
+      if (!response.ok || !data.summary) {
+        throw new Error(data.error ?? `HTTP ${response.status}`);
+      }
+      setUsageSummary(data.summary);
+    } catch (e) {
+      setUsageError(e instanceof Error ? e.message : 'Usage report unavailable.');
+    }
+  }, [usageFrom, usageTo]);
+
+  useEffect(() => { void loadUsage(); }, [loadUsage]);
 
   async function handleSave(form: FormState & { id?: number }) {
     setSaving(true);
@@ -385,6 +500,35 @@ export function AdminAiControlCenter() {
       setSaveError(e instanceof Error ? e.message : 'Save failed');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function saveSupervisorSettings() {
+    setSavingSettings(true);
+    setSettingsMessage('');
+    try {
+      const csrf = await getCsrf();
+      const response = await fetch('/api/admin/ai-supervisor', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+        },
+        body: JSON.stringify(settingsDraft),
+      });
+      const data = await response.json() as {
+        error?: string;
+        settings?: SupervisorSettings;
+      };
+      if (!response.ok || !data.settings) {
+        throw new Error(data.error ?? `HTTP ${response.status}`);
+      }
+      setSupervisorSettings(data.settings);
+      setSettingsMessage('AI supervisor settings saved.');
+    } catch (e) {
+      setSettingsMessage(e instanceof Error ? e.message : 'Settings save failed.');
+    } finally {
+      setSavingSettings(false);
     }
   }
 
@@ -486,6 +630,98 @@ export function AdminAiControlCenter() {
     <div id="ai-control-center" style={{ maxWidth: 900, margin: '0 auto' }}>
       <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>🤖 AI Control Center</h2>
       <AiAgentManagement providers={providers} />
+      <section aria-label="Global AI controls" style={{ border: '1px solid var(--surface-border)', borderRadius: 10, padding: 16, margin: '16px 0' }}>
+        <h3 style={{ marginTop: 0 }}>Global AI controls</h3>
+        <p>
+          External dispatch is fail-closed. The deployment gate, emergency stop,
+          request/token limits, provider eligibility and budget must all permit a request.
+        </p>
+        <p role="status">
+          Environment gate: {supervisorSettings?.environmentCallsEnabled ? 'enabled' : 'disabled'} ·
+          Paid-call authorization: {supervisorSettings?.paidCallsAuthorized ? 'verified' : 'not authorized'} ·
+          Free-use authorization: {supervisorSettings?.freeUseAuthorized ? 'verified' : 'not authorized'}
+        </p>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: 12 }}>
+          <label>
+            <input
+              type="checkbox"
+              checked={settingsDraft.emergencyStop}
+              onChange={event => setSettingsDraft({ ...settingsDraft, emergencyStop: event.target.checked })}
+            /> Emergency Stop
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={settingsDraft.externalCallsEnabled}
+              onChange={event => setSettingsDraft({ ...settingsDraft, externalCallsEnabled: event.target.checked })}
+            /> Enable external provider calls
+          </label>
+          <label>
+            Execution mode
+            <select
+              value={settingsDraft.executionMode}
+              onChange={event => setSettingsDraft({
+                ...settingsDraft,
+                executionMode: event.target.value as SupervisorSettingsInput['executionMode'],
+              })}
+            >
+              <option value="SINGLE_PROVIDER">Single provider</option>
+              <option value="AUTOMATIC_FAILOVER">Automatic failover</option>
+              <option value="MULTI_AI_CONSENSUS">Multi-AI consensus</option>
+            </select>
+          </label>
+          <label>
+            Primary provider
+            <select
+              value={settingsDraft.primaryProviderId ?? ''}
+              onChange={event => setSettingsDraft({
+                ...settingsDraft,
+                primaryProviderId: event.target.value ? Number(event.target.value) : null,
+              })}
+            >
+              <option value="">Use provider priority</option>
+              {providers.filter(provider => provider.enabled).map(provider => (
+                <option key={provider.id} value={provider.id}>{provider.providerName}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Daily request limit
+            <input type="number" min={0} value={settingsDraft.dailyRequestLimit}
+              onChange={event => setSettingsDraft({ ...settingsDraft, dailyRequestLimit: Number(event.target.value) || 0 })} />
+          </label>
+          <label>
+            Daily token limit
+            <input type="number" min={0} value={settingsDraft.dailyTokenLimit}
+              onChange={event => setSettingsDraft({ ...settingsDraft, dailyTokenLimit: Number(event.target.value) || 0 })} />
+          </label>
+          <label>
+            Daily spend limit (USD)
+            <input type="number" min={0} step="0.01" value={settingsDraft.dailySpendLimitUsd}
+              onChange={event => setSettingsDraft({ ...settingsDraft, dailySpendLimitUsd: Number(event.target.value) || 0 })} />
+          </label>
+          <label>
+            Max output tokens
+            <input type="number" min={1} max={8192} value={settingsDraft.maxOutputTokens}
+              onChange={event => setSettingsDraft({ ...settingsDraft, maxOutputTokens: Number(event.target.value) || 256 })} />
+          </label>
+          <label>
+            Request timeout (ms)
+            <input type="number" min={1000} max={60000} value={settingsDraft.requestTimeoutMs}
+              onChange={event => setSettingsDraft({ ...settingsDraft, requestTimeoutMs: Number(event.target.value) || 15000 })} />
+          </label>
+          <label>
+            Response cache TTL (seconds)
+            <input type="number" min={0} max={3600} value={settingsDraft.responseCacheTtlSeconds}
+              onChange={event => setSettingsDraft({ ...settingsDraft, responseCacheTtlSeconds: Number(event.target.value) || 0 })} />
+          </label>
+        </div>
+        <button type="button" onClick={() => void saveSupervisorSettings()} disabled={savingSettings || loading}>
+          {savingSettings ? 'Saving…' : 'Save & Apply AI Controls'}
+        </button>
+        {settingsMessage && <p role="status">{settingsMessage}</p>}
+        <p>Last persisted update: {supervisorSettings?.updatedAt ? formatDate(supervisorSettings.updatedAt) : 'unavailable'}</p>
+      </section>
       <section aria-label="Advisory supervisor">
         <h3>Advisory supervisor</h3>
 
@@ -554,6 +790,72 @@ export function AdminAiControlCenter() {
           </>
         ) : <p>Advisory evidence unavailable.</p>}
       </section>
+      <section aria-label="AI usage reports" style={{ border: '1px solid var(--surface-border)', borderRadius: 10, padding: 16, margin: '16px 0' }}>
+        <h3 style={{ marginTop: 0 }}>AI usage reports</h3>
+        <p>Recorded provider events only. Costs are reserved estimates; reported billing data is not verified. Token counts are unknown when providers do not return them.</p>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'end' }}>
+          <label>From <input type="date" value={usageFrom} onChange={event => setUsageFrom(event.target.value)} /></label>
+          <label>To <input type="date" value={usageTo} onChange={event => setUsageTo(event.target.value)} /></label>
+          <button type="button" onClick={() => {
+            const today = new Date().toISOString().slice(0, 10);
+            setUsageFrom(today);
+            setUsageTo(today);
+            void loadUsage(today, today);
+          }}>Daily</button>
+          <button type="button" onClick={() => {
+            const today = new Date();
+            const from = new Date(today.getTime() - 6 * 86400000).toISOString().slice(0, 10);
+            const to = today.toISOString().slice(0, 10);
+            setUsageFrom(from);
+            setUsageTo(to);
+            void loadUsage(from, to);
+          }}>Weekly</button>
+          <button type="button" onClick={() => {
+            const today = new Date();
+            const from = new Date(today.getTime() - 29 * 86400000).toISOString().slice(0, 10);
+            const to = today.toISOString().slice(0, 10);
+            setUsageFrom(from);
+            setUsageTo(to);
+            void loadUsage(from, to);
+          }}>Monthly</button>
+          <button type="button" onClick={() => void loadUsage()}>Refresh</button>
+          <a
+            href={usageFrom && usageTo
+              ? `/api/admin/ai-usage?from=${encodeURIComponent(new Date(`${usageFrom}T00:00:00.000Z`).toISOString())}&to=${encodeURIComponent(new Date(new Date(`${usageTo}T00:00:00.000Z`).getTime() + 86400000).toISOString())}&format=csv`
+              : '/api/admin/ai-usage?format=csv'}
+          >Export complete CSV</a>
+        </div>
+        {usageError && <p role="alert">{usageError}</p>}
+        <div style={{ overflowX: 'auto', marginTop: 12 }}>
+          <table>
+            <thead>
+              <tr>
+                <th>Provider</th><th>Requests</th><th>Success / failure</th>
+                <th>Tokens in / out</th><th>Reserved estimate</th>
+                <th>Reported cost</th><th>Cache / failover / rate limit</th>
+                <th>Avg response</th>
+              </tr>
+            </thead>
+            <tbody>
+              {usageSummary.map(row => (
+                <tr key={`${row.provider_id ?? 'removed'}-${row.provider_type}`}>
+                  <td>{row.provider_name} ({row.provider_type})</td>
+                  <td>{row.requests_total}</td>
+                  <td>{row.requests_successful} / {row.requests_failed}</td>
+                  <td>{row.input_tokens ?? 'unknown'} / {row.output_tokens ?? 'unknown'}</td>
+                  <td>{row.estimated_cost_usd === null ? 'unknown' : `$${Number(row.estimated_cost_usd).toFixed(6)}`}</td>
+                  <td>{row.reported_cost_usd === null ? 'not supplied' : `$${Number(row.reported_cost_usd).toFixed(6)}`}</td>
+                  <td>{row.cache_hits} / {row.failover_events} / {row.rate_limit_events}</td>
+                  <td>{row.average_response_ms === null ? 'unknown' : `${row.average_response_ms}ms`}</td>
+                </tr>
+              ))}
+              {!usageSummary.length && (
+                <tr><td colSpan={8}>No recorded provider usage for this period.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
       <p style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 20 }}>
         AI Provider & Failover Management — configure, test and monitor all AI provider integrations.
         API keys are encrypted at rest with AES-256-GCM and never returned to the browser.
@@ -609,6 +911,8 @@ export function AdminAiControlCenter() {
               enabled: editProvider.enabled,
               isFreeTier: editProvider.isFreeTier,
               dailyRequestLimit: editProvider.dailyRequestLimit,
+              dailyTokenLimit: editProvider.dailyTokenLimit,
+              maxOutputTokens: editProvider.maxOutputTokens,
               monthlyCostLimitUsd: editProvider.monthlyCostLimitUsd,
               timeoutMs: editProvider.timeoutMs,
               cooldownMs: editProvider.cooldownMs,

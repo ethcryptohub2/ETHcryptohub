@@ -36,6 +36,7 @@ for (const [index, file] of files.entries()) {
 
   const needsTsx =
     /ai-.*batch\d+\.test\.mjs$/.test(file) ||
+    /[\\/]ai-[^\\/]+\.test\.mjs$/.test(file) ||
     file.endsWith('binance-credential-route.test.mjs');
 
   const args = [

@@ -2,7 +2,7 @@ import { createAiGateway, type Provider } from './gateway';
 
 type RuntimeOptions = {
   enabled: () => boolean;
-  reserve: (configurationId: number) => Promise<boolean>;
+  reserve: (configurationId: number, input: string) => Promise<boolean>;
   now?: () => number;
 };
 
@@ -13,7 +13,9 @@ export function createBudgetedAdvisoryRuntime(
   for (const provider of providers) {
     if (!Number.isSafeInteger(provider.configurationId) ||
         Number(provider.configurationId) < 1 ||
-        provider.requestCostMicros < 1) {
+    provider.requestCostMicros < 0 ||
+    (provider.requestCostMicros === 0 &&
+      provider.freeEligibilityVerified !== true)) {
       throw new Error('Invalid runtime provider identity or cost.');
     }
   }
@@ -22,7 +24,7 @@ export function createBudgetedAdvisoryRuntime(
     enabled: options.enabled,
     now: options.now,
     requireDurableBudget: true,
-    reserveDurable: async provider => {
+    reserveDurable: async (provider, input) => {
       if (!options.enabled()) return false;
 
       const id = provider.configurationId;
@@ -31,7 +33,7 @@ export function createBudgetedAdvisoryRuntime(
           !Number.isSafeInteger(id) ||
           id < 1) return false;
 
-      const reserved = await options.reserve(id);
+      const reserved = await options.reserve(id, input);
 
       return reserved && options.enabled();
     },

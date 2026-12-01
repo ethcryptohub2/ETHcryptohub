@@ -17,19 +17,24 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const noStore = { 'Cache-Control': 'no-store' };
 
-const PROVIDER_TYPES = ['OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER', 'OLLAMA', 'CUSTOM'] as const;
+const PROVIDER_TYPES = [
+  'OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER',
+  'XAI', 'ANTHROPIC', 'OLLAMA', 'CUSTOM',
+] as const;
 
 const providerSchema = z.object({
   providerName:         z.string().trim().min(1).max(60),
   providerType:         z.enum(PROVIDER_TYPES),
   apiBaseUrl:           z.string().url().max(500),
   apiKey:               z.string().max(500).optional(), // empty = keep existing
-  modelName:            z.string().trim().min(1).max(80),
+  modelName:            z.string().trim().max(80),
   apiVersion:           z.string().max(20).optional(),
   priority:             z.number().int().min(1).max(100),
   enabled:              z.boolean(),
   isFreeTier:           z.boolean(),
   dailyRequestLimit:    z.number().int().min(1).max(10_000),
+  dailyTokenLimit:      z.number().int().min(0).max(10_000_000),
+  maxOutputTokens:      z.number().int().min(1).max(8192),
   monthlyCostLimitUsd:  z.number().min(0).max(1000),
   timeoutMs:            z.number().int().min(1000).max(60_000),
   cooldownMs:           z.number().int().min(100).max(60_000),
@@ -48,7 +53,10 @@ type ProviderRow = {
   priority: number;
   enabled: boolean;
   is_free_tier: boolean;
+  free_eligibility_verified: boolean;
   daily_request_limit: number;
+  daily_token_limit: number;
+  max_output_tokens: number;
   monthly_cost_limit_usd: string;
   timeout_ms: number;
   cooldown_ms: number;
@@ -80,8 +88,10 @@ function sanitizeProviderForResponse(row: ProviderRow) {
     apiVersion: row.api_version,
     priority: row.priority,
     enabled: row.enabled,
-    isFreeTier: row.is_free_tier,
+    isFreeTier: row.free_eligibility_verified,
     dailyRequestLimit: row.daily_request_limit,
+    dailyTokenLimit: row.daily_token_limit,
+    maxOutputTokens: row.max_output_tokens,
     monthlyCostLimitUsd: parseFloat(row.monthly_cost_limit_usd),
     timeoutMs: row.timeout_ms,
     cooldownMs: row.cooldown_ms,
@@ -232,6 +242,27 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const controlsResult = await query<{
+        emergency_stop: boolean;
+        external_calls_enabled: boolean;
+        max_output_tokens: number;
+        request_timeout_ms: number;
+      }>(
+        `SELECT emergency_stop, external_calls_enabled,
+                max_output_tokens, request_timeout_ms
+           FROM public.ai_supervisor_settings
+          WHERE singleton_id = TRUE`,
+      );
+      const controls = controlsResult.rows[0];
+      if (!controls || controls.emergency_stop ||
+          !controls.external_calls_enabled) {
+        const advisory = await loadOfflineAdvisory();
+        return NextResponse.json(
+          { ok: true, advisory, externalEnabled: false },
+          { headers: noStore },
+        );
+      }
+
       const rawCost =
         process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD ?? '';
 
@@ -252,12 +283,20 @@ export async function POST(request: NextRequest) {
             row,
             decryptApiKey(row.api_key_encrypted),
             rawCost,
-            { enabled: externalAiEnabled },
+            {
+              enabled: externalAiEnabled,
+              maxOutputTokens: controls.max_output_tokens,
+              timeoutMs: controls.request_timeout_ms,
+            },
           );
 
           if (provider) providers.push(provider);
-        } catch {
-          // Invalid provider configuration remains unavailable.
+        } catch (error) {
+          console.error('[ai-provider-config unavailable]', {
+            providerId: row.id,
+            providerType: row.provider_type,
+            errorType: error instanceof Error ? error.name : 'UnknownError',
+          });
         }
       }
 
@@ -276,9 +315,22 @@ export async function POST(request: NextRequest) {
     }
     const data = parsed.data;
 
-    // Validate URL for safety
     if (!isAllowedProviderEndpoint(data.providerType, data.apiBaseUrl, process.env.SMARTEXIT_AI_ALLOWED_ORIGINS)) {
       return NextResponse.json({ error: 'API Base URL must be a valid HTTPS URL and not point to internal networks' }, { status: 400, headers: noStore });
+    }
+    if (data.enabled && (!data.modelName ||
+        (data.providerType !== 'OLLAMA' && !data.apiKey))) {
+      return NextResponse.json(
+        { error: 'An enabled provider requires a configured model and API key; Ollama does not require a key.' },
+        { status: 400, headers: noStore },
+      );
+    }
+    if (data.isFreeTier &&
+        process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED !== 'true') {
+      return NextResponse.json(
+        { error: 'No-cost eligibility must be verified and authorized by the owner before it can be enabled.' },
+        { status: 403, headers: noStore },
+      );
     }
 
     const encKey = data.apiKey ? encryptApiKey(data.apiKey) : '';
@@ -288,13 +340,16 @@ export async function POST(request: NextRequest) {
       `INSERT INTO public.ai_provider_configs
          (provider_name, provider_type, api_base_url, api_key_encrypted, api_key_last4,
           model_name, api_version, priority, enabled, is_free_tier,
-          daily_request_limit, monthly_cost_limit_usd, timeout_ms, cooldown_ms,
-          failures_before_open, created_by_user_id, updated_by_user_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16)
+          daily_request_limit, daily_token_limit, max_output_tokens,
+          free_eligibility_verified, monthly_cost_limit_usd,
+          timeout_ms, cooldown_ms, failures_before_open,
+          created_by_user_id, updated_by_user_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19)
        RETURNING id`,
       [data.providerName, data.providerType, data.apiBaseUrl, encKey, last4,
        data.modelName, data.apiVersion ?? '', data.priority, data.enabled, data.isFreeTier,
-       data.dailyRequestLimit, data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
+       data.dailyRequestLimit, data.dailyTokenLimit, data.maxOutputTokens,
+       data.isFreeTier, data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
        data.failuresBeforeOpen, admin.id],
     );
     const newId = normalizeProviderId(result.rows[0]!.id);
@@ -331,6 +386,19 @@ export async function PATCH(request: NextRequest) {
     if (!isAllowedProviderEndpoint(data.providerType, data.apiBaseUrl, process.env.SMARTEXIT_AI_ALLOWED_ORIGINS)) {
       return NextResponse.json({ error: 'API Base URL must be a valid HTTPS URL' }, { status: 400, headers: noStore });
     }
+    if (data.enabled && !data.modelName) {
+      return NextResponse.json(
+        { error: 'An enabled provider requires a configured model.' },
+        { status: 400, headers: noStore },
+      );
+    }
+    if (data.isFreeTier &&
+        process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED !== 'true') {
+      return NextResponse.json(
+        { error: 'No-cost eligibility must be verified and authorized by the owner before it can be enabled.' },
+        { status: 403, headers: noStore },
+      );
+    }
 
     // Fetch current for audit log
     const current = await query<ProviderRow>(`SELECT * FROM public.ai_provider_configs WHERE id=$1`, [data.id]);
@@ -338,6 +406,13 @@ export async function PATCH(request: NextRequest) {
 
     // Only update key if a new key was provided
     const hasNewKey = Boolean(data.apiKey);
+    if (data.enabled && data.providerType !== 'OLLAMA' &&
+        !hasNewKey && !current.rows[0]!.api_key_encrypted) {
+      return NextResponse.json(
+        { error: 'An enabled provider requires an API key.' },
+        { status: 400, headers: noStore },
+      );
+    }
     if (current.rows[0]!.api_key_encrypted && !hasNewKey &&
         requiresNewProviderKey(
           current.rows[0]!.provider_type,
@@ -358,13 +433,16 @@ export async function PATCH(request: NextRequest) {
          provider_name=$1, provider_type=$2, api_base_url=$3,
          api_key_encrypted=$4, api_key_last4=$5, model_name=$6,
          api_version=$7, priority=$8, enabled=$9, is_free_tier=$10,
-         daily_request_limit=$11, monthly_cost_limit_usd=$12,
-         timeout_ms=$13, cooldown_ms=$14, failures_before_open=$15,
-         updated_at=NOW(), updated_by_user_id=$16
-       WHERE id=$17`,
+         daily_request_limit=$11, daily_token_limit=$12,
+         max_output_tokens=$13, free_eligibility_verified=$14,
+         monthly_cost_limit_usd=$15, timeout_ms=$16, cooldown_ms=$17,
+         failures_before_open=$18, updated_at=NOW(),
+         updated_by_user_id=$19
+       WHERE id=$20`,
       [data.providerName, data.providerType, data.apiBaseUrl, encKey, last4,
        data.modelName, data.apiVersion ?? '', data.priority, data.enabled, data.isFreeTier,
-       data.dailyRequestLimit, data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
+       data.dailyRequestLimit, data.dailyTokenLimit, data.maxOutputTokens,
+       data.isFreeTier, data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
        data.failuresBeforeOpen, admin.id, data.id],
     );
 

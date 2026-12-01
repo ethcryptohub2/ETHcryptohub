@@ -1,0 +1,154 @@
+SMARTEXIT MASTER FINAL GO-LIVE REPORT — AI PROVIDER ADDENDUM
+
+OVERALL STATUS: NOT READY
+
+Release candidate:
+  Branch: release/master-final-integration-20261201
+  HEAD: 9f67ab92f24a6aebe8353d0dc86be381cc491606
+  Worktree: uncommitted changes present; no commit, push, merge, or deployment
+  Full report: docs/SMARTEXIT_MASTER_FINAL_GO_LIVE_REPORT.md
+
+SAFETY STATE
+  Global AI Emergency Stop default: ON
+  External AI calls default: OFF
+  Global request, token, and spend limits default: 0
+  Real API calls made during this work: none
+  Actual API expenses attributable to this work: $0.00
+  Credentials configured or disclosed: none
+  Provider keys must only be configured through the secure Admin interface;
+  never send keys through chat.
+
+PROVIDER IMPLEMENTATION AND CONNECTIVITY
+  OpenAI: implemented with Responses API; mocked transport passed.
+  Google Gemini: implemented with generateContent; mocked transport passed.
+  DeepSeek: implemented with configured OpenAI-compatible transport;
+    mocked transport passed.
+  xAI / Grok: implemented with Responses API and response storage disabled;
+    mocked transport passed.
+  Anthropic Claude: implemented with Messages API; mocked transport passed.
+  Preserved Groq and OpenRouter adapters: mocked transport passed.
+  Local Ollama: loopback-only transport; mocked transport passed.
+  Custom OpenAI-compatible endpoints: HTTPS allowlist, public DNS validation,
+    address pinning, and redirect rejection; offline security tests passed.
+
+  Actual API connection status for every provider: NOT TESTED.
+  Account-specific API eligibility: UNVERIFIED.
+  Published pricing/free-tier pages reviewed:
+    OpenAI: https://developers.openai.com/api/docs/pricing
+    Gemini: https://ai.google.dev/gemini-api/docs/pricing
+    DeepSeek: https://api-docs.deepseek.com/quick_start/pricing
+    xAI: https://docs.x.ai/docs/models
+    Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
+    Groq: https://console.groq.com/docs/models and /docs/rate-limits
+    OpenRouter: https://openrouter.ai/pricing
+  OpenAI, DeepSeek, xAI, and Anthropic publish token-based API pricing.
+  Gemini's free tier is limited to certain models and may use free-tier content
+  to improve Google's products. OpenRouter lists limited free models/rate limits;
+  its other plan usage follows model provider pricing and may add platform fees.
+  Groq eligibility/pricing depends on model and the owner's organization.
+  These pages do not establish this owner's eligibility, credits, limits, or
+  billing status. No consumer subscription or promotional API credit is assumed.
+  Free-tier eligibility: UNVERIFIED; provider free flags remain disabled unless
+  independently verified and owner-authorized.
+
+CONFIRMED DEFECT CORRECTED
+  The untouched DeepSeek default incorrectly used an /v1 API base. Current
+  official DeepSeek Chat Completions documentation specifies the base
+  https://api.deepseek.com with /chat/completions. The Admin default and a
+  narrowly scoped additive migration correction now use that documented base;
+  configured user endpoints are preserved. The isolated PostgreSQL 17 test
+  verified the seed correction.
+  Configured model: no current model name is hard-coded as an enabled default.
+  Owner must select a model from each provider's current official documentation.
+  No API cost or account billing data was queried.
+
+FAILOVER, CONSENSUS, AND ADVISORY AGENTS
+  Single-provider, automatic failover, dispatch-budget checks, and structured
+  consensus have offline/mock coverage within 47 focused AI tests; all passed.
+  Consensus exposes disagreement, missing responses, and an explicit
+  no-accuracy-guarantee statement in its analysis result.
+  This is not evidence of live provider failover or actual token/cost billing.
+  Original deterministic advisory roles are preserved. Additional requested
+  agent roles are configurable, but validated event inputs are not implemented
+  for every role. The current Admin view does not yet provide the complete
+  structured, signal-referenced provider report requested.
+  AI remains advisory-only and does not execute trades, modify protection,
+  alter financial records, deploy code, or publish posts.
+
+ADMIN AND USAGE DASHBOARD
+  Admin/CSRF/credential masking source tests: 3/3 passed.
+  Credential encryption/tamper tests: 2/2 passed.
+  AI usage endpoint is Admin-only and supports date-filtered CSV summaries.
+  Estimated cost and provider-reported cost are labeled separately in storage;
+  neither is verified billing evidence.
+  Authenticated Admin browser persistence/logout testing: NOT RUN.
+  Customer browser rejection testing: NOT RUN.
+  Provider quota remaining and account availability: NOT VERIFIED live.
+
+DATABASE
+  New additive migration:
+    supabase/migrations/20261201170000_ai_supervisor_controls.sql
+  Matching read-only verification:
+    supabase/verification/20261201170000_ai_supervisor_controls.sql
+  PostgreSQL 17.12 isolated acceptance: PASS. A new loopback-only temporary
+  cluster applied the existing AI schema migrations, verified rollback of the
+  new migration, reapplied it, and checked forced RLS, browser-role denials,
+  service-role and sequence grants, fail-closed defaults, provider seeds, and
+  append-only audit behavior. The temporary cluster was stopped and removed.
+  Existing PostgreSQL services and application databases were not contacted.
+  SmartExit Staging and Production migration state: UNKNOWN. No migration was
+  applied to either environment; no financial records were modified.
+
+STAGING BACKUP AND RESTORE
+  Archive: C:\Users\91797\AppData\Local\SmartExit\Backups\34FR7R6-
+    20261201-060455\staging.dump.dpapi
+  Manifest: C:\Users\91797\AppData\Local\SmartExit\Backups\34FR7R6-
+    20261201-060455\backup-manifest.json
+  Windows DPAPI CurrentUser readback: PASS.
+  Manifest SHA256: 032B922F904BAAA2390744E8F60C5E1BADF0E0AAE9EF7E22B9579B33FAB8D56B
+  Decrypted archive SHA256: MATCH
+  Manifest and decrypted size: 11,197,035 bytes
+  pg_restore archive TOC: PASS, 1,437 entries.
+  Required public, migration-ledger, critical-table, sequence and extension
+  entries were found, including citext and pgcrypto.
+  A loopback-only public/migration-ledger restore rehearsal did not complete
+  within the safety window and was stopped; its disposable cluster was removed.
+  Actual restored-table row-count parity remains BLOCKED. No application/Staging
+  database was written and no backup was deleted or modified.
+
+VALIDATION
+  npm run typecheck: PASS
+  npm run lint: PASS, 0 errors and 12 existing warnings
+  npm run build: PASS
+  npm run test:exchanges: PASS, 133 files; 908 passed, 0 failed, 1 skipped
+  npm run test:social-automation: PASS, 31 passed, 0 failed
+  Focused AI tests: PASS, 47 passed, 0 failed
+  node --test scripts/validate-migrations.test.mjs: PASS, 12 passed
+  npm run validate:migrations: PASS for inventory only, 39 migration/verification
+    pairs; database status remains UNKNOWN
+
+REMAINING OWNER ACTIONS
+  1. Confirm a non-Production Staging database identity and a verified,
+     restorable Staging backup; separately authorize any Staging migration.
+  2. Provide isolated non-production Admin and customer test identities for
+     authenticated browser acceptance.
+  3. Verify provider account eligibility, current pricing/free terms, and model
+     choices through official provider documentation/account settings.
+  4. Keep external calls disabled until free eligibility or an approved spend
+     limit and explicit owner authorization are established.
+  5. Confirm an existing eligible free worker host separate from the trading
+     worker. No worker was deployed and no resource was created.
+  6. Approve deployment only through the defined Staging gates. No Production
+     deployment or public post is authorized by this report.
+
+REMAINING ENGINEERING
+  Estimate: 8-12 engineering hours after isolated test identities and a suitable
+  separate worker host are available. Includes missing advisory-role inputs,
+  structured supervisor reporting, authenticated Admin/customer browser
+  acceptance, remaining synthetic lifecycle/chart fixtures, authorized
+  Staging migration verification, and worker recovery/health acceptance.
+  Provider account eligibility and hosting approval delays are excluded.
+
+OFFLINE READINESS: PARTIAL
+STAGING READINESS: NOT READY
+PUBLIC OR PRODUCTION READINESS: NOT READY
