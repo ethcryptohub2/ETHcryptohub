@@ -428,6 +428,7 @@ export function PanelNavigation() {
         { href: '/admin/exchanges', label: 'Exchange Control', icon: 'exchange' },
         { href: '/admin/exchanges/testing', label: 'Demo Testing Lab', icon: 'exchange' },
         { href: '/admin/intelligence', label: 'Feed & Exchange Readiness', icon: 'activity' },
+        { href: '/admin/social-automation', label: 'Binance Square Automation', icon: 'news' },
         { href: '/admin#scanner-management', label: 'Scanner Management', icon: 'scanner' },
         { href: '/admin#admin-signal-management', label: 'Signal Management', icon: 'activity' },
         { href: '/admin#admin-news', label: 'News Management', icon: 'news' },

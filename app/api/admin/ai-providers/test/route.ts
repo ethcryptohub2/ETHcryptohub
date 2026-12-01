@@ -12,13 +12,14 @@ import { isAiDispatchAllowed } from '../../../../../lib/ai/dispatch-policy';
 import { recordAiUsageAttempt } from '../../../../../lib/ai/database-runtime';
 import type { ProviderUsage } from '../../../../../lib/ai/provider-transport';
 import { ProviderFailure } from '../../../../../lib/ai/gateway';
+import { providerIdInputSchema } from '../../../../../lib/ai/provider-id';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const noStore = { 'Cache-Control': 'no-store' };
 
 const testSchema = z.object({
-  providerId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  providerId: providerIdInputSchema,
 }).strict();
 
 type ProviderRow = {
@@ -65,7 +66,10 @@ export async function POST(request: NextRequest) {
     const body = await request.json() as unknown;
     const parsed = testSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: 'providerId required' }, { status: 400, headers: noStore });
+      return NextResponse.json({
+        error: 'Invalid providerId',
+        issues: parsed.error.flatten(),
+      }, { status: 400, headers: noStore });
     }
 
     const result = await query<ProviderRow>(

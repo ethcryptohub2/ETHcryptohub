@@ -1,3 +1,18 @@
+import { z } from 'zod';
+
+const providerIdNumberSchema = z.number()
+  .int()
+  .positive()
+  .max(Number.MAX_SAFE_INTEGER);
+
+export const providerIdInputSchema = z.union([
+  providerIdNumberSchema,
+  z.string()
+    .regex(/^[1-9]\d*$/)
+    .transform(Number)
+    .pipe(providerIdNumberSchema),
+]);
+
 export function normalizeProviderId(value: unknown): number {
   if (typeof value !== 'number' &&
       typeof value !== 'string') {

@@ -91,6 +91,28 @@ type AiUsageSummary = {
   average_response_ms: number | null;
 };
 
+type ApiErrorResponse = {
+  error?: string;
+  message?: string;
+  status?: string;
+  issues?: {
+    fieldErrors?: Record<string, string[] | undefined>;
+    formErrors?: string[];
+  };
+};
+
+function getApiErrorMessage(data: ApiErrorResponse, status: number) {
+  const fieldErrors = Object.entries(data.issues?.fieldErrors ?? {})
+    .flatMap(([field, messages]) =>
+      (messages ?? []).map((message) => `${field}: ${message}`),
+    );
+  const details = [...fieldErrors, ...(data.issues?.formErrors ?? [])];
+  if (details.length > 0) {
+    return `${data.error ?? 'Validation failed'}: ${details.join('; ')}`;
+  }
+  return data.error ?? data.message ?? data.status ?? `HTTP ${status}`;
+}
+
 const EMPTY_SUPERVISOR_SETTINGS: SupervisorSettingsInput = {
   emergencyStop: true,
   externalCallsEnabled: false,
@@ -522,8 +544,8 @@ export function AdminAiControlCenter() {
         body: JSON.stringify(form),
       });
       if (!r.ok) {
-        const e = await r.json() as { error?: string };
-        throw new Error(e.error ?? `HTTP ${r.status}`);
+        const error = await r.json() as ApiErrorResponse;
+        throw new Error(getApiErrorMessage(error, r.status));
       }
       setSaveOk(form.id ? 'Provider updated.' : 'Provider added.');
       setShowForm(false);
@@ -629,8 +651,18 @@ export function AdminAiControlCenter() {
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
         body: JSON.stringify({ providerId: id }),
       });
-      const data = await r.json() as { ok: boolean; status?: string; message?: string; latencyMs?: number };
-      setTestResult((prev) => ({ ...prev, [id]: { ok: data.ok, message: data.message ?? data.status ?? 'Unknown', latencyMs: data.latencyMs } }));
+      const data = await r.json() as ApiErrorResponse & {
+        ok?: boolean;
+        latencyMs?: number;
+      };
+      setTestResult((prev) => ({
+        ...prev,
+        [id]: {
+          ok: r.ok && Boolean(data.ok),
+          message: getApiErrorMessage(data, r.status),
+          latencyMs: data.latencyMs,
+        },
+      }));
       await load(); // refresh usage
     } catch (e) {
       setTestResult((prev) => ({ ...prev, [id]: { ok: false, message: e instanceof Error ? e.message : 'Test failed' } }));
