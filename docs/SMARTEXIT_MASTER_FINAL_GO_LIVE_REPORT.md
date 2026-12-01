@@ -8,7 +8,8 @@ This report records the locally integrated Core/Square release candidate and the
 
 - Integration worktree: `C:\Users\91797\Ethcryptohub-final-integration`
 - Branch: `release/master-final-integration-20261201`
-- Current integration HEAD: `9f67ab92f24a6aebe8353d0dc86be381cc491606`
+- Implementation checkpoint: `850e253e0cd00cdbc5afb547cc61e82fcdb44f73`
+- Pre-change integration baseline: `9f67ab92f24a6aebe8353d0dc86be381cc491606`
 - Square feature checkpoint: `c31a05d4b1262e35e1e0970f7838b2fc2b1676bb`
 - Square integration baseline: `43f4c267b4efbc9773fd551b46b47d1d93b7e464`
 - Core `origin/main` last verified during preflight: `e4d311c39f0e04ee9e31cd3334e2f3af70448a1e`; reconfirm its tip before any future integration or release.
