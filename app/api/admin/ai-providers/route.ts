@@ -12,10 +12,40 @@ import { validCsrf } from '../../../../lib/http';
 import { encryptApiKey, decryptApiKey, keyLast4 } from '../../../../lib/ai/key-encryption';
 import { createAdvisorySupervisor } from '../../../../lib/ai/supervisor';
 import { isAllowedProviderEndpoint, requiresNewProviderKey } from '../../../../lib/ai/provider-security';
+import { discoverProviderModels } from '../../../../lib/ai/model-discovery';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const noStore = { 'Cache-Control': 'no-store' };
+
+async function refreshModelCatalogAfterSave(input: {
+  providerId: number;
+  providerType: string;
+  apiBaseUrl: string;
+  apiKey: string;
+  apiVersion: string;
+  timeoutMs: number;
+  freeCompatible: boolean;
+}) {
+  try {
+    const catalog = await discoverProviderModels({
+      providerType: input.providerType,
+      apiBaseUrl: input.apiBaseUrl,
+      apiKey: input.apiKey,
+      apiVersion: input.apiVersion,
+      timeoutMs: input.timeoutMs,
+      freeCompatible: input.freeCompatible,
+    });
+    await query(
+      `INSERT INTO public.app_settings (key, value_json, updated_at)
+       VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+      [`ai_model_catalog:${input.providerId}`, JSON.stringify(catalog)],
+    );
+  } catch (error) {
+    console.warn('[ai-provider-model-catalog refresh after save]', error instanceof Error ? error.name : 'UNKNOWN');
+  }
+}
 
 const PROVIDER_TYPES = [
   'OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER',
@@ -142,6 +172,13 @@ function computeEffectiveStatus(
 }
 
 function sanitizeProviderForResponse(row: ProviderRow) {
+  const verifiedFree =
+    process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true' &&
+    (row.provider_type === 'OLLAMA'
+      ? row.is_free_tier
+      : row.is_free_tier &&
+        row.free_eligibility_verified &&
+        Number(row.monthly_cost_limit_usd) === 0);
   return {
     id: normalizeProviderId(row.id),
     providerName: row.provider_name,
@@ -153,7 +190,7 @@ function sanitizeProviderForResponse(row: ProviderRow) {
     apiVersion: row.api_version,
     priority: row.priority,
     enabled: row.enabled,
-    isFreeTier: row.is_free_tier && row.free_eligibility_verified,
+    isFreeTier: verifiedFree,
     dailyRequestLimit: row.daily_request_limit,
     dailyTokenLimit: row.daily_token_limit,
     maxOutputTokens: row.max_output_tokens,
@@ -696,6 +733,19 @@ export async function POST(request: NextRequest) {
        data.failuresBeforeOpen, admin.id],
     );
     const newId = normalizeProviderId(result.rows[0]!.id);
+    await refreshModelCatalogAfterSave({
+      providerId: newId,
+      providerType: data.providerType,
+      apiBaseUrl: data.apiBaseUrl,
+      apiKey: data.apiKey ?? '',
+      apiVersion: data.apiVersion ?? '',
+      timeoutMs: data.timeoutMs,
+      freeCompatible:
+        data.providerType === 'OLLAMA'
+        || (data.isFreeTier &&
+            process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true' &&
+            data.monthlyCostLimitUsd === 0),
+    });
 
     // Audit log
     await query(
@@ -893,6 +943,27 @@ export async function PATCH(request: NextRequest) {
        data.isFreeTier, data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
        data.failuresBeforeOpen, admin.id, data.id],
     );
+    let refreshedApiKey = data.apiKey ?? '';
+    if (!refreshedApiKey && encKey) {
+      try {
+        refreshedApiKey = decryptApiKey(encKey);
+      } catch {
+        refreshedApiKey = '';
+      }
+    }
+    await refreshModelCatalogAfterSave({
+      providerId: normalizeProviderId(data.id),
+      providerType: data.providerType,
+      apiBaseUrl: data.apiBaseUrl,
+      apiKey: refreshedApiKey,
+      apiVersion: data.apiVersion ?? '',
+      timeoutMs: data.timeoutMs,
+      freeCompatible:
+        data.providerType === 'OLLAMA'
+        || (data.isFreeTier &&
+            process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true' &&
+            data.monthlyCostLimitUsd === 0),
+    });
 
     await query(
       `INSERT INTO public.ai_provider_audit_log (provider_id, admin_user_id, action, previous_values, new_values)

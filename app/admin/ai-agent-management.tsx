@@ -25,7 +25,7 @@ const defaults: Agent = {
 };
 
 export function AiAgentManagement({ providers }: {
-  providers: { id: number; providerName: string }[];
+  providers: { id: number; providerName: string; modelName: string }[];
 }) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [form, setForm] = useState<Agent>(defaults);
@@ -174,6 +174,28 @@ export function AiAgentManagement({ providers }: {
                   {provider.providerName}
                 </option>
               ))}
+            </select>
+          </label>
+          <label>
+            Selected provider model
+            <select
+              value={
+                form.providerId
+                  ? providers.find(provider => provider.id === Number(form.providerId))?.modelName ?? ''
+                  : ''
+              }
+              disabled
+            >
+              <option value="">
+                {form.providerId ? 'No model configured' : 'Offline only'}
+              </option>
+              {form.providerId && (
+                <option value={
+                  providers.find(provider => provider.id === Number(form.providerId))?.modelName ?? ''
+                }>
+                  {providers.find(provider => provider.id === Number(form.providerId))?.modelName || '(not set)'}
+                </option>
+              )}
             </select>
           </label>
 

@@ -71,6 +71,28 @@ type FormState = Omit<Provider, 'id' | 'apiKeyMasked' | 'hasApiKey' | 'createdAt
   removeApiKey?: boolean;
 };
 
+type DiscoveredModel = {
+  id: string;
+  name: string;
+  version: string | null;
+  capabilities: string[];
+  contextLimit: number | null;
+  outputLimit: number | null;
+  costStatus: 'FREE' | 'PAID' | 'UNKNOWN' | 'PREVIEW' | 'DEPRECATED';
+  pricing: Record<string, unknown> | null;
+  deprecated: boolean;
+  preview: boolean;
+};
+
+type ModelCatalog = {
+  providerType: string;
+  models: DiscoveredModel[];
+  discoveredAt: string;
+  source: 'API' | 'MANUAL';
+  manualReason: string | null;
+  warning: string | null;
+};
+
 type SupervisorSettingsInput = {
   emergencyStop: boolean;
   externalCallsEnabled: boolean;
@@ -395,6 +417,9 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
   saving: boolean;
 }) {
   const [form, setForm] = useState<FormState & { id?: number }>(initial ?? DEFAULTS);
+  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [modelSearch, setModelSearch] = useState('');
 
   function set<K extends keyof FormState>(k: K, v: FormState[K]) {
     setForm((prev) => ({ ...prev, [k]: v }));
@@ -407,11 +432,53 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
       apiBaseUrl: BASE_URLS[type],
       modelName: '',
     }));
+    setCatalog(null);
   }
+
+  const refreshCatalog = useCallback(async (force = true) => {
+    if (!form.id) return;
+    setCatalogLoading(true);
+    try {
+      const response = await fetch(
+        `/api/admin/ai-providers/${form.id}/models${force ? '?refresh=1' : ''}`,
+        { cache: 'no-store' },
+      );
+      const data = await response.json() as { catalog?: ModelCatalog; error?: string };
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      if (data.catalog) setCatalog(data.catalog);
+    } catch (error) {
+      setCatalog({
+        providerType: form.providerType,
+        models: [],
+        discoveredAt: new Date().toISOString(),
+        source: 'MANUAL',
+        manualReason: error instanceof Error ? error.message : 'Model catalog unavailable.',
+        warning: null,
+      });
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, [form.id, form.providerType]);
+
+  useEffect(() => {
+    if (form.id) {
+      void Promise.resolve().then(() => refreshCatalog(false));
+    }
+  }, [form.id, refreshCatalog]);
 
   const isEdit = Boolean(form.id);
   const docsHint = PROVIDER_DOCS_HINTS[form.providerType];
   const tokenLimitBlocked = form.dailyTokenLimit === 0 || form.dailyTokenLimit < form.maxOutputTokens;
+  const filteredModels = (catalog?.models ?? []).filter((model) =>
+    !modelSearch ||
+    model.id.toLowerCase().includes(modelSearch.toLowerCase()) ||
+    model.name.toLowerCase().includes(modelSearch.toLowerCase()),
+  );
+  const selectedModelUnavailable = Boolean(
+    form.modelName &&
+    catalog?.source === 'API' &&
+    !catalog.models.some((model) => model.id === form.modelName),
+  );
 
   return (
     <div style={{ border: '1.5px solid #3b82f6', borderRadius: 10, padding: 20, background: 'var(--surface)' }}>
@@ -467,8 +534,62 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-          <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Model ID from provider documentation *</span>
-          <input value={form.modelName} onChange={(e) => set('modelName', e.target.value)} placeholder={docsHint.modelExamples} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+          <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Model ID *</span>
+          {catalog?.source === 'API' ? (
+            <>
+              <input
+                value={modelSearch}
+                onChange={(event) => setModelSearch(event.target.value)}
+                placeholder="Search discovered models"
+                style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }}
+              />
+              <select
+                value={form.modelName}
+                onChange={(event) => set('modelName', event.target.value)}
+                style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }}
+              >
+                <option value="">Select a discovered model</option>
+                {filteredModels.map((model) => {
+                  const executable =
+                    model.costStatus === 'FREE' &&
+                    form.monthlyCostLimitUsd === 0;
+                  return (
+                    <option
+                      key={model.id}
+                      value={model.id}
+                      disabled={!executable}
+                    >
+                      {model.name} ({model.id}) — {model.costStatus}{executable ? '' : ' — blocked under zero-cost policy'}
+                    </option>
+                  );
+                })}
+              </select>
+              {selectedModelUnavailable && (
+                <span style={{ color: '#dc2626', fontSize: 11 }}>
+                  Warning: selected model is unavailable in the latest catalog. It has not been changed automatically.
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              <input value={form.modelName} onChange={(e) => set('modelName', e.target.value)} placeholder={docsHint.modelExamples} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', fontSize: 13 }} />
+              {catalog?.manualReason && (
+                <span style={{ color: '#d97706', fontSize: 11 }}>
+                  Manual configuration fallback: {catalog.manualReason}
+                </span>
+              )}
+            </>
+          )}
+          {isEdit && (
+            <button
+              type="button"
+              onClick={() => void refreshCatalog(true)}
+              disabled={catalogLoading}
+              style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', cursor: catalogLoading ? 'not-allowed' : 'pointer', fontSize: 12 }}
+            >
+              {catalogLoading ? 'Refreshing models…' : 'Refresh Models'}
+            </button>
+          )}
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
@@ -642,6 +763,17 @@ export function AdminAiControlCenter() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const refreshCatalogs = () => {
+      for (const provider of providers) {
+        void fetch(`/api/admin/ai-providers/${provider.id}/models?refresh=1`, {
+          cache: 'no-store',
+        }).catch(() => undefined);
+      }
+    };
+    const timer = window.setInterval(refreshCatalogs, 24 * 60 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [providers]);
 
   const loadUsage = useCallback(async (from = usageFrom, to = usageTo) => {
     setUsageError('');
@@ -915,6 +1047,11 @@ export function AdminAiControlCenter() {
                 <option key={provider.id} value={provider.id}>{provider.providerName}</option>
               ))}
             </select>
+            <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+              Selected model: {settingsDraft.primaryProviderId
+                ? providers.find(provider => provider.id === settingsDraft.primaryProviderId)?.modelName || '(not set)'
+                : 'Provider priority'}
+            </span>
           </label>
           <label>
             Daily request limit (0 = block)

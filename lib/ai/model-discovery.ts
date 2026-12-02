@@ -1,0 +1,234 @@
+export type DiscoveredModel = {
+  id: string;
+  name: string;
+  version: string | null;
+  capabilities: string[];
+  contextLimit: number | null;
+  outputLimit: number | null;
+  costStatus: 'FREE' | 'PAID' | 'UNKNOWN' | 'PREVIEW' | 'DEPRECATED';
+  pricing: Record<string, unknown> | null;
+  deprecated: boolean;
+  preview: boolean;
+};
+
+export type ModelCatalog = {
+  providerType: string;
+  models: DiscoveredModel[];
+  discoveredAt: string;
+  source: 'API' | 'MANUAL';
+  manualReason: string | null;
+  warning: string | null;
+};
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function integer(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : null;
+}
+
+function inferenceModel(model: { id: string; name?: string; deprecated?: boolean; preview?: boolean; contextLimit?: number | null; outputLimit?: number | null; capabilities?: string[]; pricing?: Record<string, unknown> | null }): DiscoveredModel {
+  return {
+    id: model.id,
+    name: model.name || model.id,
+    version: text(model.id)?.match(/(?:^|[-_:])(\\d{4}[-_]\\d{2}[-_]\\d{2}|v?\\d+(?:\\.\\d+)*)(?:[-_]|$)/)?.[1] ?? null,
+    capabilities: model.capabilities?.length ? model.capabilities : ['text'],
+    contextLimit: model.contextLimit ?? null,
+    outputLimit: model.outputLimit ?? null,
+    costStatus: model.deprecated
+      ? 'DEPRECATED'
+      : model.preview
+        ? 'PREVIEW'
+        : 'UNKNOWN',
+    pricing: model.pricing ?? null,
+    deprecated: Boolean(model.deprecated),
+    preview: Boolean(model.preview),
+  };
+}
+
+function openAiCompatible(payload: unknown, baseCostStatus: DiscoveredModel['costStatus'] = 'UNKNOWN'): DiscoveredModel[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const data = (payload as { data?: unknown }).data;
+  if (!Array.isArray(data)) return [];
+  return data.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const id = text((item as { id?: unknown }).id);
+    if (!id) return [];
+    const ownedBy = text((item as { owned_by?: unknown }).owned_by);
+    const model = inferenceModel({
+      id,
+      name: text((item as { name?: unknown }).name) ?? id,
+      capabilities: ['text', 'chat'],
+      pricing: null,
+    });
+    model.costStatus = baseCostStatus;
+    if (ownedBy) model.name = `${model.name}${ownedBy !== 'unknown' ? '' : ''}`;
+    return [model];
+  });
+}
+
+async function fetchJson(url: string, headers: Record<string, string>, timeoutMs: number): Promise<Response> {
+  return fetch(url, {
+    method: 'GET',
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(Math.max(1000, Math.min(timeoutMs, 60000))),
+  });
+}
+
+export async function discoverProviderModels(input: {
+  providerType: string;
+  apiBaseUrl: string;
+  apiKey: string;
+  apiVersion: string;
+  timeoutMs: number;
+  freeCompatible: boolean;
+  fetcher?: typeof fetch;
+}): Promise<ModelCatalog> {
+  const base = input.apiBaseUrl.replace(/\/+$/, '');
+  const discoveredAt = new Date().toISOString();
+  const manual = (reason: string): ModelCatalog => ({
+    providerType: input.providerType,
+    models: [],
+    discoveredAt,
+    source: 'MANUAL',
+    manualReason: reason,
+    warning: null,
+  });
+  if (input.providerType === 'CUSTOM') return manual('Custom providers require manual model configuration unless a compatible catalog endpoint is configured.');
+
+  if (input.providerType === 'OLLAMA') {
+    if (!isAllowedOllamaUrl(input.apiBaseUrl)) return manual('Ollama endpoint must be loopback and port 11434.');
+    try {
+      const response = await fetchJson(`${base}/api/tags`, {}, input.timeoutMs);
+      if (!response.ok) throw new Error(`OLLAMA_${response.status}`);
+      const payload = await response.json() as { models?: unknown };
+      if (!payload || !Array.isArray(payload.models)) throw new Error('INVALID_RESPONSE');
+      const models = payload.models.flatMap((item) => {
+        if (!item || typeof item !== 'object') return [];
+        const id = text((item as { name?: unknown }).name);
+        if (!id) return [];
+        const model = inferenceModel({ id, name: id, capabilities: ['text', 'chat'], preview: id.includes('-preview') });
+        model.costStatus = 'FREE';
+        return [model];
+      });
+      return { providerType: input.providerType, models, discoveredAt, source: 'API', manualReason: null, warning: null };
+    } catch (error) {
+      return { providerType: input.providerType, models: [], discoveredAt, source: 'MANUAL', manualReason: `Ollama discovery failed: ${catalogError(error)}`, warning: null };
+    }
+  }
+
+  if (!input.apiKey.trim()) return manual('Saved API key is required for provider model discovery.');
+
+  try {
+    let url: string;
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (input.providerType === 'GEMINI') {
+      url = `${base}/models`;
+      headers['x-goog-api-key'] = input.apiKey;
+    } else if (input.providerType === 'XAI') {
+      url = `${base}/models`;
+      headers.Authorization = `Bearer ${input.apiKey}`;
+    } else if (input.providerType === 'ANTHROPIC') {
+      url = `${base}/models`;
+      headers['x-api-key'] = input.apiKey;
+      headers['anthropic-version'] = input.apiVersion || '2023-06-01';
+    } else {
+      url = `${base}/models`;
+      headers.Authorization = `Bearer ${input.apiKey}`;
+    }
+
+    const response = await fetchJson(url, headers, input.timeoutMs);
+    if (!response.ok) {
+      if (response.status === 401) throw new Error('AUTH_401');
+      if (response.status === 403) throw new Error('FORBIDDEN_403');
+      if (response.status === 429) throw new Error('RATE_LIMIT_429');
+      throw new Error(`HTTP_${response.status}`);
+    }
+    const payload = await response.json() as unknown;
+    let models: DiscoveredModel[];
+    if (input.providerType === 'GEMINI') {
+      const data = (payload as { models?: unknown }).models;
+      if (!Array.isArray(data)) throw new Error('INVALID_RESPONSE');
+      models = data.flatMap((item) => {
+        if (!item || typeof item !== 'object') return [];
+        const rawName = text((item as { name?: unknown }).name);
+        const id = rawName?.replace(/^models\//, '') ?? null;
+        if (!id) return [];
+        const methods = (item as { supportedGenerationMethods?: unknown }).supportedGenerationMethods;
+        const capabilities = Array.isArray(methods) &&
+          methods.some((method) => typeof method === 'string' && method.toLowerCase().includes('generate'))
+          ? ['text', 'chat']
+          : ['text'];
+        const model = inferenceModel({
+          id,
+          name: text((item as { displayName?: unknown }).displayName) ?? id,
+          capabilities,
+          contextLimit: integer((item as { inputTokenLimit?: unknown }).inputTokenLimit),
+          outputLimit: integer((item as { outputTokenLimit?: unknown }).outputTokenLimit),
+          preview: id.includes('preview') || /preview/i.test(text((item as { name?: unknown }).name) ?? ''),
+          deprecated: Boolean((item as { deprecationReason?: unknown }).deprecationReason),
+        });
+        model.costStatus = model.deprecated
+          ? 'DEPRECATED'
+          : model.preview
+            ? 'PREVIEW'
+            : input.freeCompatible
+              ? 'FREE'
+              : 'UNKNOWN';
+        return [model];
+      });
+    } else if (input.providerType === 'OPENROUTER') {
+      const data = (payload as { data?: unknown }).data;
+      if (!Array.isArray(data)) throw new Error('INVALID_RESPONSE');
+      models = data.flatMap((item) => {
+        if (!item || typeof item !== 'object') return [];
+        const id = text((item as { id?: unknown }).id);
+        if (!id) return [];
+        const contextLimit = integer((item as { context_length?: unknown }).context_length);
+        const pricing = (item as { pricing?: unknown }).pricing;
+        const model = inferenceModel({ id, name: text((item as { name?: unknown }).name) ?? id, capabilities: ['text', 'chat'], contextLimit, pricing: pricing && typeof pricing === 'object' ? pricing as Record<string, unknown> : null });
+        model.costStatus = model.deprecated ? 'DEPRECATED' : model.preview ? 'PREVIEW' : input.freeCompatible ? 'FREE' : 'UNKNOWN';
+        return [model];
+      });
+    } else {
+      models = openAiCompatible(payload, input.freeCompatible ? 'FREE' : 'UNKNOWN');
+    }
+    models.sort((a, b) => {
+      const rank = (model: DiscoveredModel) => model.costStatus === 'FREE' ? 0 : model.costStatus === 'UNKNOWN' ? 1 : 2;
+      return rank(a) - rank(b) || a.name.localeCompare(b.name);
+    });
+    return { providerType: input.providerType, models, discoveredAt, source: 'API', manualReason: null, warning: null };
+  } catch (error) {
+    return {
+      providerType: input.providerType,
+      models: [],
+      discoveredAt,
+      source: 'MANUAL',
+      manualReason: `Model discovery failed: ${catalogError(error)}.`,
+      warning: null,
+    };
+  }
+}
+
+function catalogError(error: unknown): string {
+  if (error instanceof Error) {
+    if (error.name === 'TimeoutError') return 'REQUEST_TIMEOUT';
+    return error.message;
+  }
+  return 'UNAVAILABLE';
+}
+
+function isAllowedOllamaUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'http:' &&
+      url.port === '11434' &&
+      (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1');
+  } catch {
+    return false;
+  }
+}

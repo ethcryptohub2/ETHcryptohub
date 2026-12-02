@@ -53,7 +53,9 @@ export function buildRuntimeProvider(
     rawCost === '0.0000' &&
     row.is_free_tier &&
     row.free_eligibility_verified &&
+    Number(row.monthly_cost_limit_usd) === 0 &&
     process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true';
+  if (rawCost === '0.0000' && !zeroCostFree) return null;
   const cost = zeroCostFree ? 0 : runtimeCostMicros(rawCost);
   if (cost === null) return null;
 
