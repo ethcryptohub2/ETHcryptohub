@@ -76,6 +76,20 @@ const schema = z.object({
   }),
   templates: templateSettings,
 }).strict().superRefine((settings, context) => {
+  if (settings.masterAutoTrigger && settings.emergencyStop) {
+    context.addIssue({
+      code: 'custom',
+      path: ['masterAutoTrigger'],
+      message: 'Auto Posting cannot be enabled while Emergency Stop is active.',
+    });
+  }
+  if (settings.masterAutoTrigger && settings.publishingMode !== 'AUTOMATIC_PUBLIC_POSTING') {
+    context.addIssue({
+      code: 'custom',
+      path: ['masterAutoTrigger'],
+      message: 'Auto Posting requires Automatic Public Posting mode.',
+    });
+  }
   if (settings.reserveFinalOutcomes > settings.dailyPostLimit) {
     context.addIssue({
       code: 'custom',

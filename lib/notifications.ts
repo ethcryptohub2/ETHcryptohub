@@ -321,6 +321,7 @@ export async function insertSignal(
       Number.isFinite(candidate.supportResistance.resistance) &&
       Number(candidate.supportResistance.support) < candidate.setup.entryPrice &&
       Number(candidate.supportResistance.resistance) > candidate.setup.entryPrice,
+    structureReversalConfirmed: candidate.structureReversalConfirmed,
     duplicate: false,
     inputSnapshot: candidate,
   });

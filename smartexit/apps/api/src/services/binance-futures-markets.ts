@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { binanceRateLimiter, fetchBinanceRest } from '../../../../../lib/binance-rate-limit';
+import { binanceRateLimiter, fetchBinanceRest } from '../../../../../lib/binance-rate-limit.js';
 
 const BINANCE_FUTURES_BASE_URL = 'https://fapi.binance.com';
 const BYBIT_BASE_URL = 'https://api.bybit.com';

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { FuturesMarketSnapshot } from '../src/services/binance-futures-markets.js';
 import { emptyMarketResearch } from '../src/services/market-research.js';
+import { binanceRateLimiter } from '../../../../lib/binance-rate-limit.js';
 import {
   BinanceMarketScannerService,
   calculateAtr,
@@ -12,6 +13,7 @@ import {
   calculateRollingVwap,
   calculateSupportResistance,
   calculateSupertrend,
+  hasConfirmedStructureReversal,
   recommendedMaxAgeSeconds,
   type MarketCandle,
   type ScannerConfiguration,
@@ -27,6 +29,10 @@ const config: ScannerConfiguration = {
   maxAgeSeconds: 180,
   minimumScore: 60,
 };
+
+afterEach(() => {
+  binanceRateLimiter.reset();
+});
 
 function candle(close: number, index: number): MarketCandle {
   return {
@@ -108,6 +114,27 @@ describe('market scanner indicators', () => {
       low: [10, 8, 11, 12, 9, 13, 14][index]!,
     }));
     expect(calculateSupportResistance(swings, 15)).toEqual({ support: 9, resistance: 20 });
+  });
+
+  it('confirms directional structure breaks only from completed candles', () => {
+    const bullishBreak: MarketCandle[] = [
+      { ...candle(10, 0), high: 12, low: 9 },
+      { ...candle(12, 1), high: 13, low: 10 },
+      { ...candle(11, 2), high: 12, low: 9 },
+      { ...candle(13, 3), high: 14, low: 11 },
+      { ...candle(14, 4), high: 15, low: 12 },
+    ];
+    const bearishBreak: MarketCandle[] = [
+      { ...candle(10, 0), high: 11, low: 9 },
+      { ...candle(9, 1), high: 10, low: 8 },
+      { ...candle(10, 2), high: 11, low: 9 },
+      { ...candle(8, 3), high: 9, low: 7 },
+      { ...candle(7, 4), high: 8, low: 6 },
+    ];
+    expect(hasConfirmedStructureReversal(bullishBreak, 'LONG')).toBe(true);
+    expect(hasConfirmedStructureReversal(bearishBreak, 'SHORT')).toBe(true);
+    expect(hasConfirmedStructureReversal(bullishBreak.slice(0, -1), 'LONG')).toBe(false);
+    expect(hasConfirmedStructureReversal(bearishBreak.slice(0, -1), 'SHORT')).toBe(false);
   });
 
   it('calculates RSI, MACD, rolling VWAP, Bollinger Bands, and ADX from candles', () => {

@@ -35,6 +35,7 @@ import {
   type MarketCandle,
 } from './adaptive-protection';
 import { publishExecutionNotification } from './notifications';
+import { isStagingDemoAutoEntryEnabled } from './staging-demo-safety';
 
 type Signal = {
   id: string;
@@ -973,6 +974,9 @@ export async function executeSignal(
   mode: 'CONFIRM' | 'AUTOMATIC',
   confirmation?: ExecutionConfirmation,
 ) {
+  if (environment === 'DEMO' && mode === 'AUTOMATIC' && !isStagingDemoAutoEntryEnabled()) {
+    throw new BinanceFuturesError('Automatic Demo entries are paused on Staging pending safety acceptance.', 423);
+  }
   if (!tradingExecutionGate(environment)) throw new BinanceFuturesError('Order placement is locked until this environment is verified and explicitly authorized by the deployment operator.', 403);
   if (environment === 'LIVE') {
     const signalForPolicy = await getSignal(signalId);
@@ -1665,6 +1669,9 @@ export async function executeMultiExchangeDemo(
   environment: 'DEMO' | 'TESTNET' = exchange === 'GATE' ? 'TESTNET' : 'DEMO',
 ) {
   const gateEnv: TradingEnvironment = environment === 'TESTNET' ? 'DEMO' : environment;
+  if (!isStagingDemoAutoEntryEnabled()) {
+    return { status: 'DEMO_AUTO_ENTRIES_PAUSED' };
+  }
   if (!tradingExecutionGate(gateEnv)) {
     return { status: 'LIVE_TRADING_DISABLED' };
   }
@@ -1907,7 +1914,8 @@ async function appendDemoAutoTelemetry(events: DemoAutoTelemetryEntry[]) {
 export async function processNewAutomaticTrades(signalIds: string[]) {
   if (process.env.WORKER_SAFE_MODE === 'true' ||
       process.env.DEMO_ORDER_DISPATCH_ENABLED !== 'true' ||
-      process.env.SMARTEXIT_CUSTOMER_DEMO_AUTO_EXECUTION_ENABLED !== 'true') {
+      process.env.SMARTEXIT_CUSTOMER_DEMO_AUTO_EXECUTION_ENABLED !== 'true' ||
+      !isStagingDemoAutoEntryEnabled()) {
     return;
   }
   const adminOnly = process.env.SMARTEXIT_DEMO_AUTO_EXECUTION_ADMIN_ONLY === 'true';

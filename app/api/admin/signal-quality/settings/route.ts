@@ -13,6 +13,7 @@ const settingsSchema = z.object({
   minimumRiskReward: z.number().min(1).max(20),
   maximumApprovedDaily: z.number().int().min(1).max(50),
   maximumConsecutiveLosses: z.number().int().min(1).max(10),
+  symbolCooldownMinutes: z.number().int().min(30).max(60),
 }).strict();
 
 export async function POST(request: NextRequest) {
@@ -26,19 +27,27 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: 'Invalid signal quality settings.' }, { status: 422, headers: noStore });
     }
-    const { minimumQualityScore, minimumRiskReward, maximumApprovedDaily, maximumConsecutiveLosses } = parsed.data;
+    const {
+      minimumQualityScore,
+      minimumRiskReward,
+      maximumApprovedDaily,
+      maximumConsecutiveLosses,
+      symbolCooldownMinutes,
+    } = parsed.data;
     const result = await query(
       `UPDATE public.signal_quality_settings
           SET minimum_quality_score = $1,
               minimum_risk_reward = $2,
               maximum_approved_daily = $3,
               maximum_consecutive_losses = $4,
+              symbol_cooldown_minutes = $5,
               updated_at = NOW()
         WHERE id = 1
         RETURNING id, enabled, shadow_mode, customer_enforcement_enabled,
                   minimum_quality_score, minimum_risk_reward,
-                  maximum_approved_daily, maximum_consecutive_losses, updated_at`,
-      [minimumQualityScore, minimumRiskReward, maximumApprovedDaily, maximumConsecutiveLosses],
+                  maximum_approved_daily, maximum_consecutive_losses,
+                  symbol_cooldown_minutes, updated_at`,
+      [minimumQualityScore, minimumRiskReward, maximumApprovedDaily, maximumConsecutiveLosses, symbolCooldownMinutes],
     );
     if (!result.rows[0]) {
       return NextResponse.json({ error: 'Signal quality settings are not initialized.' }, { status: 503, headers: noStore });

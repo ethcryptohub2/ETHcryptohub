@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/src/index.js",
+    "start": "node dist/smartexit/apps/api/src/index.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint src test",

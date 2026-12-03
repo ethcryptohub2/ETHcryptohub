@@ -6,6 +6,7 @@ import { forwardRequestToBackend, shouldForwardToBackend } from '../../../../lib
 import { BinanceFuturesError, verifyFuturesTradingPermission } from '../../../../lib/binance-futures';
 import { validCsrf } from '../../../../lib/http';
 import { getTradingSettings, setAutoTradeEnabled } from '../../../../lib/trading-settings';
+import { isStagingDemoAutoEntryEnabled } from '../../../../lib/staging-demo-safety';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -26,6 +27,11 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) return Response.json({ error: 'Invalid auto-trade request.' }, { status: 422 });
     if (parsed.data.enabled && parsed.data.environment === 'LIVE') {
       return Response.json({ error: 'Live trading is disabled.' }, { status: 403 });
+    }
+    if (parsed.data.enabled && parsed.data.environment === 'DEMO' && !isStagingDemoAutoEntryEnabled()) {
+      return Response.json({
+        error: 'Automatic Demo entries are paused on Staging pending safety acceptance.',
+      }, { status: 423 });
     }
     if (parsed.data.enabled && process.env.SMARTEXIT_CUSTOMER_DEMO_AUTO_EXECUTION_ENABLED !== 'true') {
       return Response.json({

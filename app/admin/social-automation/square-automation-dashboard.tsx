@@ -193,6 +193,7 @@ export function SquareAutomationDashboard() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [autoPostingBusy, setAutoPostingBusy] = useState(false);
   const [confirmPublishId, setConfirmPublishId] = useState<string | null>(null);
   const [publishingId, setPublishingId] = useState<string | null>(null);
   const [schedulingId, setSchedulingId] = useState<string | null>(null);
@@ -344,6 +345,29 @@ export function SquareAutomationDashboard() {
     else {
       setMessage(active ? 'Emergency Stop enabled.' : 'Emergency Stop disabled.');
       await load();
+    }
+  }
+
+  async function setAutoPosting(enabled: boolean) {
+    if (!csrf || autoPostingBusy) return;
+    setAutoPostingBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/admin/square/auto-posting', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ enabled }),
+      });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? 'Auto Posting could not be changed.');
+      setMessage(enabled
+        ? 'Auto Posting enabled. Older queued posts are excluded from automatic publishing.'
+        : 'Auto Posting disabled.');
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Auto Posting could not be changed.');
+    } finally {
+      setAutoPostingBusy(false);
     }
   }
 
@@ -550,6 +574,11 @@ export function SquareAutomationDashboard() {
 
   const counters = overview?.counters;
   const scheduler = overview?.scheduler;
+  const autoPostingEnabled = Boolean(
+    settings?.master_auto_trigger
+      && !settings.emergency_stop
+      && settings.publishing_mode === 'AUTOMATIC_PUBLIC_POSTING',
+  );
   const historyExportQuery = historyFilterParams(appliedHistoryFilters).toString();
   const checkbox = (label: string, value: boolean, onChange: (value: boolean) => void, disabled = false) => (
     <label key={label} style={{ display: 'block', margin: '8px 0' }}>
@@ -565,6 +594,40 @@ export function SquareAutomationDashboard() {
       </section>
       {error && <p className="error" role="alert">{error}</p>}
       {message && <p className="success" role="status">{message}</p>}
+      {settings && (
+        <section
+          className="card"
+          aria-label="Automatic Square posting control"
+          style={{ marginTop: 16, border: '2px solid rgba(255,255,255,0.28)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}
+        >
+          <div>
+            <p className="mono" style={{ margin: '0 0 6px' }}>PERSISTENT PUBLISHING CONTROL</p>
+            <h2 style={{ margin: '0 0 6px' }}>Auto Posting: {autoPostingEnabled ? 'ON' : 'OFF'}</h2>
+            <p className="muted" style={{ margin: 0 }}>
+              Emergency Stop and Automatic Public Posting mode are required. Turning Auto Posting on excludes older queued posts.
+            </p>
+            {settings.emergency_stop && <p role="status" className="error" style={{ marginBottom: 0 }}>Emergency Stop is active; Auto Posting is locked off.</p>}
+          </div>
+          <button
+            type="button"
+            aria-pressed={autoPostingEnabled}
+            disabled={!csrf || autoPostingBusy || (!autoPostingEnabled && (settings.emergency_stop || settings.publishing_mode !== 'AUTOMATIC_PUBLIC_POSTING'))}
+            onClick={() => void setAutoPosting(!autoPostingEnabled)}
+            style={{
+              padding: '12px 18px',
+              border: '1px solid rgba(255,255,255,0.35)',
+              borderRadius: 8,
+              background: autoPostingEnabled ? '#8b1e1e' : '#176b48',
+              color: '#fff',
+              fontWeight: 700,
+              cursor: 'pointer',
+              opacity: !csrf || autoPostingBusy || (!autoPostingEnabled && (settings.emergency_stop || settings.publishing_mode !== 'AUTOMATIC_PUBLIC_POSTING')) ? 0.6 : 1,
+            }}
+          >
+            {autoPostingBusy ? 'Saving…' : autoPostingEnabled ? 'Turn Auto Posting OFF' : 'Turn Auto Posting ON'}
+          </button>
+        </section>
+      )}
       {preview && <section className="card" aria-label="Post preview">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <h2>

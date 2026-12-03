@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 
 type Analytics = {
-  settings: { shadow_mode: boolean; customer_enforcement_enabled: boolean; minimum_quality_score: number; minimum_risk_reward: string; maximum_approved_daily: number; maximum_consecutive_losses: number } | null;
+  settings: { shadow_mode: boolean; customer_enforcement_enabled: boolean; minimum_quality_score: number; minimum_risk_reward: string; maximum_approved_daily: number; maximum_consecutive_losses: number; symbol_cooldown_minutes: number } | null;
   decisions: { total: number; approved: number; rejected: number; average_score: number | null };
   strategy: Array<{ scanner_type: string; total: number; approved: number; average_score: number }>;
   reasons: Array<{ reason: string; count: number }>;
@@ -23,6 +23,7 @@ export function SignalQualityTab() {
     minimumRiskReward: 2,
     maximumApprovedDaily: 5,
     maximumConsecutiveLosses: 2,
+    symbolCooldownMinutes: 30,
   });
   async function load() {
     const response = await fetch('/api/admin/signal-quality/analytics', { cache: 'no-store' });
@@ -41,6 +42,7 @@ export function SignalQualityTab() {
           minimumRiskReward: Number(nextData.settings.minimum_risk_reward),
           maximumApprovedDaily: nextData.settings.maximum_approved_daily,
           maximumConsecutiveLosses: nextData.settings.maximum_consecutive_losses,
+          symbolCooldownMinutes: nextData.settings.symbol_cooldown_minutes,
         });
       }
     }).catch((reason: unknown) => {
@@ -95,6 +97,7 @@ export function SignalQualityTab() {
           minimumRiskReward: Number(nextData.settings.minimum_risk_reward),
           maximumApprovedDaily: nextData.settings.maximum_approved_daily,
           maximumConsecutiveLosses: nextData.settings.maximum_consecutive_losses,
+          symbolCooldownMinutes: nextData.settings.symbol_cooldown_minutes,
         });
       }
       setNotice('Signal quality settings saved and applied.');
@@ -134,6 +137,9 @@ export function SignalQualityTab() {
         </label>
         <label>Consecutive-loss breaker
           <input type="number" min={1} max={10} value={policy.maximumConsecutiveLosses} onChange={(event) => setPolicy({ ...policy, maximumConsecutiveLosses: Number(event.target.value) })} />
+        </label>
+        <label>Per-coin cooldown (minutes)
+          <input type="number" min={30} max={60} step={5} value={policy.symbolCooldownMinutes} onChange={(event) => setPolicy({ ...policy, symbolCooldownMinutes: Number(event.target.value) })} />
         </label>
       </div>
       {error && <p role="alert" className="error">{error}</p>}

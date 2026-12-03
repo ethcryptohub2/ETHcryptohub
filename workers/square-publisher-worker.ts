@@ -8,6 +8,7 @@ import { fetchSignalCandles } from '../lib/social-automation/chart-data';
 import { generateSignalChart } from '../lib/social-automation/charts/chart-generator';
 import { publishSquarePost, uploadSquareImage, SquareApiError } from '../lib/social-automation/square-client';
 import { finalizeSquareQuota, reserveSquareQuota } from '../lib/social-automation/quota';
+import { isCurrentSquareSettingsVersion } from '../lib/social-automation/publishing-guard';
 import type {
   SquareEventType,
   SquareSignalPayload,
@@ -21,6 +22,7 @@ const workerId =
 type WorkerSettings = {
   emergency_stop: boolean;
   master_auto_trigger: boolean;
+  applied_template_version: number;
   publishing_mode: 'DRY_RUN' | 'MANUAL_APPROVAL' | 'AUTOMATIC_PUBLIC_POSTING';
   standard_enabled: boolean;
   high_risk_enabled: boolean;
@@ -188,6 +190,8 @@ async function markSubmissionStarted(
        FROM lock_guard, public.square_settings settings
       WHERE q.id=$1 AND q.status='PROCESSING' AND q.lease_owner=$2 AND q.lease_until>NOW()
         AND settings.id=1 AND settings.emergency_stop=false
+        AND (settings.publishing_mode <> 'AUTOMATIC_PUBLIC_POSTING'
+             OR q.settings_version=settings.applied_template_version)
         AND ($7::BOOLEAN OR settings.publishing_mode=$3)
         AND (
           (settings.publishing_mode='AUTOMATIC_PUBLIC_POSTING' AND settings.master_auto_trigger=true)
@@ -274,6 +278,11 @@ export async function processOneSquareJob(): Promise<boolean> {
     }
     if (job.attempt_count > 10) {
       await releaseLease(job.id, 'FAILED', 'Bounded retry limit reached.');
+      return true;
+    }
+    if (config.publishing_mode === 'AUTOMATIC_PUBLIC_POSTING'
+      && !isCurrentSquareSettingsVersion(job.settings_version, config.applied_template_version)) {
+      await releaseLease(job.id, 'CANCELLED', 'Queued post predates the active Auto Posting settings; it cannot be automatically published.');
       return true;
     }
 

@@ -19,7 +19,7 @@ export async function GET() {
         COUNT(*) FILTER (WHERE deterministic_approved)::int AS approved,
         ROUND(AVG(quality_score),2)::float8 AS average_score
         FROM public.signal_quality_decisions GROUP BY scanner_type ORDER BY scanner_type`),
-      query(`SELECT reason, COUNT(*)::int AS count FROM public.signal_quality_decisions d,
+      query(`SELECT reason, COUNT(*)::int AS count FROM public.signal_quality_decision_events d,
         LATERAL jsonb_array_elements_text(d.reasons) reason
         GROUP BY reason ORDER BY count DESC, reason LIMIT 20`),
       query<{ net_realized_pnl: string }>(`SELECT net_realized_pnl::text

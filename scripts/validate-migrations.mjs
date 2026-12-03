@@ -51,6 +51,7 @@ export const EXPECTED_MIGRATIONS = [
   '202612020006_signal_quality_fail_closed.sql',
   '202612030001_ai_advisory_agent_registry.sql',
   '202612030002_nararouter_provider.sql',
+  '20261203221728_signal_guardian.sql',
 ];
 
 export const EXPECTED_VERIFICATION_FILES = EXPECTED_MIGRATIONS.map((name) => name);

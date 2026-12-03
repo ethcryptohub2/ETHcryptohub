@@ -16,6 +16,7 @@ export type SignalQualityInput = {
   emaDirection: 'BULLISH' | 'BEARISH' | 'MIXED' | 'UNAVAILABLE';
   btcRegime: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE';
   structureAligned: boolean | null;
+  structureReversalConfirmed?: boolean | null;
   duplicate: boolean;
   approvedToday: number;
   consecutiveLosses: number;
@@ -36,6 +37,69 @@ export type SignalQualityDecision = {
   reasons: string[];
   components: Record<string, number>;
 };
+
+export type SignalGuardianInput = {
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  evaluatedAtMs: number;
+  generatedAtMs: number;
+  cooldownMinutes: number;
+  structureReversalConfirmed: boolean | null;
+  activeSignal: { id: string; side: 'LONG' | 'SHORT' } | null;
+  lastClosedSignal: { id: string; side: 'LONG' | 'SHORT'; closedAtMs: number | null } | null;
+};
+
+export type SignalGuardianDecision = {
+  allowed: boolean;
+  normalizedSymbol: string;
+  reasons: string[];
+};
+
+export function normalizeSignalSymbol(symbol: string): string {
+  let normalized = symbol.trim().toUpperCase().replace(/[-_.]?PERP$/, '').replace(/:USDT$/, '');
+  normalized = normalized.replace(/[^A-Z0-9]/g, '');
+  return normalized.length > 4 && normalized.endsWith('USDT')
+    ? normalized.slice(0, -4)
+    : normalized;
+}
+
+export function evaluateSignalGuardian(input: SignalGuardianInput): SignalGuardianDecision {
+  const normalizedSymbol = normalizeSignalSymbol(input.symbol);
+  const reasons: string[] = [];
+
+  if (!normalizedSymbol) reasons.push('SIGNAL_SYMBOL_UNVERIFIED');
+  if (!Number.isInteger(input.cooldownMinutes) || input.cooldownMinutes < 30 || input.cooldownMinutes > 60) {
+    reasons.push('SYMBOL_COOLDOWN_POLICY_INVALID');
+  }
+  if (input.activeSignal) reasons.push('ACTIVE_SYMBOL_SIGNAL_EXISTS');
+
+  const lastClosedSignal = input.lastClosedSignal;
+  if (lastClosedSignal) {
+    const closedAtMs = lastClosedSignal.closedAtMs;
+    const closureTimeVerified = closedAtMs !== null && Number.isFinite(closedAtMs);
+    const cooldownUntil = closedAtMs !== null && Number.isFinite(closedAtMs)
+      ? closedAtMs + input.cooldownMinutes * 60_000
+      : Number.POSITIVE_INFINITY;
+    if (!closureTimeVerified || !Number.isFinite(input.evaluatedAtMs) || input.evaluatedAtMs < cooldownUntil) {
+      if (!closureTimeVerified) reasons.push('SIGNAL_CLOSURE_TIMESTAMP_UNVERIFIED');
+      reasons.push('SYMBOL_COOLDOWN_ACTIVE');
+    }
+    if (closedAtMs === null || !Number.isFinite(closedAtMs) ||
+      !Number.isFinite(input.generatedAtMs) || input.generatedAtMs <= closedAtMs) {
+      reasons.push('SIGNAL_GENERATED_AFTER_CLOSURE_UNVERIFIED');
+    }
+    if (lastClosedSignal.side !== input.side &&
+      (!Number.isFinite(input.generatedAtMs) ||
+        closedAtMs === null ||
+        !Number.isFinite(closedAtMs) ||
+        input.generatedAtMs <= closedAtMs ||
+        input.structureReversalConfirmed !== true)) {
+      reasons.push('OPPOSITE_SIGNAL_REVERSAL_UNCONFIRMED');
+    }
+  }
+
+  return { allowed: reasons.length === 0, normalizedSymbol, reasons };
+}
 
 export const DEFAULT_SIGNAL_QUALITY_POLICY: SignalQualityPolicy = {
   minimumScore: 85,

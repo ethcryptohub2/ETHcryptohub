@@ -4,8 +4,8 @@ import {
   type MarketResearchProvider,
   type MarketResearchSummary,
 } from './market-research.js';
-import { binanceRateLimiter, BinanceCooldownError, fetchBinanceRest } from '../../../../../lib/binance-rate-limit';
-import { sharedCandleCache } from '../../../../../lib/candle-cache';
+import { binanceRateLimiter, BinanceCooldownError, fetchBinanceRest } from '../../../../../lib/binance-rate-limit.js';
+import { sharedCandleCache } from '../../../../../lib/candle-cache.js';
 
 const BINANCE_FUTURES_BASE_URL = 'https://fapi.binance.com';
 const BYBIT_BASE_URL = 'https://api.bybit.com';
@@ -126,6 +126,7 @@ export interface MarketScannerCandidate {
     resistance: number | null;
     source: 'COMPLETED_CANDLE_SWINGS';
   };
+  structureReversalConfirmed: boolean;
   relativeVolume: number | null;
   newsSentiment: { status: 'UNAVAILABLE'; source: null; updatedAt: null };
   socialSentiment: { status: 'UNAVAILABLE'; source: null; updatedAt: null };
@@ -399,6 +400,31 @@ export function calculateSupportResistance(
   return { support, resistance };
 }
 
+export function hasConfirmedStructureReversal(
+  candles: MarketCandle[],
+  side: 'LONG' | 'SHORT',
+): boolean {
+  if (candles.length < 4) return false;
+  const latest = candles.at(-1)!;
+  if (![latest.close, latest.high, latest.low].every((value) => Number.isFinite(value) && value > 0)) {
+    return false;
+  }
+  const start = Math.max(1, candles.length - 62);
+  let breakoutLevel: number | null = null;
+  for (let index = start; index < candles.length - 2; index += 1) {
+    const previous = candles[index - 1]!;
+    const current = candles[index]!;
+    const next = candles[index + 1]!;
+    if (side === 'LONG' && current.high > previous.high && current.high >= next.high) {
+      breakoutLevel = current.high;
+    } else if (side === 'SHORT' && current.low < previous.low && current.low <= next.low) {
+      breakoutLevel = current.low;
+    }
+  }
+  if (breakoutLevel === null) return false;
+  return side === 'LONG' ? latest.close > breakoutLevel : latest.close < breakoutLevel;
+}
+
 export function calculateSupertrend(
   candles: MarketCandle[],
   period: number,
@@ -520,6 +546,7 @@ function unavailableCandidate(
     },
     research: emptyResearch(),
     supportResistance: { support: null, resistance: null, source: 'COMPLETED_CANDLE_SWINGS' },
+    structureReversalConfirmed: false,
     relativeVolume: null,
     newsSentiment: { status: 'UNAVAILABLE', source: null, updatedAt: null },
     socialSentiment: { status: 'UNAVAILABLE', source: null, updatedAt: null },
@@ -1068,6 +1095,7 @@ export class BinanceMarketScannerService implements MarketScannerProvider {
       },
       research,
       supportResistance: { ...supportResistance, source: 'COMPLETED_CANDLE_SWINGS' },
+      structureReversalConfirmed: hasConfirmedStructureReversal(closedCandles, side),
       relativeVolume,
       newsSentiment: { status: 'UNAVAILABLE', source: null, updatedAt: null },
       socialSentiment: { status: 'UNAVAILABLE', source: null, updatedAt: null },

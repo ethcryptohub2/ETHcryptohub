@@ -352,6 +352,7 @@ export async function insertHighRiskSignal(
     emaDirection: setup.context.ema9 > setup.context.ema20 ? 'BULLISH' : 'BEARISH',
     btcRegime: setup.context.btcDirection,
     structureAligned: setup.context.structureAligned,
+    structureReversalConfirmed: setup.context.structureAligned,
     duplicate: false,
     inputSnapshot: setup,
   });
