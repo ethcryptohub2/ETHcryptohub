@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
 import { validCsrf } from '../../../../lib/http';
 import { pool, query } from '../../../../lib/db';
@@ -27,11 +28,14 @@ export async function GET() {
   try {
     await requireAdmin();
 
-    const [result, controlsRes, providersRes, runsTodayRes] = await Promise.all([
+    const [result, controlsRes, providersRes, runsTodayRes, heartbeatRes] = await Promise.all([
       query<AgentRow & {
         providerName: string | null;
         providerEnabled: boolean;
         providerModel: string | null;
+        lastModelName: string | null;
+        lastResponseMs: number | null;
+        lastSummary: string | null;
       }>(`
         SELECT a.id, a.agent_name,
           a.agent_role,
@@ -45,10 +49,20 @@ export async function GET() {
           a.last_error,
           p.provider_name AS "providerName",
           COALESCE(p.enabled, false) AS "providerEnabled",
-          p.model_name AS "providerModel"
+          p.model_name AS "providerModel",
+          lr.model_name AS "lastModelName",
+          lr.response_ms AS "lastResponseMs",
+          lr.payload->>'summary' AS "lastSummary"
         FROM public.ai_advisory_agents a
         LEFT JOIN public.ai_provider_configs p
           ON p.id = a.provider_id
+        LEFT JOIN LATERAL (
+          SELECT model_name, response_ms, payload
+            FROM public.ai_advisory_agent_runs r
+           WHERE r.agent_id = a.id
+           ORDER BY r.started_at DESC, r.id DESC
+           LIMIT 1
+        ) lr ON TRUE
         ORDER BY a.priority, a.id
       `),
       query<SupervisorControlRow>(
@@ -69,9 +83,12 @@ export async function GET() {
         `SELECT agent_id, COUNT(*)::int AS cnt
            FROM public.ai_advisory_agent_runs
           WHERE started_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
-            AND status IN ('OK', 'SUCCESS', 'ERROR', 'FAILED')
+            AND status IN ('OK', 'SUCCESS', 'CACHE_HIT')
           GROUP BY agent_id`,
       ).catch(() => ({ rows: [] as Array<{ agent_id: number; cnt: number }> })),
+      query<{ value_json: unknown }>(
+        `SELECT value_json FROM public.app_settings WHERE key = 'ai_supervisor_heartbeat'`,
+      ).catch(() => ({ rows: [] as Array<{ value_json: unknown }> })),
     ]);
 
     const runsTodayByAgent = new Map(runsTodayRes.rows.map(r => [r.agent_id, r.cnt]));
@@ -104,6 +121,9 @@ export async function GET() {
         lastHeartbeatAt: row.last_heartbeat_at,
         lastStatus: row.last_status,
         lastError: row.last_error,
+        lastModelName: row.lastModelName,
+        lastResponseMs: row.lastResponseMs,
+        lastSummary: row.lastSummary,
       };
     });
 
@@ -112,6 +132,7 @@ export async function GET() {
       mode: overview.mode,
       runtimeConnected: overview.runtimeConnected,
       runtimeReason: overview.runtimeReason,
+      supervisorHeartbeat: heartbeatRes.rows[0]?.value_json ?? null,
       agents,
     });
   } catch (error) {
@@ -122,6 +143,14 @@ export async function GET() {
   }
 }
 
+const bulkSchema = z.object({
+  action: z.literal('BULK_CONFIGURE'),
+  providerId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
+  enabled: z.boolean(),
+  scheduleIntervalSeconds: z.number().int().min(60).max(86400).optional(),
+  quotaDaily: z.number().int().min(0).max(10000).optional(),
+}).strict();
+
 async function save(request: NextRequest, update: boolean) {
   try {
     const admin = await requireAdmin();
@@ -131,6 +160,70 @@ async function save(request: NextRequest, update: boolean) {
     }
 
     const body = await request.json().catch(() => null);
+    if (update && body && typeof body === 'object' && 'action' in body && body.action === 'BULK_CONFIGURE') {
+      const parsedBulk = bulkSchema.safeParse(body);
+      if (!parsedBulk.success) {
+        return response({ error: 'Invalid bulk agent configuration' }, 400);
+      }
+      const bulk = parsedBulk.data;
+      const db = await pool().connect();
+      let discard = false;
+      try {
+        await db.query('BEGIN');
+        await db.query("SET LOCAL lock_timeout = '3s'");
+        if (bulk.providerId !== null) {
+          const provider = await db.query(
+            'SELECT id, enabled FROM public.ai_provider_configs WHERE id=$1 FOR KEY SHARE',
+            [bulk.providerId],
+          );
+          if (!provider.rowCount) {
+            await db.query('ROLLBACK');
+            return response({ error: 'Provider not found' }, 404);
+          }
+          if (bulk.enabled && !provider.rows[0].enabled) {
+            await db.query('ROLLBACK');
+            return response({ error: 'Enable the assigned provider before enabling agents.' }, 400);
+          }
+        }
+        const existing = await db.query<{ id: number; [k: string]: unknown }>(
+          'SELECT * FROM public.ai_advisory_agents ORDER BY id FOR UPDATE',
+        );
+        const updated = await db.query<{ id: number; [k: string]: unknown }>(
+          `UPDATE public.ai_advisory_agents
+              SET provider_id = $1,
+                  enabled = $2,
+                  schedule_interval_seconds = COALESCE($3, schedule_interval_seconds),
+                  quota_daily = COALESCE($4, quota_daily),
+                  updated_by = $5,
+                  updated_at = NOW()
+            RETURNING *`,
+          [
+            bulk.providerId,
+            bulk.enabled,
+            bulk.scheduleIntervalSeconds ?? null,
+            bulk.quotaDaily ?? null,
+            admin.id,
+          ],
+        );
+        const prevMap = new Map(existing.rows.map((r) => [r.id, r]));
+        for (const row of updated.rows) {
+          await db.query(
+            `INSERT INTO public.ai_advisory_agent_audit
+               (agent_id, admin_user_id, action, previous_values, new_values)
+             VALUES ($1,$2,'UPDATED',$3::jsonb,$4::jsonb)`,
+            [row.id, admin.id, JSON.stringify(prevMap.get(row.id) ?? {}), JSON.stringify(row)],
+          );
+        }
+        await db.query('COMMIT');
+        return response({ ok: true, updatedCount: updated.rowCount ?? 0 });
+      } catch {
+        await db.query('ROLLBACK').catch(() => { discard = true; });
+        return response({ error: 'Bulk agent update failed' }, 503);
+      } finally {
+        db.release(discard);
+      }
+    }
+
     const parsed = update
       ? agentUpdateSchema.safeParse(body)
       : agentSchema.safeParse(body);

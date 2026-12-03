@@ -14,6 +14,25 @@ export function externalAiEnabled(): boolean {
   return process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true';
 }
 
+export function resolveRuntimeMaxCostRaw(): string {
+  const configured = process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD?.trim() ?? '';
+  if (configured && configured !== '0.0000') {
+    return configured;
+  }
+  if (process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true') {
+    const testCap = process.env.SMARTEXIT_AI_TEST_MAX_COST_USD?.trim() ?? '';
+    return testCap && testCap !== '0.0000' ? testCap : '0.0100';
+  }
+  if (configured === '0.0000' || process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true') {
+    return '0.0000';
+  }
+  return '';
+}
+
+function formatMicrosAsCostRaw(micros: number): string {
+  return (micros / 1_000_000).toFixed(4);
+}
+
 export async function recordAiUsageAttempt(input: {
   requestId: string;
   providerId: number;
@@ -80,14 +99,21 @@ export function createDatabaseBackedAdvisoryRuntime(
     executionMode?: ExecutionMode;
   } = {},
 ) {
-  const rawCost = process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD ?? '';
-  const zeroCostFree =
-    rawCost === '0.0000' &&
-    process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true';
-  const expectedCost = zeroCostFree ? 0 : runtimeCostMicros(rawCost);
+  const rawCost = resolveRuntimeMaxCostRaw();
+  const freeAuthorized = process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true';
+  const paidAuthorized = process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true';
+  const expectedPaidCost = paidAuthorized && rawCost !== '0.0000'
+    ? runtimeCostMicros(rawCost)
+    : null;
 
-  if (expectedCost === null ||
-      providers.some(p => p.requestCostMicros !== expectedCost)) {
+  const hasValidProviderCosts = providers.every((p) => {
+    if (p.requestCostMicros === 0) {
+      return p.freeEligibilityVerified === true && freeAuthorized;
+    }
+    return expectedPaidCost !== null && p.requestCostMicros === expectedPaidCost;
+  });
+
+  if (!hasValidProviderCosts) {
     throw new Error('Runtime cost reservation mismatch.');
   }
 
@@ -253,7 +279,7 @@ export function createDatabaseBackedAdvisoryRuntime(
     enabled: externalAiEnabled,
     reserve: async (configurationId, input) => {
       if (!externalAiEnabled() ||
-          process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD !== rawCost) {
+          resolveRuntimeMaxCostRaw() !== rawCost) {
         return false;
       }
 
@@ -261,6 +287,9 @@ export function createDatabaseBackedAdvisoryRuntime(
         candidate => candidate.configurationId === configurationId,
       );
       if (!provider) return false;
+      const providerCostRaw = provider.requestCostMicros === 0
+        ? '0.0000'
+        : formatMicrosAsCostRaw(provider.requestCostMicros);
       const requestKey = createHash('sha256')
         .update([
           context.agentRole ?? 'SYSTEM_HEALTH',
@@ -324,7 +353,7 @@ export function createDatabaseBackedAdvisoryRuntime(
       requestClaims.set(requestKey, claimId);
       cacheTtls.set(requestKey, settings.response_cache_ttl_seconds);
 
-      const reservation = await reserveProviderRuntime(configurationId);
+      const reservation = await reserveProviderRuntime(configurationId, providerCostRaw);
 
       if (!reservation || !externalAiEnabled()) {
         await query(

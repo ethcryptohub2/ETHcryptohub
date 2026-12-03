@@ -27,6 +27,7 @@ export function providerFailureCooldownMs(errorCode: string | null): number {
 export async function reserveProviderBudgetDetailed(
   providerId: number,
   raw: string,
+  options: { bypassConfigCooldownOnEdit?: boolean } = {},
 ): Promise<BudgetReservationResult> {
   if (!Number.isSafeInteger(providerId) || providerId < 1) {
     return { ok: false, status: 'INVALID_PROVIDER', message: 'Invalid provider ID.', httpStatus: 400 };
@@ -59,9 +60,11 @@ export async function reserveProviderBudgetDetailed(
       daily_token_limit: number;
       max_output_tokens: number;
       monthly_cost_limit_usd: string;
+      updated_at: Date | string;
     }>(
       `SELECT id, provider_type, enabled, is_free_tier, free_eligibility_verified,
-              daily_request_limit, daily_token_limit, max_output_tokens, monthly_cost_limit_usd
+              daily_request_limit, daily_token_limit, max_output_tokens, monthly_cost_limit_usd,
+              updated_at
          FROM public.ai_provider_configs
         WHERE id = $1 FOR UPDATE`,
       [providerId],
@@ -108,13 +111,29 @@ export async function reserveProviderBudgetDetailed(
       [providerId],
     );
     const previousFailure = recentFailure.rows[0];
-    const failureCooldownMs = providerFailureCooldownMs(previousFailure?.last_error ?? null);
+    const lastErrorCode = previousFailure?.last_error ?? null;
+    const failureCooldownMs = providerFailureCooldownMs(lastErrorCode);
     if (failureCooldownMs > 0) {
       const lastErrorAt = previousFailure?.last_error_at instanceof Date
         ? previousFailure.last_error_at.getTime()
         : Date.parse(String(previousFailure?.last_error_at ?? ''));
-      if (!Number.isFinite(lastErrorAt) ||
-          Date.now() - lastErrorAt < failureCooldownMs) {
+      const updatedAtMs = provider.updated_at instanceof Date
+        ? provider.updated_at.getTime()
+        : Date.parse(String(provider.updated_at ?? ''));
+      const isHardLimitError = Boolean(
+        lastErrorCode &&
+        (lastErrorCode.startsWith('CREDITS_EXHAUSTED') || lastErrorCode.startsWith('RATE_LIMIT')),
+      );
+      const editedAfterFailure = Boolean(
+        options.bypassConfigCooldownOnEdit &&
+        !isHardLimitError &&
+        Number.isFinite(updatedAtMs) &&
+        Number.isFinite(lastErrorAt) &&
+        updatedAtMs > lastErrorAt,
+      );
+      if (!editedAfterFailure &&
+          (!Number.isFinite(lastErrorAt) ||
+          Date.now() - lastErrorAt < failureCooldownMs)) {
         await db.query('ROLLBACK');
         return {
           ok: false,
@@ -284,16 +303,20 @@ export async function reserveProviderTestWithReason(
   return reserveProviderBudgetDetailed(
     providerId,
     effectiveCostRaw ?? process.env.SMARTEXIT_AI_TEST_MAX_COST_USD ?? '',
+    { bypassConfigCooldownOnEdit: true },
   );
 }
 
-export async function reserveProviderRuntime(providerId: number) {
+export async function reserveProviderRuntime(
+  providerId: number,
+  costRaw?: string,
+) {
   if (process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED !== 'true') {
     return null;
   }
 
   return reserveProviderBudget(
     providerId,
-    process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD ?? '',
+    costRaw ?? process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD ?? '',
   );
 }

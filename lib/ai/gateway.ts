@@ -23,11 +23,13 @@ export class ProviderFailure extends Error {
   readonly kind: Failure;
   readonly retryAfterMs: number;
   readonly httpStatus?: number;
-  constructor(kind: Failure, retryAfterMs = 0, httpStatus?: number) {
+  readonly detail?: string;
+  constructor(kind: Failure, retryAfterMs = 0, httpStatus?: number, detail?: string) {
     super(kind);
     this.kind = kind;
     this.retryAfterMs = retryAfterMs;
     this.httpStatus = httpStatus;
+    this.detail = detail;
   }
 }
 

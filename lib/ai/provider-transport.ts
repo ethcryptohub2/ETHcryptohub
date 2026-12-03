@@ -39,6 +39,58 @@ function optionalReportedCost(value: unknown, nanoUsd: unknown): string | null {
   return null;
 }
 
+function sanitizeErrorDetail(raw: string): string | undefined {
+  const cleaned = raw
+    .replace(/(?:api[_ -]?key|token|secret|bearer|authorization)[^\s,.;:"]*/gi, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+  return cleaned || undefined;
+}
+
+async function readSanitizedErrorDetail(response: Response): Promise<string | undefined> {
+  try {
+    const reader = response.body?.getReader();
+    if (!reader) return undefined;
+    const decoder = new TextDecoder();
+    let raw = '';
+    let bytes = 0;
+    try {
+      while (bytes < 4096) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        bytes += chunk.value.byteLength;
+        raw += decoder.decode(chunk.value, { stream: true });
+      }
+      raw += decoder.decode();
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: { message?: unknown } | string;
+        message?: unknown;
+      };
+      const msg = typeof parsed.error === 'string'
+        ? parsed.error
+        : typeof parsed.error?.message === 'string'
+          ? parsed.error.message
+          : typeof parsed.message === 'string'
+            ? parsed.message
+            : null;
+      if (msg) return sanitizeErrorDetail(msg);
+    } catch {
+      return sanitizeErrorDetail(trimmed);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export function createProviderTransport(
   config: TransportConfig,
   options: {
@@ -184,13 +236,14 @@ export function createProviderTransport(
     }
 
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+      const detail = await readSanitizedErrorDetail(response);
 
       if (response.status === 402) {
         throw new ProviderFailure(
           'CREDITS_EXHAUSTED',
           60 * 60 * 1000,
           402,
+          detail,
         );
       }
 
@@ -199,6 +252,7 @@ export function createProviderTransport(
           'AUTHENTICATION',
           15 * 60 * 1000,
           401,
+          detail,
         );
       }
 
@@ -207,6 +261,7 @@ export function createProviderTransport(
           'ACCESS_DENIED',
           15 * 60 * 1000,
           403,
+          detail,
         );
       }
 
@@ -220,10 +275,11 @@ export function createProviderTransport(
             ? Math.min(3600000, Math.max(0, seconds * 1000))
             : 0,
           429,
+          detail,
         );
       }
 
-      throw new ProviderFailure('PROVIDER', 0, response.status);
+      throw new ProviderFailure('PROVIDER', 0, response.status, detail);
     }
 
     const reader = response.body?.getReader();

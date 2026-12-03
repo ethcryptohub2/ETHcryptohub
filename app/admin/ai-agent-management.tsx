@@ -24,7 +24,20 @@ type Agent = {
   lastHeartbeatAt?: string | null;
   lastStatus?: string | null;
   lastError?: string | null;
+  lastModelName?: string | null;
+  lastResponseMs?: number | null;
+  lastSummary?: string | null;
 };
+
+type SupervisorHeartbeat = {
+  lastTickAt?: string;
+  triggerSource?: string;
+  mode?: string;
+  activeAgents?: number;
+  executedCount?: number;
+  successCount?: number;
+  reason?: string;
+} | null;
 
 const defaults: Agent = {
   id: 0,
@@ -38,17 +51,21 @@ const defaults: Agent = {
 };
 
 export function AiAgentManagement({ providers }: {
-  providers: { id: number; providerName: string; modelName: string }[];
+  providers: { id: number; providerName: string; modelName: string; enabled?: boolean }[];
 }) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [runtimeMode, setRuntimeMode] = useState<string>('OFFLINE_CONFIGURATION');
   const [runtimeConnected, setRuntimeConnected] = useState<boolean>(false);
   const [runtimeReason, setRuntimeReason] = useState<string>('');
+  const [heartbeat, setHeartbeat] = useState<SupervisorHeartbeat>(null);
   const [form, setForm] = useState<Agent>(defaults);
   const [message, setMessage] = useState('');
   const [available, setAvailable] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState<number | null>(null);
+  const [sweeping, setSweeping] = useState(false);
+  const [bulkProviderId, setBulkProviderId] = useState<string>('');
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -63,6 +80,7 @@ export function AiAgentManagement({ providers }: {
       setRuntimeMode(body.mode ?? 'OFFLINE_CONFIGURATION');
       setRuntimeConnected(Boolean(body.runtimeConnected));
       setRuntimeReason(body.runtimeReason ?? '');
+      setHeartbeat(body.supervisorHeartbeat ?? null);
       setAvailable(true);
     } catch {
       setAvailable(false);
@@ -74,8 +92,14 @@ export function AiAgentManagement({ providers }: {
     const timer = window.setTimeout(() => {
       void load();
     }, 0);
+    const poll = window.setInterval(() => {
+      void load();
+    }, 15_000);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(poll);
+    };
   }, [load]);
 
   async function save() {
@@ -144,7 +168,8 @@ export function AiAgentManagement({ providers }: {
         body: JSON.stringify({ agentId, forceRun: true }),
       });
       const body = await res.json();
-      setMessage(body.reason ?? (res.ok ? 'Advisory run completed.' : 'Advisory run blocked.'));
+      const firstRun = body.executed?.[0];
+      setMessage(firstRun?.summary ?? firstRun?.error ?? body.reason ?? (res.ok ? 'Advisory run completed.' : 'Advisory run blocked.'));
       await load();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Advisory run failed.');
@@ -153,6 +178,65 @@ export function AiAgentManagement({ providers }: {
     }
   }
 
+  async function runBatch(forceRun: boolean) {
+    setSweeping(true);
+    setMessage('');
+    try {
+      const csrf = await fetch('/api/csrf', { cache: 'no-store' });
+      const token = (await csrf.json()).data?.csrfToken;
+      if (!csrf.ok || !token) throw new Error('CSRF unavailable');
+
+      const res = await fetch('/api/admin/ai-agents/run', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': token,
+        },
+        body: JSON.stringify({ forceRun }),
+      });
+      const body = await res.json();
+      setMessage(body.reason ?? (res.ok ? 'Batch advisory cycle completed.' : 'Batch run blocked.'));
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Batch advisory run failed.');
+    } finally {
+      setSweeping(false);
+    }
+  }
+
+  async function bulkConfigure(enabled: boolean) {
+    setBulkBusy(true);
+    setMessage('');
+    try {
+      const csrf = await fetch('/api/csrf', { cache: 'no-store' });
+      const token = (await csrf.json()).data?.csrfToken;
+      if (!csrf.ok || !token) throw new Error('CSRF unavailable');
+
+      const res = await fetch('/api/admin/ai-agents', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': token,
+        },
+        body: JSON.stringify({
+          action: 'BULK_CONFIGURE',
+          providerId: bulkProviderId ? Number(bulkProviderId) : null,
+          enabled,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error ?? 'Bulk update failed');
+      setMessage(`Updated ${body.updatedCount ?? 0} agents (${enabled ? 'enabled' : 'disabled'}).`);
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Bulk update failed.');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  const enabledAgentCount = agents.filter(a => a.enabled).length;
+
   return (
     <section style={{
       padding: 16,
@@ -160,12 +244,40 @@ export function AiAgentManagement({ providers }: {
       border: '1px solid var(--surface-border)',
       borderRadius: 10,
     }}>
-      <h3>AI Agent Management</h3>
+      <h3>AI Agent Management ({enabledAgentCount}/{agents.length} Active)</h3>
       <p>
         Advisory only (no direct order permissions). Mode:{' '}
         <b>{runtimeMode.replaceAll('_', ' ')}</b>
         {runtimeReason ? ` — ${runtimeReason}` : ''}
       </p>
+      {heartbeat?.lastTickAt && (
+        <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+          Scheduler heartbeat: {new Date(heartbeat.lastTickAt).toLocaleString()} ({heartbeat.triggerSource ?? 'WORKER'} · {heartbeat.mode ?? 'UNKNOWN'})
+        </p>
+      )}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
+        <button type="button" disabled={!runtimeConnected || sweeping} onClick={() => void runBatch(false)}>
+          {sweeping ? 'Running…' : 'Run Due Agents'}
+        </button>
+        <button type="button" disabled={!runtimeConnected || sweeping} onClick={() => void runBatch(true)}>
+          {sweeping ? 'Running…' : 'Run All Enabled'}
+        </button>
+        <button type="button" className="button-secondary" onClick={() => void load()}>
+          Refresh Status
+        </button>
+        <select value={bulkProviderId} onChange={e => setBulkProviderId(e.target.value)} aria-label="Bulk assign provider">
+          <option value="">Failover / Primary</option>
+          {providers.map(p => (
+            <option key={p.id} value={p.id}>{p.providerName} ({p.modelName || 'no model'})</option>
+          ))}
+        </select>
+        <button type="button" disabled={bulkBusy || !available} onClick={() => void bulkConfigure(true)}>
+          {bulkBusy ? 'Updating…' : 'Assign & Enable All'}
+        </button>
+        <button type="button" className="button-secondary" disabled={bulkBusy || !available} onClick={() => void bulkConfigure(false)}>
+          Disable All
+        </button>
+      </div>
 
       {message && <p role="status">{message}</p>}
 
@@ -186,7 +298,14 @@ export function AiAgentManagement({ providers }: {
           <p>Runtime: {agent.runtimeStatus ? agent.runtimeStatus.replaceAll('_', ' ') : (runtimeConnected ? 'Connected' : 'Gated')}{agent.runtimeReason ? ` — ${agent.runtimeReason}` : ''}</p>
           {agent.lastHeartbeatAt && <p>Heartbeat: {agent.lastHeartbeatAt}</p>}
           {agent.lastRunAt && <p>Last run: {agent.lastRunAt}</p>}
-          {agent.lastStatus && <p>Status: {agent.lastStatus}</p>}
+          {agent.lastStatus && (
+            <p>
+              Status: {agent.lastStatus}
+              {agent.lastModelName ? ` · Model: ${agent.lastModelName}` : ''}
+              {agent.lastResponseMs !== null && agent.lastResponseMs !== undefined ? ` (${agent.lastResponseMs}ms)` : ''}
+            </p>
+          )}
+          {agent.lastSummary && <p style={{ color: '#10b981' }}>Summary: {agent.lastSummary}</p>}
           {agent.lastError && <p style={{ color: '#ef4444' }}>Last error: {agent.lastError}</p>}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
             <button type="button" onClick={() => setForm(agent)}>

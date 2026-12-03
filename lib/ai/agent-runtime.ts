@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { pool, query } from '../db';
 import { decryptApiKey } from './key-encryption';
 import { buildRuntimeProvider, type RuntimeProviderRow } from './provider-runtime-factory';
@@ -24,18 +25,35 @@ export type AgentRow = {
   last_error: string | null;
 };
 
-type ExecutionMode = 'SINGLE_PROVIDER' | 'AUTOMATIC_FAILOVER' | 'MULTI_AI_CONSENSUS';
-
-type SupervisorRow = {
+export type SupervisorControlRow = {
   emergency_stop: boolean;
   external_calls_enabled: boolean;
-  execution_mode: ExecutionMode;
+  execution_mode: 'SINGLE_PROVIDER' | 'AUTOMATIC_FAILOVER' | 'MULTI_AI_CONSENSUS';
   primary_provider_id: number | string | null;
   daily_request_limit: number;
   daily_token_limit: number;
   daily_spend_limit_usd: string;
   max_output_tokens: number;
   request_timeout_ms: number;
+};
+
+export type GlobalRuntimeGate = {
+  allowed: boolean;
+  reason: string;
+  freeAllowed: boolean;
+  paidAllowed: boolean;
+};
+
+export type AgentRuntimeOverview = {
+  mode: 'AI_CONNECTED' | 'OFFLINE_CONFIGURATION';
+  runtimeConnected: boolean;
+  runtimeReason: string;
+  agents: Array<{
+    id: number;
+    runsToday: number;
+    runtimeStatus: 'CONNECTED' | 'QUOTA_EXHAUSTED' | 'DISABLED' | 'GATED' | 'NO_PROVIDER';
+    runtimeReason: string;
+  }>;
 };
 
 export type AgentRunSummary = {
@@ -51,9 +69,11 @@ export type AgentRunSummary = {
   error: string | null;
 };
 
-export type SchedulerTickResult = {
+export type RunAdvisoryResult = {
   ok: boolean;
-  mode: 'LIVE_ADVISORY_RUNTIME' | 'PAUSED_FAIL_CLOSED' | 'BUSY';
+  status: number;
+  gated: boolean;
+  mode: 'AI_CONNECTED' | 'OFFLINE_CONFIGURATION' | 'BUSY';
   tickedAt: string;
   activeAgents: number;
   queuedAgents: number;
@@ -78,6 +98,189 @@ const AGENT_GUIDANCE: Record<string, string> = {
   'Backtesting Analyst': 'Evaluate historical sample depth for backtesting qualification in DEMO.',
   'AI Supervisor': 'Synthesize overall advisory readiness across trades, signals, worker, and providers.',
 };
+
+function isProviderFreeVerified(provider: RuntimeProviderRow): boolean {
+  return (
+    provider.provider_type === 'OLLAMA' ||
+    (provider.is_free_tier &&
+      provider.free_eligibility_verified &&
+      Number(provider.monthly_cost_limit_usd) === 0)
+  );
+}
+
+function isProviderFundable(
+  provider: RuntimeProviderRow,
+  gate: { freeAllowed: boolean; paidAllowed: boolean },
+): boolean {
+  if (!provider.enabled || !provider.model_name.trim()) return false;
+  if (provider.daily_request_limit < 1 || provider.daily_token_limit < provider.max_output_tokens) {
+    return false;
+  }
+  if (isProviderFreeVerified(provider)) {
+    return gate.freeAllowed;
+  }
+  return gate.paidAllowed && Number(provider.monthly_cost_limit_usd) > 0;
+}
+
+export function evaluateGlobalRuntimeGate(input: {
+  settings: SupervisorControlRow | null;
+  providers: readonly RuntimeProviderRow[];
+  env?: Record<string, string | undefined>;
+}): GlobalRuntimeGate {
+  const env = input.env ?? process.env;
+  const settings = input.settings;
+
+  if (env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED !== 'true') {
+    return {
+      allowed: false,
+      reason: 'Deployment gate SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED is disabled.',
+      freeAllowed: false,
+      paidAllowed: false,
+    };
+  }
+  if (!settings) {
+    return {
+      allowed: false,
+      reason: 'Global AI supervisor settings are unavailable.',
+      freeAllowed: false,
+      paidAllowed: false,
+    };
+  }
+  if (settings.emergency_stop) {
+    return {
+      allowed: false,
+      reason: 'Emergency Stop is active in Global AI Controls.',
+      freeAllowed: false,
+      paidAllowed: false,
+    };
+  }
+  if (!settings.external_calls_enabled) {
+    return {
+      allowed: false,
+      reason: 'External provider calls are disabled in Global AI Controls.',
+      freeAllowed: false,
+      paidAllowed: false,
+    };
+  }
+  if (settings.daily_request_limit < 1 || settings.daily_token_limit < 1) {
+    return {
+      allowed: false,
+      reason: 'Global daily request or token limit is 0.',
+      freeAllowed: false,
+      paidAllowed: false,
+    };
+  }
+
+  const freeAllowed = env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true';
+  const spendLimit = Number(settings.daily_spend_limit_usd);
+  const paidAllowed =
+    env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true' &&
+    Number.isFinite(spendLimit) &&
+    spendLimit > 0;
+
+  const eligible = input.providers.some((p) =>
+    isProviderFundable(p, { freeAllowed, paidAllowed }),
+  );
+
+  if (!eligible) {
+    return {
+      allowed: false,
+      reason: paidAllowed || freeAllowed
+        ? 'No enabled provider meets model, quota, and spend cap requirements.'
+        : 'Neither free-use nor paid-call authorization with positive spend limit permits dispatch.',
+      freeAllowed,
+      paidAllowed,
+    };
+  }
+
+  return {
+    allowed: true,
+    reason: 'External AI advisory runtime connected.',
+    freeAllowed,
+    paidAllowed,
+  };
+}
+
+export function computeAgentRuntimeOverview(input: {
+  settings: SupervisorControlRow | null;
+  providers: readonly RuntimeProviderRow[];
+  agents: readonly AgentRow[];
+  runsTodayByAgent: Map<number, number>;
+  env?: Record<string, string | undefined>;
+}): AgentRuntimeOverview {
+  const gate = evaluateGlobalRuntimeGate({
+    settings: input.settings,
+    providers: input.providers,
+    env: input.env,
+  });
+
+  const eligibleProviders = input.providers.filter((p) =>
+    isProviderFundable(p, { freeAllowed: gate.freeAllowed, paidAllowed: gate.paidAllowed }),
+  );
+  const eligibleIds = new Set(eligibleProviders.map((p) => normalizeProviderId(p.id)));
+  const failoverMode = input.settings?.execution_mode !== 'SINGLE_PROVIDER';
+
+  const agents = input.agents.map((agent) => {
+    const runsToday = input.runsTodayByAgent.get(agent.id) ?? 0;
+    if (!agent.enabled) {
+      return {
+        id: agent.id,
+        runsToday,
+        runtimeStatus: 'DISABLED' as const,
+        runtimeReason: 'Agent is disabled.',
+      };
+    }
+    if (!gate.allowed) {
+      return {
+        id: agent.id,
+        runsToday,
+        runtimeStatus: 'GATED' as const,
+        runtimeReason: gate.reason,
+      };
+    }
+    if (agent.quota_daily <= 0 || runsToday >= agent.quota_daily) {
+      return {
+        id: agent.id,
+        runsToday,
+        runtimeStatus: 'QUOTA_EXHAUSTED' as const,
+        runtimeReason: `Daily quota ${runsToday}/${agent.quota_daily} reached.`,
+      };
+    }
+
+    let assignedEligible = false;
+    if (agent.provider_id !== null && agent.provider_id !== undefined) {
+      try {
+        assignedEligible = eligibleIds.has(normalizeProviderId(agent.provider_id));
+      } catch {
+        assignedEligible = false;
+      }
+    }
+
+    const hasRoutableProvider = assignedEligible || (failoverMode && eligibleIds.size > 0);
+    if (!hasRoutableProvider) {
+      return {
+        id: agent.id,
+        runsToday,
+        runtimeStatus: 'NO_PROVIDER' as const,
+        runtimeReason: 'Assigned provider is unavailable or disabled.',
+      };
+    }
+
+    return {
+      id: agent.id,
+      runsToday,
+      runtimeStatus: 'CONNECTED' as const,
+      runtimeReason: assignedEligible ? 'Assigned provider active.' : 'Failover provider active.',
+    };
+  });
+
+  return {
+    mode: gate.allowed ? 'AI_CONNECTED' : 'OFFLINE_CONFIGURATION',
+    runtimeConnected: gate.allowed,
+    runtimeReason: gate.reason,
+    agents,
+  };
+}
 
 async function persistSupervisorHeartbeat(payload: Record<string, unknown>) {
   try {
@@ -177,7 +380,7 @@ async function collectAdvisoryTelemetry() {
 function buildOrderedProvidersForAgent(
   agent: AgentRow,
   primaryProviderId: number | null,
-  mode: ExecutionMode,
+  mode: SupervisorControlRow['execution_mode'],
   providers: readonly Provider[],
 ): Provider[] {
   const ordered: Provider[] = [];
@@ -218,7 +421,7 @@ function buildOrderedProvidersForAgent(
 
 async function executeSingleAgent(
   agent: AgentRow,
-  settings: SupervisorRow,
+  settings: SupervisorControlRow,
   providers: readonly Provider[],
   telemetry: Awaited<ReturnType<typeof collectAdvisoryTelemetry>>,
 ): Promise<AgentRunSummary> {
@@ -400,69 +603,18 @@ async function executeSingleAgent(
   };
 }
 
-async function loadRuntimeContext() {
-  const [settingsRes, providerRowsRes, agentRowsRes] = await Promise.all([
-    query<SupervisorRow>(
-      `SELECT emergency_stop, external_calls_enabled, execution_mode,
-              primary_provider_id, daily_request_limit, daily_token_limit,
-              daily_spend_limit_usd, max_output_tokens, request_timeout_ms
-         FROM public.ai_supervisor_settings
-        WHERE singleton_id = TRUE`,
-    ),
-    query<RuntimeProviderRow>(
-      `SELECT id, provider_type, api_base_url, api_key_encrypted, model_name, api_version,
-              enabled, priority, timeout_ms, cooldown_ms, failures_before_open,
-              daily_request_limit, daily_token_limit, is_free_tier,
-              free_eligibility_verified, monthly_cost_limit_usd, max_output_tokens
-         FROM public.ai_provider_configs
-        WHERE enabled = TRUE
-        ORDER BY priority ASC, id ASC
-        LIMIT 10`,
-    ),
-    query<AgentRow>(
-      `SELECT id, agent_name, agent_role, provider_id, priority, enabled,
-              schedule_interval_seconds, quota_daily,
-              last_run_at, last_heartbeat_at, last_status, last_error
-         FROM public.ai_advisory_agents
-        ORDER BY priority ASC, id ASC`,
-    ),
-  ]);
-
-  const settings = settingsRes.rows[0] ?? null;
-  const rawCost = resolveRuntimeMaxCostRaw();
-  const providers: Provider[] = [];
-
-  for (const row of providerRowsRes.rows) {
-    const encrypted = (row as RuntimeProviderRow & { api_key_encrypted?: string }).api_key_encrypted ?? '';
-    try {
-      const apiKey = encrypted ? decryptApiKey(encrypted) : '';
-      const built = buildRuntimeProvider(row, apiKey, rawCost, {
-        enabled: externalAiEnabled,
-        maxOutputTokens: settings?.max_output_tokens,
-        timeoutMs: settings?.request_timeout_ms,
-      });
-      if (built) providers.push(built);
-    } catch {
-      // Skip invalid or un-decryptable provider cleanly
-    }
-  }
-
-  return {
-    settings,
-    providers,
-    agents: agentRowsRes.rows,
-  };
-}
-
-export async function runAdvisoryAgentsTick(options: {
-  mode?: 'DUE' | 'SWEEP_ALL' | 'SINGLE';
-  agentId?: number;
+export async function runAdvisoryAgents(options: {
+  agentId?: number | null;
+  triggerSource?: 'ADMIN_MANUAL' | 'CRON' | 'WORKER';
+  forceRun?: boolean;
   limit?: number;
-} = {}): Promise<SchedulerTickResult> {
+} = {}): Promise<RunAdvisoryResult> {
   const tickedAt = new Date().toISOString();
   if (tickInFlight) {
     return {
       ok: false,
+      status: 409,
+      gated: false,
       mode: 'BUSY',
       tickedAt,
       activeAgents: 0,
@@ -474,28 +626,89 @@ export async function runAdvisoryAgentsTick(options: {
 
   tickInFlight = true;
   try {
-    const { settings, providers, agents } = await loadRuntimeContext();
+    const [settingsRes, providerRowsRes, agentRowsRes] = await Promise.all([
+      query<SupervisorControlRow>(
+        `SELECT emergency_stop, external_calls_enabled, execution_mode,
+                primary_provider_id, daily_request_limit, daily_token_limit,
+                daily_spend_limit_usd, max_output_tokens, request_timeout_ms
+           FROM public.ai_supervisor_settings
+          WHERE singleton_id = TRUE`,
+      ),
+      query<RuntimeProviderRow & { api_key_encrypted?: string }>(
+        `SELECT id, provider_type, api_base_url, api_key_encrypted, model_name, api_version,
+                enabled, priority, timeout_ms, cooldown_ms, failures_before_open,
+                daily_request_limit, daily_token_limit, is_free_tier,
+                free_eligibility_verified, monthly_cost_limit_usd, max_output_tokens
+           FROM public.ai_provider_configs
+          WHERE enabled = TRUE
+          ORDER BY priority ASC, id ASC
+          LIMIT 10`,
+      ),
+      query<AgentRow>(
+        `SELECT id, agent_name, agent_role, provider_id, priority, enabled,
+                schedule_interval_seconds, quota_daily,
+                last_run_at, last_heartbeat_at, last_status, last_error
+           FROM public.ai_advisory_agents
+          ORDER BY priority ASC, id ASC`,
+      ),
+    ]);
+
+    const settings = settingsRes.rows[0] ?? null;
+    const agents = agentRowsRes.rows;
     const activeAgents = agents.filter((a) => a.enabled).length;
 
-    if (!externalAiEnabled() || !settings || settings.emergency_stop || !settings.external_calls_enabled) {
-      const reason = !externalAiEnabled()
-        ? 'SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED is not true.'
-        : !settings
-          ? 'Global AI supervisor settings unavailable.'
-          : settings.emergency_stop
-            ? 'Emergency Stop is active.'
-            : 'External provider calls are disabled in Global AI Controls.';
+    const gate = evaluateGlobalRuntimeGate({
+      settings,
+      providers: providerRowsRes.rows,
+    });
+
+    if (!gate.allowed || !settings) {
       await persistSupervisorHeartbeat({
         lastTickAt: tickedAt,
-        mode: 'PAUSED_FAIL_CLOSED',
+        triggerSource: options.triggerSource ?? 'ADMIN_MANUAL',
+        mode: 'OFFLINE_CONFIGURATION',
         activeAgents,
         queuedAgents: 0,
         executedCount: 0,
-        reason,
+        reason: gate.reason,
       });
       return {
         ok: false,
-        mode: 'PAUSED_FAIL_CLOSED',
+        status: 403,
+        gated: true,
+        mode: 'OFFLINE_CONFIGURATION',
+        tickedAt,
+        activeAgents,
+        queuedAgents: 0,
+        executed: [],
+        reason: gate.reason,
+      };
+    }
+
+    const rawCost = resolveRuntimeMaxCostRaw();
+    const providers: Provider[] = [];
+    for (const row of providerRowsRes.rows) {
+      const encrypted = row.api_key_encrypted ?? '';
+      try {
+        const apiKey = encrypted ? decryptApiKey(encrypted) : '';
+        const built = buildRuntimeProvider(row, apiKey, rawCost, {
+          enabled: externalAiEnabled,
+          maxOutputTokens: settings.max_output_tokens,
+          timeoutMs: settings.request_timeout_ms,
+        });
+        if (built) providers.push(built);
+      } catch {
+        // Skip invalid or un-decryptable provider cleanly
+      }
+    }
+
+    if (!providers.length) {
+      const reason = 'No runtime provider could be initialized.';
+      return {
+        ok: false,
+        status: 403,
+        gated: true,
+        mode: 'OFFLINE_CONFIGURATION',
         tickedAt,
         activeAgents,
         queuedAgents: 0,
@@ -504,21 +717,33 @@ export async function runAdvisoryAgentsTick(options: {
       };
     }
 
-    // Touch heartbeat for all enabled agents when supervisor runtime is active
     await query(
       `UPDATE public.ai_advisory_agents
           SET last_heartbeat_at = NOW()
         WHERE enabled = TRUE`,
     );
 
-    const mode = options.mode ?? 'DUE';
     const nowMs = Date.now();
     const maxBatch = Math.max(1, Math.min(options.limit ?? 13, 13));
+    const forceRun = options.forceRun === true;
 
     let queued: AgentRow[];
-    if (mode === 'SINGLE' && options.agentId) {
+    if (options.agentId) {
       queued = agents.filter((a) => a.id === options.agentId);
-    } else if (mode === 'SWEEP_ALL') {
+      if (!queued.length) {
+        return {
+          ok: false,
+          status: 404,
+          gated: false,
+          mode: 'AI_CONNECTED',
+          tickedAt,
+          activeAgents,
+          queuedAgents: 0,
+          executed: [],
+          reason: 'Agent not found.',
+        };
+      }
+    } else if (forceRun) {
       queued = agents.filter((a) => a.enabled).slice(0, maxBatch);
     } else {
       queued = agents
@@ -542,25 +767,100 @@ export async function runAdvisoryAgentsTick(options: {
       executed.push(result);
     }
 
+    const successCount = executed.filter((e) => e.status === 'SUCCESS').length;
     await persistSupervisorHeartbeat({
       lastTickAt: tickedAt,
-      mode: 'LIVE_ADVISORY_RUNTIME',
+      triggerSource: options.triggerSource ?? 'ADMIN_MANUAL',
+      mode: 'AI_CONNECTED',
       activeAgents,
       queuedAgents: queued.length,
       executedCount: executed.length,
-      successCount: executed.filter((e) => e.status === 'SUCCESS').length,
+      successCount,
       providerCount: providers.length,
     });
 
+    const summaryReason = executed.length === 0
+      ? 'Heartbeat updated; no agents due right now.'
+      : executed.length === 1 && executed[0]?.summary
+        ? `${executed[0].agentName} (${executed[0].providerType}/${executed[0].modelName}): ${executed[0].summary}`
+        : `Executed ${executed.length} agent(s): ${successCount} succeeded.`;
+
     return {
       ok: true,
-      mode: 'LIVE_ADVISORY_RUNTIME',
+      status: 200,
+      gated: false,
+      mode: 'AI_CONNECTED',
       tickedAt,
       activeAgents,
       queuedAgents: queued.length,
       executed,
+      reason: summaryReason,
     };
   } finally {
     tickInFlight = false;
   }
+}
+
+export async function getSignalQualitySupervisorAdvisory(client: PoolClient) {
+  const res = await client.query<{
+    agent_id: number;
+    enabled: boolean;
+    last_status: string | null;
+    schedule_interval_seconds: number;
+    run_id: string | null;
+    run_status: string | null;
+    model_name: string | null;
+    completed_at: string | null;
+    payload: Record<string, unknown> | null;
+  }>(
+    `SELECT a.id AS agent_id,
+            a.enabled,
+            a.last_status,
+            a.schedule_interval_seconds,
+            r.id::text AS run_id,
+            r.status AS run_status,
+            r.model_name,
+            r.completed_at::text AS completed_at,
+            r.payload
+       FROM public.ai_advisory_agents a
+       LEFT JOIN LATERAL (
+         SELECT id, status, model_name, completed_at, payload
+           FROM public.ai_advisory_agent_runs
+          WHERE agent_id = a.id AND status IN ('OK', 'SUCCESS')
+          ORDER BY completed_at DESC NULLS LAST, id DESC
+          LIMIT 1
+       ) r ON TRUE
+      WHERE a.agent_name = 'Signal Quality Supervisor' OR a.agent_role = 'STRATEGY_PERFORMANCE'
+      ORDER BY (a.agent_name = 'Signal Quality Supervisor') DESC, a.priority ASC, a.id ASC
+      LIMIT 1`,
+  ).catch(() => ({ rows: [] }));
+
+  const row = res.rows[0];
+  if (!row || !row.enabled) {
+    return {
+      status: 'UNVERIFIED' as const,
+      reason: 'SIGNAL_QUALITY_SUPERVISOR_DISABLED',
+      directOrderPermission: false as const,
+    };
+  }
+  const completedMs = row.completed_at ? Date.parse(row.completed_at) : 0;
+  const freshWindowMs = Math.max(row.schedule_interval_seconds * 2 * 1000, 1800_000);
+  if (!row.run_id || !Number.isFinite(completedMs) || Date.now() - completedMs > freshWindowMs) {
+    return {
+      status: 'UNVERIFIED' as const,
+      reason: row.last_status === 'GATED' ? 'AI_SPEND_OR_CONTROL_GATED' : 'NO_RECENT_ADVISORY_RUN',
+      agentId: row.agent_id,
+      directOrderPermission: false as const,
+    };
+  }
+
+  return {
+    status: 'ADVISORY_ATTACHED' as const,
+    agentId: row.agent_id,
+    runId: row.run_id,
+    modelName: row.model_name,
+    completedAt: row.completed_at,
+    assessment: row.payload ?? {},
+    directOrderPermission: false as const,
+  };
 }

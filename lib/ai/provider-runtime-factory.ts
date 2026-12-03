@@ -50,7 +50,6 @@ export function buildRuntimeProvider(
       !row.model_name.trim()) return null;
 
   const zeroCostFree =
-    rawCost === '0.0000' &&
     row.is_free_tier &&
     row.free_eligibility_verified &&
     Number(row.monthly_cost_limit_usd) === 0 &&
