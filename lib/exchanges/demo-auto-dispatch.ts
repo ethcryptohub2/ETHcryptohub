@@ -108,7 +108,8 @@ export function createDemoAutoDispatcher(dependencies: DemoAutoDispatchDependenc
           AND symbol = $3 AND side = $4 AND status = 'ACTIVE' AND entry_status = 'OPEN'
           AND initial_stop = $5::numeric AND $6::numeric BETWEEN entry_zone_low AND entry_zone_high
           AND entry_expires_at > statement_timestamp() AND expires_at > statement_timestamp()
-          AND last_candle_close_at < statement_timestamp()`,
+          AND last_candle_close_at < statement_timestamp()
+          AND public.signal_quality_allows(id)`,
       [signalId, intent.strategy, intent.symbol, intent.side, intent.stop, intent.entry],
     );
     return signal.rows.length === 1;
@@ -133,6 +134,17 @@ export function createDemoAutoDispatcher(dependencies: DemoAutoDispatchDependenc
           // Serializes all admission/dispatch reservations for the same approved provider account.
           const approval = await lockApproval(connection, scope);
           if (!approval?.approval_identity) return blocked('ACCOUNT_NOT_APPROVED_OR_STOPPED');
+          const unresolvedProtection = await connection.query<{ count: string }>(
+            `SELECT COUNT(*)::text AS count
+               FROM public.trade_executions
+              WHERE environment = 'DEMO'
+                AND execution_status = 'PROTECTION_FAILED'
+                AND user_id = $1`,
+            [scope.adminId],
+          );
+          if (Number(unresolvedProtection.rows[0]?.count ?? 0) > 0) {
+            return blocked('UNRESOLVED_PROTECTION_FAILURES');
+          }
           const prior = (await connection.query<{ id: string; intent_sha: string }>(
             `SELECT id, intent_sha FROM smartexit_demo_auto.reservations
               WHERE ${scopeFilter} AND (client_key = $5 OR signal_id = $6)`,

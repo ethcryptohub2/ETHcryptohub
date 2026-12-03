@@ -437,7 +437,6 @@ export async function getTradePerformanceAnalytics(
     const isOpen = ['ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED'].includes(exec.execution_status);
     const comm = Number(exec.commission_usdt ?? 0);
     const fund = Number(exec.funding_fee_usdt ?? 0);
-    const realPnl = Number(exec.realized_pnl ?? 0);
     const verifiedNet = exec.reconciliation_status === 'RECONCILED' &&
       [exec.net_realized_pnl, exec.realized_pnl, exec.commission_usdt, exec.funding_fee_usdt]
         .every((value) => value !== null && Number.isFinite(Number(value)));
@@ -508,10 +507,10 @@ export async function getTradePerformanceAnalytics(
       if (!verifiedNet) unverifiedClosedTrades++;
       netRealizedPnl += netPnl;
 
-      if (realPnl > 0) {
-        grossRealizedProfit += realPnl;
-      } else if (realPnl < 0) {
-        grossRealizedLoss += Math.abs(realPnl);
+      if (verifiedNet && netPnl > 0) {
+        grossRealizedProfit += netPnl;
+      } else if (verifiedNet && netPnl < 0) {
+        grossRealizedLoss += Math.abs(netPnl);
       }
 
       if (netPnl > 0.00000001) {
@@ -527,8 +526,8 @@ export async function getTradePerformanceAnalytics(
       const dayEntry = dailyPnlMap.get(eventDateIst) ?? { netPnl: 0, grossProfit: 0, grossLoss: 0, count: 0 };
       dayEntry.netPnl += netPnl;
       dayEntry.count++;
-      if (realPnl > 0) dayEntry.grossProfit += realPnl;
-      else if (realPnl < 0) dayEntry.grossLoss += Math.abs(realPnl);
+      if (verifiedNet && netPnl > 0) dayEntry.grossProfit += netPnl;
+      else if (verifiedNet && netPnl < 0) dayEntry.grossLoss += Math.abs(netPnl);
       dailyPnlMap.set(eventDateIst, dayEntry);
 
       // Daily Breakdown Table entry
@@ -560,8 +559,8 @@ export async function getTradePerformanceAnalytics(
       if (reachedTp3) bdEntry.tp3Hits++;
       if (exec.exit_reason === 'STOP_LOSS') bdEntry.slHits++;
       if (exec.exit_reason === 'TRAILING_STOP') bdEntry.trailingStopHits++;
-      if (realPnl > 0) bdEntry.grossRealizedProfit += realPnl;
-      else if (realPnl < 0) bdEntry.grossRealizedLoss += Math.abs(realPnl);
+      if (verifiedNet && netPnl > 0) bdEntry.grossRealizedProfit += netPnl;
+      else if (verifiedNet && netPnl < 0) bdEntry.grossRealizedLoss += Math.abs(netPnl);
       bdEntry.commissions += comm;
       bdEntry.fundingFees += fund;
       bdEntry.netRealizedPnl += netPnl;
@@ -571,8 +570,8 @@ export async function getTradePerformanceAnalytics(
       const st = exec.strategy === 'STANDARD' ? strategyStats.standard : strategyStats.highRisk;
       st.closed++;
       st.netPnl += netPnl;
-      if (realPnl > 0) st.grossProfit += realPnl;
-      else if (realPnl < 0) st.grossLoss += Math.abs(realPnl);
+      if (verifiedNet && netPnl > 0) st.grossProfit += netPnl;
+      else if (verifiedNet && netPnl < 0) st.grossLoss += Math.abs(netPnl);
       if (netPnl > 0) st.wins++;
 
       // Direction stats

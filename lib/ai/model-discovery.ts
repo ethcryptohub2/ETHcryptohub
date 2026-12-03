@@ -126,9 +126,15 @@ export async function discoverProviderModels(input: {
   try {
     let url: string;
     const headers: Record<string, string> = { Accept: 'application/json' };
+    let fallbackUrls: string[] = [];
     if (input.providerType === 'GEMINI') {
       url = `${base}/models`;
       headers['x-goog-api-key'] = input.apiKey;
+      fallbackUrls = base.endsWith('/v1beta')
+        ? [`${base.replace(/\/v1beta$/, '/v1')}/models`]
+        : base.endsWith('/v1')
+          ? [`${base.replace(/\/v1$/, '/v1beta')}/models`]
+          : [];
     } else if (input.providerType === 'XAI') {
       url = `${base}/models`;
       headers.Authorization = `Bearer ${input.apiKey}`;
@@ -141,7 +147,20 @@ export async function discoverProviderModels(input: {
       headers.Authorization = `Bearer ${input.apiKey}`;
     }
 
-    const response = await fetchJson(url, headers, input.timeoutMs);
+    let response = await fetchJson(url, headers, input.timeoutMs);
+    if (!response.ok && input.providerType === 'GEMINI') {
+      for (const fallbackUrl of fallbackUrls) {
+        if (fallbackUrl === url) continue;
+        const fallback = await fetchJson(fallbackUrl, headers, input.timeoutMs);
+        if (fallback.ok) {
+          response = fallback;
+          break;
+        }
+        if (fallback.status === 429) {
+          throw new Error('RATE_LIMIT_429');
+        }
+      }
+    }
     if (!response.ok) {
       if (response.status === 401) throw new Error('AUTH_401');
       if (response.status === 403) throw new Error('FORBIDDEN_403');
