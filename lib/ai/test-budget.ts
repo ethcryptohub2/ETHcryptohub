@@ -120,13 +120,12 @@ export async function reserveProviderBudgetDetailed(
       const updatedAtMs = provider.updated_at instanceof Date
         ? provider.updated_at.getTime()
         : Date.parse(String(provider.updated_at ?? ''));
-      const isHardLimitError = Boolean(
-        lastErrorCode &&
-        (lastErrorCode.startsWith('CREDITS_EXHAUSTED') || lastErrorCode.startsWith('RATE_LIMIT')),
+      const isHardCreditError = Boolean(
+        lastErrorCode && lastErrorCode.startsWith('CREDITS_EXHAUSTED'),
       );
       const editedAfterFailure = Boolean(
         options.bypassConfigCooldownOnEdit &&
-        !isHardLimitError &&
+        !isHardCreditError &&
         Number.isFinite(updatedAtMs) &&
         Number.isFinite(lastErrorAt) &&
         updatedAtMs > lastErrorAt,
