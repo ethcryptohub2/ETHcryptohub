@@ -50,14 +50,26 @@ function atr(candles: Array<{ high: number; low: number; close: number }>, perio
 }
 
 async function publicKlines(symbol: string, interval: '5m' | '15m', endTimeMs: number) {
-  const url = new URL('https://data-api.binance.vision/api/v3/klines');
-  url.searchParams.set('symbol', symbol);
-  url.searchParams.set('interval', interval);
-  url.searchParams.set('endTime', String(endTimeMs));
-  url.searchParams.set('limit', '300');
-  const response = await fetch(url, { headers: { Accept: 'application/json' }, redirect: 'error' });
-  if (!response.ok) throw new Error(`BINANCE_PUBLIC_KLINES_${response.status}`);
-  const raw = await response.json();
+  const endpoints = [
+    'https://api.binance.com/api/v3/klines',
+    'https://data-api.binance.vision/api/v3/klines',
+  ];
+  let raw: unknown = null;
+  let lastStatus = 0;
+  for (const endpoint of endpoints) {
+    const url = new URL(endpoint);
+    url.searchParams.set('symbol', symbol);
+    url.searchParams.set('interval', interval);
+    url.searchParams.set('endTime', String(endTimeMs));
+    url.searchParams.set('limit', '300');
+    const response = await fetch(url, { headers: { Accept: 'application/json' }, redirect: 'error' });
+    lastStatus = response.status;
+    if (response.ok) {
+      raw = await response.json();
+      break;
+    }
+  }
+  if (!raw) throw new Error(`BINANCE_PUBLIC_KLINES_${lastStatus}`);
   if (!Array.isArray(raw)) throw new Error('INVALID_KLINES_RESPONSE');
   return raw.map((row) => ({
     openTime: Number(row[0]),
