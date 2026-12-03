@@ -420,16 +420,19 @@ function ProviderCard({ provider, onEdit, onToggleEnabled, onTest, testingId, to
   );
 }
 
-function ProviderForm({ initial, onSave, onCancel, saving }: {
+function ProviderForm({ initial, onSave, onCancel, saving, paidCallsAuthorized, freeUseAuthorized }: {
   initial: (FormState & { id?: number }) | null;
   onSave: (data: FormState & { id?: number }) => void;
   onCancel: () => void;
   saving: boolean;
+  paidCallsAuthorized: boolean;
+  freeUseAuthorized: boolean;
 }) {
   const [form, setForm] = useState<FormState & { id?: number }>(initial ?? DEFAULTS);
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
+  const [manualModelEntry, setManualModelEntry] = useState(false);
 
   function set<K extends keyof FormState>(k: K, v: FormState[K]) {
     setForm((prev) => ({ ...prev, [k]: v }));
@@ -545,7 +548,7 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Model ID *</span>
-          {catalog?.source === 'API' ? (
+          {catalog?.source === 'API' && !manualModelEntry ? (
             <>
               <input
                 value={modelSearch}
@@ -561,27 +564,36 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
                 <option value="">Select a discovered model</option>
                 {filteredModels.map((model) => {
                   const subscriptionIncluded = model.billing?.subscriptionCoverage === 'INCLUDED';
-                  const executable =
+                  const paidCapOk = form.monthlyCostLimitUsd > 0 && paidCallsAuthorized;
+                  const freeOk =
                     form.monthlyCostLimitUsd === 0 &&
                     (model.costStatus === 'FREE' ||
-                      (subscriptionIncluded && form.isFreeTier));
+                      (subscriptionIncluded && form.isFreeTier && freeUseAuthorized));
+                  const executable = !model.deprecated && (paidCapOk || freeOk);
                   const statusLabel = model.billing?.subscriptionCoverage === 'UNKNOWN'
-                    ? `${model.billing.paygEnabled === true ? 'PAYG enabled' : model.billing.paygEnabled === false ? 'PAYG disabled' : 'PAYG status unknown'}; subscription coverage unverified`
+                    ? `${model.billing.paygEnabled === true ? 'PAYG enabled' : model.billing.paygEnabled === false ? 'PAYG disabled' : 'PAYG status unknown'}; sub unverified`
                     : model.costStatus;
+                  const blockSuffix = model.deprecated
+                    ? ' — deprecated'
+                    : form.monthlyCostLimitUsd > 0 && !paidCallsAuthorized
+                      ? ' — paid calls unauthorized on server'
+                      : ' — blocked under $0 spend cap';
                   return (
                     <option
                       key={model.id}
                       value={model.id}
                       disabled={!executable}
                     >
-                      {model.name} ({model.id}) — {statusLabel}{executable ? '' : ' — blocked under zero-cost policy'}
+                      {model.name} ({model.id}) — {statusLabel}{executable ? '' : blockSuffix}
                     </option>
                   );
                 })}
               </select>
               {form.providerType === 'NARAROUTER' && (
                 <span style={{ color: '#d97706', fontSize: 11 }}>
-                  Listed token rates describe pay-as-you-go pricing, not account subscription coverage. Models remain blocked until Free-plan inclusion is verified.
+                  {form.monthlyCostLimitUsd > 0 && paidCallsAuthorized
+                    ? 'Listed IDR rates are PAYG estimates; existing account credits/cap ($' + form.monthlyCostLimitUsd + '/mo) apply.'
+                    : 'Listed token rates describe PAYG pricing, not Free-plan inclusion. Set a positive Monthly Spend Cap or enter a free alias.'}
                 </span>
               )}
               {selectedModelUnavailable && (
@@ -600,16 +612,27 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
               )}
             </>
           )}
-          {isEdit && (
-            <button
-              type="button"
-              onClick={() => void refreshCatalog(true)}
-              disabled={catalogLoading}
-              style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', cursor: catalogLoading ? 'not-allowed' : 'pointer', fontSize: 12 }}
-            >
-              {catalogLoading ? 'Refreshing models…' : 'Refresh Models'}
-            </button>
-          )}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            {isEdit && (
+              <button
+                type="button"
+                onClick={() => void refreshCatalog(true)}
+                disabled={catalogLoading}
+                style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', cursor: catalogLoading ? 'not-allowed' : 'pointer', fontSize: 12 }}
+              >
+                {catalogLoading ? 'Refreshing models…' : 'Refresh Models'}
+              </button>
+            )}
+            {catalog?.source === 'API' && (
+              <button
+                type="button"
+                onClick={() => setManualModelEntry((v) => !v)}
+                style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid var(--surface-border)', background: 'var(--surface-raised)', color: 'var(--text)', cursor: 'pointer', fontSize: 12 }}
+              >
+                {manualModelEntry ? 'Use Catalog Dropdown' : 'Enter Custom Model / Alias'}
+              </button>
+            )}
+          </div>
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
@@ -732,6 +755,8 @@ export function AdminAiControlCenter() {
   const [saveOk, setSaveOk] = useState('');
   const [testingId, setTestingId] = useState<number | null>(null);
   const [togglingId, setTogglingId] = useState<number | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagResult, setDiagResult] = useState<Record<string, unknown> | null>(null);
   const [testResult, setTestResult] = useState<Record<number, {
     ok: boolean;
     message: string;
@@ -877,6 +902,7 @@ export function AdminAiControlCenter() {
       }
       setSupervisorSettings(data.settings);
       setSettingsMessage('AI supervisor settings saved.');
+      await load();
     } catch (e) {
       setSettingsMessage(e instanceof Error ? e.message : 'Settings save failed.');
     } finally {
@@ -1345,10 +1371,32 @@ export function AdminAiControlCenter() {
 
       {/* Add button */}
       {!showForm && !editProvider && (
-        <button type="button" onClick={() => { setSaveError(''); setSaveOk(''); setShowForm(true); }}
-          style={{ padding: '9px 18px', background: '#3b82f6', color: '#fff', border: 'none', borderRadius: 7, fontWeight: 700, cursor: 'pointer', fontSize: 13, marginBottom: 16 }}>
-          + Add AI Provider
-        </button>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}>
+          <button type="button" onClick={() => { setSaveError(''); setSaveOk(''); setShowForm(true); }}
+            style={{ padding: '9px 18px', background: '#3b82f6', color: '#fff', border: 'none', borderRadius: 7, fontWeight: 700, cursor: 'pointer', fontSize: 13 }}>
+            + Add AI Provider
+          </button>
+          <button type="button" disabled={diagLoading} onClick={async () => {
+            setDiagLoading(true);
+            try {
+              const res = await fetch('/api/admin/ai-providers/diagnostics', { cache: 'no-store' });
+              const data = await res.json() as Record<string, unknown>;
+              setDiagResult(data);
+            } catch (err) {
+              setDiagResult({ ok: false, error: err instanceof Error ? err.message : 'Diagnostics failed' });
+            } finally {
+              setDiagLoading(false);
+            }
+          }}
+            style={{ padding: '9px 16px', background: 'var(--surface-raised)', border: '1px solid var(--surface-border)', color: 'var(--text)', borderRadius: 7, fontWeight: 600, cursor: diagLoading ? 'not-allowed' : 'pointer', fontSize: 13 }}>
+            {diagLoading ? 'Diagnosing…' : '🔍 Diagnose Outbound & Gemini'}
+          </button>
+        </div>
+      )}
+      {diagResult && (
+        <pre style={{ fontSize: 11, background: 'var(--surface-raised)', padding: 12, borderRadius: 8, overflowX: 'auto', marginBottom: 16 }}>
+          {JSON.stringify(diagResult, null, 2)}
+        </pre>
       )}
 
       {/* Add / Edit Form */}
@@ -1356,6 +1404,8 @@ export function AdminAiControlCenter() {
         <div style={{ marginBottom: 20 }}>
           <ProviderForm
             key={editProvider ? `edit-${editProvider.id}` : 'new'}
+            paidCallsAuthorized={Boolean(supervisorSettings?.paidCallsAuthorized)}
+            freeUseAuthorized={Boolean(supervisorSettings?.freeUseAuthorized)}
             initial={editProvider ? {
               id: editProvider.id,
               providerName: editProvider.providerName,

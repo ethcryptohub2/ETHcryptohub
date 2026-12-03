@@ -8,6 +8,14 @@ export async function register() {
         console.error('Square publisher worker startup skipped due to error:', error);
       }
     }
+    if (process.env.VERCEL !== '1' && process.env.DISABLE_AI_AGENT_WORKER !== 'true' && !process.env.NODE_TEST_CONTEXT) {
+      try {
+        const { ensureAiAgentWorkerStarted } = await import('./workers/ai-agent-worker');
+        ensureAiAgentWorkerStarted();
+      } catch (error) {
+        console.error('AI advisory agent worker startup skipped due to error:', error);
+      }
+    }
     if (process.env.VERCEL === '1' || process.env.DISABLE_BACKGROUND_SCANNER === 'true') {
       return;
     }

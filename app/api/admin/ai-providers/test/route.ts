@@ -48,21 +48,22 @@ type SettingsRow = {
   request_timeout_ms: number;
 };
 
-function formatProviderFailureMessage(kind: string, httpStatus?: number): string {
+function formatProviderFailureMessage(kind: string, httpStatus?: number, detail?: string): string {
+  const suffix = detail ? ` (${detail})` : '';
   if (kind === 'TIMEOUT') {
     return 'Request timed out waiting for provider response.';
   }
   if (kind === 'RATE_LIMIT' || httpStatus === 429) {
-    return 'Provider rate limit exceeded (HTTP 429). Retry after cooldown.';
+    return `Provider rate limit exceeded (HTTP 429). Retry after cooldown.${suffix}`;
   }
   if (kind === 'CREDITS_EXHAUSTED' || httpStatus === 402) {
-    return 'Provider credits are exhausted (HTTP 402). The provider is paused for cooldown; check its available balance before retrying.';
+    return `Provider credits are exhausted (HTTP 402). The provider is paused for cooldown; check its available balance before retrying.${suffix}`;
   }
   if (kind === 'AUTHENTICATION' || httpStatus === 401) {
-    return 'Provider authentication failed (HTTP 401 Unauthorized). Check API key.';
+    return `Provider authentication failed (HTTP 401 Unauthorized). Check API key.${suffix}`;
   }
   if (kind === 'ACCESS_DENIED' || httpStatus === 403) {
-    return 'Provider access denied (HTTP 403 Forbidden). Check model permissions, account policy, or billing.';
+    return `Provider access denied (HTTP 403 Forbidden). Check model permissions, account policy, or billing.${suffix}`;
   }
   if (kind === 'NETWORK') {
     return 'Network connection to provider endpoint failed.';
@@ -71,13 +72,13 @@ function formatProviderFailureMessage(kind: string, httpStatus?: number): string
     return 'Provider returned an empty or unexpected response format.';
   }
   if (httpStatus === 400) {
-    return 'Provider rejected request (HTTP 400 Bad Request). Verify model name and settings.';
+    return `Provider rejected request (HTTP 400 Bad Request).${detail ? ` ${detail}` : ' Verify model name and settings.'}`;
   }
   if (httpStatus === 404) {
-    return 'Provider endpoint or model not found (HTTP 404). Check API Base URL and model name.';
+    return `Provider endpoint or model not found (HTTP 404). Check API Base URL and model name.${suffix}`;
   }
   if (typeof httpStatus === 'number' && httpStatus >= 400) {
-    return `Provider returned HTTP ${httpStatus}.`;
+    return `Provider returned HTTP ${httpStatus}.${suffix}`;
   }
   return 'Provider response was unavailable or invalid.';
 }
@@ -212,8 +213,8 @@ export async function POST(request: NextRequest) {
       }
 
       const testMaxOutputTokens = provider.provider_type === 'OPENAI' || provider.provider_type === 'XAI'
-        ? Math.max(16, Math.min(provider.max_output_tokens, 32))
-        : Math.min(provider.max_output_tokens, 16);
+        ? Math.max(16, Math.min(provider.max_output_tokens, 128))
+        : Math.min(provider.max_output_tokens, 32);
 
       const requestProvider = createProviderTransport({
         type: provider.provider_type,
@@ -304,6 +305,7 @@ export async function POST(request: NextRequest) {
         ? String(error.kind)
         : 'CONNECTION_FAILED';
       const httpStatus = error instanceof ProviderFailure ? error.httpStatus : undefined;
+      const detail = error instanceof ProviderFailure ? error.detail : undefined;
       if (reservedHour) {
         try {
           await recordAiUsageAttempt({
@@ -332,7 +334,8 @@ export async function POST(request: NextRequest) {
           ok: false,
           status,
           ...(httpStatus ? { httpStatus } : {}),
-          message: formatProviderFailureMessage(status, httpStatus),
+          ...(detail ? { detail } : {}),
+          message: formatProviderFailureMessage(status, httpStatus, detail),
           latencyMs,
           testedAt,
         },

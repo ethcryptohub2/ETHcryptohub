@@ -1,5 +1,5 @@
 import { createDatabaseAdvisorySupervisor } from '../../../../lib/ai/database-supervisor';
-import { externalAiEnabled } from '../../../../lib/ai/database-runtime';
+import { externalAiEnabled, resolveRuntimeMaxCostRaw } from '../../../../lib/ai/database-runtime';
 import { buildRuntimeProvider } from '../../../../lib/ai/provider-runtime-factory';
 import type { Provider } from '../../../../lib/ai/gateway';
 
@@ -149,7 +149,7 @@ function computeEffectiveStatus(
     || row.daily_token_limit < row.max_output_tokens
     || requestsToday >= row.daily_request_limit
     || (requestsToday + 1) * row.max_output_tokens > row.daily_token_limit
-    || (!freeVerified && monthlyCap > 0 && monthCost >= monthlyCap)
+    || (!freeVerified && (monthlyCap <= 0 || monthCost >= monthlyCap))
   ) {
     return { effectiveStatus: 'QUOTA_EXHAUSTED', cooldownRemainingMs: 0 };
   }
@@ -621,12 +621,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const rawCost =
-        process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD ??
-        (process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED !== 'true' &&
-          process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true'
-          ? '0.0000'
-          : '');
+      const rawCost = resolveRuntimeMaxCostRaw();
 
       const providers: Provider[] = [];
 
