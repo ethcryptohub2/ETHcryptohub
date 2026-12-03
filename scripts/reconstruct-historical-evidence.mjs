@@ -1,10 +1,5 @@
 const { query, pool } = await import('../lib/db.ts');
 
-function finite(value) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 function ema(values, period) {
   if (!values.length) return null;
   const multiplier = 2 / (period + 1);
@@ -118,7 +113,6 @@ async function main() {
             ? 'BEARISH'
             : 'NEUTRAL';
       const atrValue = atr(symbolCandles);
-      const latest = symbolCandles.at(-1);
       const quoteVolume = symbolCandles
         .slice(-24)
         .reduce((sum, candle) => sum + candle.quoteVolume, 0);

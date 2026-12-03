@@ -1,0 +1,199 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { AuthError, requireAdmin } from '@/lib/auth';
+import { validCsrf } from '@/lib/http';
+import { query } from '@/lib/db';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+const noStore = { 'Cache-Control': 'no-store' };
+
+const schema = z.object({ limit: z.number().int().min(1).max(500).default(500) }).strict();
+
+function ema(values: number[], period: number): number | null {
+  if (values.length === 0) return null;
+  const multiplier = 2 / (period + 1);
+  let result = values[0];
+  for (let index = 1; index < values.length; index++) {
+    result = (values[index] - result) * multiplier + result;
+  }
+  return result;
+}
+
+function rsi(values: number[], period = 14): number | null {
+  if (values.length < period + 1) return null;
+  let gains = 0;
+  let losses = 0;
+  for (let index = values.length - period; index < values.length; index++) {
+    const change = values[index] - values[index - 1];
+    if (change >= 0) gains += change;
+    else losses += Math.abs(change);
+  }
+  if (losses === 0) return 100;
+  return 100 - (100 / (1 + gains / losses));
+}
+
+function atr(candles: Array<{ high: number; low: number; close: number }>, period = 14): number | null {
+  if (candles.length < period + 1) return null;
+  const recent = candles.slice(-period);
+  let previousClose = candles[candles.length - period - 1]?.close ?? recent[0].close;
+  let sum = 0;
+  for (const candle of recent) {
+    sum += Math.max(
+      candle.high - candle.low,
+      Math.abs(candle.high - previousClose),
+      Math.abs(candle.low - previousClose),
+    );
+    previousClose = candle.close;
+  }
+  return sum / recent.length;
+}
+
+async function publicKlines(symbol: string, interval: '5m' | '15m', endTimeMs: number) {
+  const url = new URL('https://data-api.binance.vision/api/v3/klines');
+  url.searchParams.set('symbol', symbol);
+  url.searchParams.set('interval', interval);
+  url.searchParams.set('endTime', String(endTimeMs));
+  url.searchParams.set('limit', '300');
+  const response = await fetch(url, { headers: { Accept: 'application/json' }, redirect: 'error' });
+  if (!response.ok) throw new Error(`BINANCE_PUBLIC_KLINES_${response.status}`);
+  const raw = await response.json();
+  if (!Array.isArray(raw)) throw new Error('INVALID_KLINES_RESPONSE');
+  return raw.map((row) => ({
+    openTime: Number(row[0]),
+    closeTime: Number(row[6]),
+    open: Number(row[1]),
+    high: Number(row[2]),
+    low: Number(row[3]),
+    close: Number(row[4]),
+    volume: Number(row[5]),
+    quoteVolume: Number(row[7]),
+  })).filter((row) =>
+    Number.isSafeInteger(row.openTime) &&
+    Number.isSafeInteger(row.closeTime) &&
+    row.closeTime < endTimeMs,
+  );
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    await requireAdmin();
+    if (!await validCsrf(request)) {
+      return NextResponse.json({ error: 'Invalid CSRF' }, { status: 403, headers: noStore });
+    }
+    const parsed = schema.safeParse(await request.json().catch(() => ({ limit: 500 })));
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Invalid reconstruction limit.' }, { status: 422, headers: noStore });
+    }
+    const result = await query<{
+      snapshot_id: string;
+      symbol: string;
+      timeframe: string;
+      generated_at: string;
+      indicator_snapshot: Record<string, unknown> | null;
+      volume_snapshot: Record<string, unknown> | null;
+      market_structure_snapshot: Record<string, unknown> | null;
+      derivatives_snapshot: Record<string, unknown> | null;
+    }>(`
+      SELECT r.id::text AS snapshot_id,s.symbol,s.timeframe,s.generated_at::text,
+             r.indicator_snapshot,r.volume_snapshot,r.market_structure_snapshot,r.derivatives_snapshot
+        FROM public.market_signals s
+        JOIN public.signal_research_snapshots r ON r.signal_id=s.id
+       WHERE s.generated_at < NOW()-INTERVAL '15 minutes'
+       ORDER BY s.generated_at DESC
+       LIMIT $1
+    `, [parsed.data.limit]);
+
+    let reconstructed = 0;
+    let skipped = 0;
+    for (const row of result.rows) {
+      const endTimeMs = Date.parse(row.generated_at);
+      if (!Number.isSafeInteger(endTimeMs) || endTimeMs <= 0) {
+        skipped++;
+        continue;
+      }
+      try {
+        const interval = row.timeframe === '5m' ? '5m' : '15m';
+        const [symbolCandles, btcCandles] = await Promise.all([
+          publicKlines(row.symbol, interval, endTimeMs),
+          publicKlines('BTCUSDT', interval, endTimeMs),
+        ]);
+        if (symbolCandles.length < 30 || btcCandles.length < 30) {
+          skipped++;
+          continue;
+        }
+        const closes = symbolCandles.map((candle) => candle.close);
+        const btcCloses = btcCandles.map((candle) => candle.close);
+        const ema9 = ema(closes, 9);
+        const ema20 = ema(closes, 20);
+        const btcChangePercent = btcCloses[0] > 0
+          ? ((btcCloses.at(-1)! - btcCloses[0]) / btcCloses[0]) * 100
+          : null;
+        const btcRegime = btcChangePercent === null
+          ? 'UNAVAILABLE'
+          : btcChangePercent > 0.2 ? 'BULLISH' : btcChangePercent < -0.2 ? 'BEARISH' : 'NEUTRAL';
+        const atrValue = atr(symbolCandles);
+        const rsiValue = rsi(closes);
+        const emaDirection = ema9 !== null && ema20 !== null
+          ? ema9 > ema20 ? 'BULLISH' : ema9 < ema20 ? 'BEARISH' : 'MIXED'
+          : 'UNAVAILABLE';
+        const quoteVolume = symbolCandles.slice(-24).reduce((sum, candle) => sum + candle.quoteVolume, 0);
+        const highs = symbolCandles.slice(-20).map((candle) => candle.high);
+        const lows = symbolCandles.slice(-20).map((candle) => candle.low);
+        const indicatorSnapshot = {
+          ...(row.indicator_snapshot ?? {}),
+          context: {
+            ...((row.indicator_snapshot?.context as Record<string, unknown> | undefined) ?? {}),
+            atr: atrValue,
+            rsi: rsiValue,
+            ema9,
+            ema20,
+            emaDirection,
+            btcRegime,
+            btcDirection: btcRegime,
+          },
+        };
+        const volumeSnapshot = {
+          ...(row.volume_snapshot ?? {}),
+          quoteVolume24h: quoteVolume,
+          quoteVolumeSource: 'BINANCE_PUBLIC_CLOSED_KLINES',
+          observedAt: endTimeMs,
+        };
+        const marketStructureSnapshot = {
+          ...(row.market_structure_snapshot ?? {}),
+          support: lows.length ? Math.min(...lows) : null,
+          resistance: highs.length ? Math.max(...highs) : null,
+          btcRegime,
+          emaDirection,
+          source: 'BINANCE_PUBLIC_CLOSED_KLINES',
+          observedAt: endTimeMs,
+        };
+        const derivativesSnapshot = {
+          ...(row.derivatives_snapshot ?? {}),
+          btcRegime,
+          btcChangePercent,
+          source: 'BINANCE_PUBLIC_CLOSED_KLINES',
+          observedAt: endTimeMs,
+        };
+        await query(
+          `UPDATE public.signal_research_snapshots
+              SET indicator_snapshot=$2::jsonb,volume_snapshot=$3::jsonb,
+                  market_structure_snapshot=$4::jsonb,derivatives_snapshot=$5::jsonb
+            WHERE id=$1::bigint`,
+          [row.snapshot_id, JSON.stringify(indicatorSnapshot), JSON.stringify(volumeSnapshot),
+            JSON.stringify(marketStructureSnapshot), JSON.stringify(derivativesSnapshot)],
+        );
+        reconstructed++;
+      } catch {
+        skipped++;
+      }
+    }
+    return NextResponse.json({ ok: true, reconstructed, skipped, limit: parsed.data.limit }, { headers: noStore });
+  } catch (error) {
+    if (error instanceof AuthError) {
+      return NextResponse.json({ error: 'Admin only' }, { status: 403, headers: noStore });
+    }
+    console.error('[market-evidence-reconstruction]', error);
+    return NextResponse.json({ error: 'Historical evidence reconstruction failed.' }, { status: 500, headers: noStore });
+  }
+}
