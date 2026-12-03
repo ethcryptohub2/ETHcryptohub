@@ -79,6 +79,26 @@ async function fetchJson(url: string, headers: Record<string, string>, timeoutMs
   });
 }
 
+async function providerResponseError(response: Response): Promise<string> {
+  try {
+    const body = await response.clone().json() as {
+      error?: { message?: unknown; status?: unknown; code?: unknown } | string;
+    };
+    const message = typeof body.error === 'string'
+      ? body.error
+      : typeof body.error?.message === 'string'
+        ? body.error.message
+        : null;
+    if (message) {
+      const sanitized = message
+        .replace(/(?:api[_ -]?key|token|secret|bearer)[^\s,.;:]*/gi, '[credential]')
+        .slice(0, 160);
+      return `HTTP_${response.status}:${sanitized}`;
+    }
+  } catch {}
+  return `HTTP_${response.status}`;
+}
+
 export async function discoverProviderModels(input: {
   providerType: string;
   apiBaseUrl: string;
@@ -152,8 +172,8 @@ export async function discoverProviderModels(input: {
       for (const fallbackUrl of fallbackUrls) {
         if (fallbackUrl === url) continue;
         const fallback = await fetchJson(fallbackUrl, headers, input.timeoutMs);
+        response = fallback;
         if (fallback.ok) {
-          response = fallback;
           break;
         }
         if (fallback.status === 429) {
@@ -165,7 +185,7 @@ export async function discoverProviderModels(input: {
       if (response.status === 401) throw new Error('AUTH_401');
       if (response.status === 403) throw new Error('FORBIDDEN_403');
       if (response.status === 429) throw new Error('RATE_LIMIT_429');
-      throw new Error(`HTTP_${response.status}`);
+      throw new Error(await providerResponseError(response));
     }
     const payload = await response.json() as unknown;
     let models: DiscoveredModel[];

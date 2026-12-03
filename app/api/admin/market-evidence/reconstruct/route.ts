@@ -106,10 +106,12 @@ export async function POST(request: NextRequest) {
 
     let reconstructed = 0;
     let skipped = 0;
+    const skippedReasons: Record<string, number> = {};
     for (const row of result.rows) {
       const endTimeMs = Date.parse(row.generated_at);
       if (!Number.isSafeInteger(endTimeMs) || endTimeMs <= 0) {
         skipped++;
+        skippedReasons.INVALID_TIMESTAMP = (skippedReasons.INVALID_TIMESTAMP ?? 0) + 1;
         continue;
       }
       try {
@@ -120,6 +122,7 @@ export async function POST(request: NextRequest) {
         ]);
         if (symbolCandles.length < 30 || btcCandles.length < 30) {
           skipped++;
+          skippedReasons.INSUFFICIENT_CLOSED_CANDLES = (skippedReasons.INSUFFICIENT_CLOSED_CANDLES ?? 0) + 1;
           continue;
         }
         const closes = symbolCandles.map((candle) => candle.close);
@@ -184,11 +187,18 @@ export async function POST(request: NextRequest) {
             JSON.stringify(marketStructureSnapshot), JSON.stringify(derivativesSnapshot)],
         );
         reconstructed++;
-      } catch {
+      } catch (error) {
         skipped++;
+        const reason = error instanceof Error ? error.message : 'UNKNOWN';
+        const key = reason.startsWith('BINANCE_PUBLIC_KLINES_')
+          ? reason
+          : reason === 'INVALID_KLINES_RESPONSE'
+            ? 'INVALID_KLINES_RESPONSE'
+            : 'OTHER';
+        skippedReasons[key] = (skippedReasons[key] ?? 0) + 1;
       }
     }
-    return NextResponse.json({ ok: true, reconstructed, skipped, limit: parsed.data.limit }, { headers: noStore });
+    return NextResponse.json({ ok: true, reconstructed, skipped, skippedReasons, limit: parsed.data.limit }, { headers: noStore });
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: 'Admin only' }, { status: 403, headers: noStore });
