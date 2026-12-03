@@ -48,7 +48,7 @@ async function refreshModelCatalogAfterSave(input: {
 }
 
 const PROVIDER_TYPES = [
-  'OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER',
+  'OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER', 'NARAROUTER',
   'XAI', 'ANTHROPIC', 'OLLAMA', 'CUSTOM',
 ] as const;
 

@@ -141,6 +141,58 @@ test('migration validator accepts fourteen-digit timestamp migrations and checks
   });
 });
 
+test('signal quality migration is versioned after staging prerequisites and has read-only verification SQL', async () => {
+  const squareSettings = EXPECTED_MIGRATIONS.indexOf('202612020001_square_publishing_mode_width.sql');
+  const signalQuality = EXPECTED_MIGRATIONS.indexOf('202612020005_signal_quality_supervisor.sql');
+  assert.ok(squareSettings >= 0 && signalQuality > squareSettings);
+  assert.ok(EXPECTED_VERIFICATION_FILES.includes('202612020005_signal_quality_supervisor.sql'));
+
+  const verificationPath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '..',
+    'supabase',
+    'verification',
+    '202612020005_signal_quality_supervisor.sql',
+  );
+  const verificationSql = await readFile(verificationPath, 'utf8');
+  assert.match(verificationSql, /to_regclass\('public\.signal_quality_settings'\)/);
+  assert.match(verificationSql, /relrowsecurity/);
+  assert.doesNotMatch(verificationSql, /\b(?:INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b/i);
+});
+
+test('NaraRouter provider constraint migration follows the agent registry', async () => {
+  const agentRegistry = EXPECTED_MIGRATIONS.indexOf('202612030001_ai_advisory_agent_registry.sql');
+  const nararouter = EXPECTED_MIGRATIONS.indexOf('202612030002_nararouter_provider.sql');
+  assert.ok(agentRegistry >= 0 && nararouter > agentRegistry);
+  assert.ok(EXPECTED_VERIFICATION_FILES.includes('202612030002_nararouter_provider.sql'));
+});
+
+test('signal quality enforcement fails closed and leaves existing history unchanged', async () => {
+  const migrationPath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '..',
+    'supabase',
+    'migrations',
+    '202612020006_signal_quality_fail_closed.sql',
+  );
+  const verificationPath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '..',
+    'supabase',
+    'verification',
+    '202612020006_signal_quality_fail_closed.sql',
+  );
+  const migrationSql = await readFile(migrationPath, 'utf8');
+  const verificationSql = await readFile(verificationPath, 'utf8');
+  assert.ok(EXPECTED_MIGRATIONS.includes('202612020006_signal_quality_fail_closed.sql'));
+  assert.match(migrationSql, /ALTER COLUMN quality_approved SET DEFAULT FALSE/i);
+  assert.match(migrationSql, /customer_enforcement_enabled[\s\S]+NOT shadow_mode/i);
+  assert.match(migrationSql, /deterministic_approved[\s\S]+effective_approved[\s\S]+NOT decision\.shadow_mode/i);
+  assert.doesNotMatch(migrationSql, /\bUPDATE\s+public\.market_signals\b/i);
+  assert.match(verificationSql, /signal_quality_allows/);
+  assert.doesNotMatch(verificationSql, /\b(?:INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b/i);
+});
+
 test('migration validator rejects duplicate versions and malformed migration names', async () => {
   await withDirectory(async (directory, verificationDirectory) => {
     await writeExpectedFiles(directory, verificationDirectory);

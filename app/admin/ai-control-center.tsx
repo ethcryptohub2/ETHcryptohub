@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AiAgentManagement } from './ai-agent-management';
 
 const PROVIDER_TYPES = [
-  'OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER',
+  'OPENAI', 'GEMINI', 'DEEPSEEK', 'GROQ', 'OPENROUTER', 'NARAROUTER',
   'XAI', 'ANTHROPIC', 'OLLAMA', 'CUSTOM',
 ] as const;
 type ProviderType = typeof PROVIDER_TYPES[number];
@@ -191,6 +191,7 @@ const BASE_URLS: Record<ProviderType, string> = {
   DEEPSEEK: 'https://api.deepseek.com',
   GROQ: 'https://api.groq.com/openai/v1',
   OPENROUTER: 'https://openrouter.ai/api/v1',
+  NARAROUTER: 'https://router.bynara.id/v1',
   XAI: 'https://api.x.ai/v1',
   ANTHROPIC: 'https://api.anthropic.com/v1',
   OLLAMA: 'http://localhost:11434',
@@ -226,6 +227,11 @@ const PROVIDER_DOCS_HINTS: Record<ProviderType, {
     authNote: 'Auth: Authorization Bearer API key · Unified /api/v1/chat/completions',
     modelExamples: 'e.g. google/gemini-2.5-flash, openai/gpt-4.1-mini',
     keyPlaceholder: 'sk-or-v1-...',
+  },
+  NARAROUTER: {
+    authNote: 'Auth: Authorization Bearer API key · OpenAI-compatible (/v1/chat/completions); model pricing is checked from the live catalog',
+    modelExamples: 'e.g. auto/bynara or an account-entitled model ID',
+    keyPlaceholder: 'sk-nry-...',
   },
   XAI: {
     authNote: 'Auth: Authorization Bearer API key · Official Responses endpoint (/v1/responses)',

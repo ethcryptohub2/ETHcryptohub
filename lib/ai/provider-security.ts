@@ -7,6 +7,7 @@ const origins: Record<string, string> = {
   DEEPSEEK: 'https://api.deepseek.com',
   GROQ: 'https://api.groq.com',
   OPENROUTER: 'https://openrouter.ai',
+  NARAROUTER: 'https://router.bynara.id',
   XAI: 'https://api.x.ai',
   ANTHROPIC: 'https://api.anthropic.com',
 };

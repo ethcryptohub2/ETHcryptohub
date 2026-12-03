@@ -220,6 +220,55 @@ export async function discoverProviderModels(input: {
               : 'UNKNOWN';
         return [model];
       });
+    } else if (input.providerType === 'NARAROUTER') {
+      const data = (payload as { data?: unknown }).data;
+      if (!Array.isArray(data)) throw new Error('INVALID_RESPONSE');
+      models = data.flatMap((item) => {
+        if (!item || typeof item !== 'object') return [];
+        const record = item as Record<string, unknown>;
+        const id = text(record.id);
+        if (!id) return [];
+        const price = (perMillion: unknown, perThousand: unknown) => {
+          if (typeof perMillion === 'number' && Number.isFinite(perMillion) && perMillion >= 0) {
+            return { amount: perMillion, unit: 'per_1m_tokens' };
+          }
+          if (typeof perThousand === 'number' && Number.isFinite(perThousand) && perThousand >= 0) {
+            return { amount: perThousand, unit: 'per_1k_tokens' };
+          }
+          return null;
+        };
+        const inputPricing = price(record.input_idr_per_1m, record.input_idr_per_1k);
+        const outputPricing = price(record.output_idr_per_1m, record.output_idr_per_1k);
+        const inputPrice = inputPricing?.amount;
+        const outputPrice = outputPricing?.amount;
+        const hasBothPrices = inputPricing !== null && outputPricing !== null;
+        const hasPaidPrice = [inputPrice, outputPrice].some((value) => typeof value === 'number' && value > 0);
+        const deprecated = Boolean(record.deprecated);
+        const preview = Boolean(record.preview);
+        const model = inferenceModel({
+          id,
+          name: text(record.name) ?? id,
+          contextLimit: integer(record.context_window),
+          capabilities: ['text', 'chat', ...(record.vision === true ? ['vision'] : [])],
+          pricing: {
+            ...(inputPricing ? { input: inputPricing.amount, inputUnit: inputPricing.unit } : {}),
+            ...(outputPricing ? { output: outputPricing.amount, outputUnit: outputPricing.unit } : {}),
+            currency: 'IDR',
+          },
+          deprecated,
+          preview,
+        });
+        model.costStatus = deprecated
+          ? 'DEPRECATED'
+          : preview
+            ? 'PREVIEW'
+            : hasPaidPrice
+              ? 'PAID'
+              : hasBothPrices && inputPrice === 0 && outputPrice === 0
+                ? 'FREE'
+                : 'UNKNOWN';
+        return [model];
+      });
     } else if (input.providerType === 'OPENROUTER') {
       const data = (payload as { data?: unknown }).data;
       if (!Array.isArray(data)) throw new Error('INVALID_RESPONSE');

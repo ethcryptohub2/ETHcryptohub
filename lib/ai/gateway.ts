@@ -4,6 +4,7 @@ export type ProviderId =
   | 'DEEPSEEK'
   | 'GROQ'
   | 'OPENROUTER'
+  | 'NARAROUTER'
   | 'XAI'
   | 'ANTHROPIC'
   | 'OLLAMA'

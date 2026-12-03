@@ -27,7 +27,7 @@ export type RuntimeProviderRow = {
 
 const supported = new Set<ProviderId>([
   'OPENAI', 'GEMINI', 'DEEPSEEK',
-  'GROQ', 'OPENROUTER', 'XAI', 'ANTHROPIC', 'OLLAMA', 'CUSTOM',
+  'GROQ', 'OPENROUTER', 'NARAROUTER', 'XAI', 'ANTHROPIC', 'OLLAMA', 'CUSTOM',
 ]);
 
 function isProviderId(value: string): value is ProviderId {

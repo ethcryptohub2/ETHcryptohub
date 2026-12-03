@@ -50,7 +50,7 @@ export function createProviderTransport(
 ) {
   const supported = [
     'OPENAI', 'GEMINI', 'DEEPSEEK',
-    'GROQ', 'OPENROUTER', 'XAI', 'ANTHROPIC', 'OLLAMA', 'CUSTOM',
+    'GROQ', 'OPENROUTER', 'NARAROUTER', 'XAI', 'ANTHROPIC', 'OLLAMA', 'CUSTOM',
   ];
   const usesApiKey = config.type !== 'OLLAMA';
   const maxOutputTokens = config.maxOutputTokens ?? 256;
