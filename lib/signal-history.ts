@@ -17,7 +17,8 @@ export interface SignalHistoryFilters {
 }
 
 const activeSignalSql = `s.status IN ('ACTIVE', 'TP1_HIT', 'TP2_HIT')
-  AND s.generated_at <= statement_timestamp() AND s.expires_at > statement_timestamp()`;
+  AND s.generated_at <= statement_timestamp() AND s.expires_at > statement_timestamp()
+  AND public.signal_quality_allows(s.id)`;
 const successfulSignalSql = `EXISTS (
   SELECT 1 FROM public.signal_events success_event
    WHERE success_event.signal_id = s.id
@@ -26,7 +27,9 @@ const successfulSignalSql = `EXISTS (
 
 function filterSql(filters: SignalHistoryFilters) {
   const values: unknown[] = [];
-  const clauses: string[] = [];
+  const clauses: string[] = [
+    `(s.status NOT IN ('ACTIVE', 'TP1_HIT', 'TP2_HIT') OR public.signal_quality_allows(s.id))`,
+  ];
   const add = (clause: (index: number) => string, value: unknown) => {
     values.push(value);
     clauses.push(clause(values.length));
@@ -91,7 +94,9 @@ export async function getSignalHistoryDetail(signalId: string, userId: number) {
               s.realized_pnl::TEXT, s.simulated_pnl::TEXT, s.generated_at,
               s.entry_expires_at, s.expires_at, s.entry_status, s.status, s.closed_at,
               s.source_metadata
-         FROM public.market_signals s WHERE s.id = $1`,
+         FROM public.market_signals s
+        WHERE s.id = $1
+          AND (s.status NOT IN ('ACTIVE', 'TP1_HIT', 'TP2_HIT') OR public.signal_quality_allows(s.id))`,
       [signalId],
     ),
     query(

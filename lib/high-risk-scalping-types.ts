@@ -30,6 +30,8 @@ export interface ScalpingSetup {
   context: {
     rsi: number;
     relativeVolume: number;
+    quoteVolume24h: number | null;
+    atr: number | null;
     ema9: number;
     ema20: number;
     vwap: number;
@@ -37,6 +39,7 @@ export interface ScalpingSetup {
     supertrend: 'BULLISH' | 'BEARISH';
     btcDirection: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
     breakoutLevel: number;
+    structureAligned: boolean | null;
     warning: 'HIGH RISK · informational only; no order is placed.';
   };
 }

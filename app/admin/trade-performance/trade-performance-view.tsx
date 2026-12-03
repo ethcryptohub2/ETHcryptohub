@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { LifecycleAuditTab } from './lifecycle-audit-tab';
+import { SignalQualityTab } from './signal-quality-tab';
 
 interface SummaryCardsData {
   totalExecutedTrades: number;
@@ -229,7 +230,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
   const [refreshIndex, setRefreshIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [selectedExecution, setSelectedExecution] = useState<ExecutionRecord | null>(null);
-  const [activeTab, setActiveTab] = useState<'overview' | 'breakdown' | 'executions' | 'lifecycle' | 'unmatched'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'breakdown' | 'executions' | 'lifecycle' | 'quality' | 'unmatched'>('overview');
   const [exportDropdownOpen, setExportDropdownOpen] = useState(false);
 
   // Format currency helpers
@@ -1255,6 +1256,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
           { id: 'breakdown', label: '📅 Daily & Weekly Breakdown' },
           { id: 'executions', label: `📋 Execution History (${executionsTotal})` },
           { id: 'lifecycle', label: '🔬 SmartExit Lifecycle Audit' },
+          { id: 'quality', label: '🛡️ Signal Quality' },
           { id: 'unmatched', label: `⚠️ Unmatched Exchange Trades (${unmatchedTrades.length})` },
         ].map((tab) => (
           <button
@@ -2001,6 +2003,8 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
           fmtDate={fmtDate}
         />
       )}
+
+      {activeTab === 'quality' && <SignalQualityTab />}
 
       {/* Execution Details Drawer / Modal */}
       {selectedExecution && (

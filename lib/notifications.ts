@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { pool, query, recordSignalPersistenceFailure, retryDatabaseWrite } from './db';
 import { processPersistedSignalLifecycle } from './signal-lifecycle';
 import { TABLE_PAGE_SIZE } from './pagination';
+import { attachSignalToQualityDecision, evaluateSharedSignalApproval } from './signal-quality-gate';
 import type {
   MarketScannerCandidate,
   ScannerConfiguration,
@@ -298,6 +299,32 @@ export async function insertSignal(
   ) return null;
 
   const signalKey = stableSignalKey(candidate);
+  const quality = await evaluateSharedSignalApproval(client, {
+    signalKey,
+    scannerType: 'STANDARD',
+    symbol: candidate.symbol,
+    side: candidate.side,
+    timeframe: candidate.timeframe,
+    generatedAtMs: Date.parse(candidate.lastCandleCloseAt),
+    evaluatedAtMs: Date.now(),
+    entryPrice: candidate.setup.entryPrice,
+    stopLoss: candidate.setup.initialStop,
+    tp3: candidate.setup.tp3,
+    setupScore: candidate.score.value,
+    quoteVolume24h: candidate.quoteVolume24h,
+    relativeVolume: candidate.relativeVolume,
+    atr: candidate.supertrend.atr,
+    supertrend: candidate.supertrend.direction,
+    emaDirection: candidate.ema.direction,
+    btcRegime: 'UNAVAILABLE',
+    structureAligned: Number.isFinite(candidate.supportResistance.support) &&
+      Number.isFinite(candidate.supportResistance.resistance) &&
+      Number(candidate.supportResistance.support) < candidate.setup.entryPrice &&
+      Number(candidate.supportResistance.resistance) > candidate.setup.entryPrice,
+    duplicate: false,
+    inputSnapshot: candidate,
+  });
+  if (!quality.effectiveApproved) return null;
   const atrDelta = candidate.supertrend.atr * settings.entryZoneAtrFraction;
   const entryZoneLow = Math.max(candidate.setup.entryPrice * 0.000001, candidate.setup.entryPrice - atrDelta);
   const entryZoneHigh = candidate.setup.entryPrice + atrDelta;
@@ -307,11 +334,12 @@ export async function insertSignal(
        signal_key, scanner_type, exchange, strategy_name, symbol, timeframe, side, setup_score,
        entry_price, entry_zone_low, entry_zone_high,
        initial_stop, tp1, tp2, tp3, latest_price, last_candle_close_at,
-       expires_at, entry_expires_at, entry_status, source_metadata
+       expires_at, entry_expires_at, entry_status, source_metadata,
+       quality_decision_id, quality_score, quality_approved
      ) VALUES ($1, 'STANDARD', 'BINANCE', 'STANDARD_TECHNICAL', $2, $3, $4, $5, $6, $7, $8, $9, $10,
                $11, $12, $13, $14, NOW() + ($15 * INTERVAL '1 minute'),
                NOW() + ($15 * INTERVAL '1 minute'), 'OPEN',
-               jsonb_build_object('priceSource', 'BINANCE_USDM_TICKER_LAST_PRICE'))
+               jsonb_build_object('priceSource', 'BINANCE_USDM_TICKER_LAST_PRICE'), $16, $17, $18)
      ON CONFLICT (signal_key) DO NOTHING
      RETURNING id`,
     [
@@ -330,6 +358,9 @@ export async function insertSignal(
       candidate.price ?? candidate.setup.entryPrice,
       candidate.lastCandleCloseAt,
       validityMinutes,
+      quality.decisionId,
+      quality.score,
+      quality.effectiveApproved,
     ],
   );
   if (!inserted.rowCount) {
@@ -368,6 +399,7 @@ export async function insertSignal(
   }
 
   const id = inserted.rows[0]!.id;
+  await attachSignalToQualityDecision(client, quality.decisionId, id);
   const generatedPayload = JSON.stringify({
     scannerType: 'STANDARD',
     symbol: candidate.symbol,
@@ -558,6 +590,9 @@ async function dispatchSignalEvents(settings: NotificationSystemSettings) {
        FROM public.signal_events e
        JOIN public.market_signals s ON s.id = e.signal_id
       WHERE e.processed_at IS NULL
+        AND (e.event_type NOT IN ('NEW_SIGNAL', 'SIGNAL_GENERATED', 'SIGNAL_UPDATED')
+          OR public.signal_quality_allows(s.id))
+        AND (e.event_type NOT IN ('NEW_SIGNAL','SIGNAL_GENERATED','SIGNAL_UPDATED') OR s.expires_at > NOW())
       ORDER BY e.id ASC LIMIT 100`,
   );
   for (const event of events.rows) {
@@ -759,6 +794,8 @@ async function deliverPendingPushes() {
             SELECT item.notification_id, item.subscription_id
             FROM jsonb_to_recordset($1::JSONB) AS item(notification_id BIGINT, subscription_id BIGINT)
           )
+            AND (e.event_type NOT IN ('NEW_SIGNAL', 'SIGNAL_GENERATED', 'SIGNAL_UPDATED')
+              OR public.signal_quality_allows(s.id))
             AND (e.actor_user_id = n.user_id OR
               (e.actor_user_id IS NULL AND e.event_type NOT IN ('ENTRY_MARKED_AS_ENTERED', 'TRADE_CLOSED')))`,
         [JSON.stringify(keys)],

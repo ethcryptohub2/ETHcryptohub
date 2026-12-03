@@ -88,7 +88,8 @@ async function verifyPilotRole() {
     const { candidates } = await standard.scan({ quoteAsset: 'USDT', timeframe: '5m', symbols: ['BTCUSDT'],
       minimumVolume: 10_000_000, limit: 1, atrPeriod: 10, multiplier: 3, maxAgeSeconds: 300, minimumScore: 60 });
     const setup = high.analyzeHighRiskScalpingSetup({ symbol: 'BTCUSDT', timeframe: '5m',
-      candles: engine.parseCandles(highRows), price: breakout, btcDirection: 'BULLISH', settings: highSettings, now });
+      candles: engine.parseCandles(highRows), price: breakout, quoteVolume24h: 50_000_000,
+      btcDirection: 'BULLISH', settings: highSettings, now });
     assert.ok(setup);
     const slot = new Date(boundary).toISOString();
     assert.equal((await connection.query(`INSERT INTO public.scanner_pilot_runs (slot_at, approved_sha, symbols)

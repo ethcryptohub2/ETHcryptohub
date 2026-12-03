@@ -1,0 +1,439 @@
+{
+  "generatedAt": "2026-12-03T15:07:27.876Z",
+  "methodology": "Fixed policy; chronological 30% warmup plus five untouched forward test windows. Decisions use only signal-time snapshots and prior approved closed outcomes (daily breaker reset).",
+  "caveats": [
+    "Historical MFE/MAE is unavailable.",
+    "Missing net P&L is excluded from financial metrics.",
+    "Results do not authorize customer enforcement."
+  ],
+  "policy": {
+    "minimumScore": 85,
+    "minimumRiskReward": 2,
+    "maximumApprovedDaily": 5,
+    "maximumConsecutiveLosses": 2
+  },
+  "completeHistory": {
+    "signals": 6895,
+    "verifiedTrades": 325,
+    "wins": 85,
+    "losses": 240,
+    "winRate": 0.26153846153846155,
+    "profitFactor": 0.3641430290963125,
+    "expectancy": -0.6617916108923078,
+    "netPnl": -215.08227354000002,
+    "maximumDrawdown": 215.08227354000002,
+    "missed": 6283
+  },
+  "completeHistoryProposed": {
+    "signals": 25,
+    "verifiedTrades": 7,
+    "wins": 2,
+    "losses": 5,
+    "winRate": 0.2857142857142857,
+    "profitFactor": 0.14867901461778957,
+    "expectancy": -1.9125216285714284,
+    "netPnl": -13.3876514,
+    "maximumDrawdown": 15.72573874,
+    "missed": 20
+  },
+  "outOfSampleBaseline": {
+    "signals": 4827,
+    "verifiedTrades": 0,
+    "wins": 0,
+    "losses": 0,
+    "winRate": null,
+    "profitFactor": null,
+    "expectancy": null,
+    "netPnl": 0,
+    "maximumDrawdown": 0,
+    "missed": 4440
+  },
+  "outOfSampleProposed": {
+    "signals": 10,
+    "verifiedTrades": 0,
+    "wins": 0,
+    "losses": 0,
+    "winRate": null,
+    "profitFactor": null,
+    "expectancy": null,
+    "netPnl": 0,
+    "maximumDrawdown": 0,
+    "missed": 10
+  },
+  "folds": [
+    {
+      "trainingEnd": "2026-11-29T13:46:10.424Z",
+      "testStart": "2026-11-29T13:49:52.916Z",
+      "testEnd": "2026-11-30T09:02:52.398Z",
+      "baseline": {
+        "signals": 965,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 884
+      },
+      "proposed": {
+        "signals": 0,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 0
+      }
+    },
+    {
+      "trainingEnd": "2026-11-30T09:02:52.398Z",
+      "testStart": "2026-11-30T09:03:12.947Z",
+      "testEnd": "2026-12-01T02:37:05.279Z",
+      "baseline": {
+        "signals": 965,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 885
+      },
+      "proposed": {
+        "signals": 0,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 0
+      }
+    },
+    {
+      "trainingEnd": "2026-12-01T02:37:05.279Z",
+      "testStart": "2026-12-01T02:37:05.279Z",
+      "testEnd": "2026-12-02T06:49:54.349Z",
+      "baseline": {
+        "signals": 965,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 944
+      },
+      "proposed": {
+        "signals": 0,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 0
+      }
+    },
+    {
+      "trainingEnd": "2026-12-02T06:49:54.349Z",
+      "testStart": "2026-12-02T06:55:04.532Z",
+      "testEnd": "2026-12-03T03:46:21.862Z",
+      "baseline": {
+        "signals": 965,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 965
+      },
+      "proposed": {
+        "signals": 10,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 10
+      }
+    },
+    {
+      "trainingEnd": "2026-12-03T03:46:21.862Z",
+      "testStart": "2026-12-03T03:46:37.823Z",
+      "testEnd": "2026-12-03T14:49:17.081Z",
+      "baseline": {
+        "signals": 965,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 762
+      },
+      "proposed": {
+        "signals": 0,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 0
+      }
+    },
+    {
+      "trainingEnd": "2026-12-03T14:49:17.081Z",
+      "testStart": "2026-12-03T14:49:37.440Z",
+      "testEnd": "2026-12-03T14:50:05.504Z",
+      "baseline": {
+        "signals": 2,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 0
+      },
+      "proposed": {
+        "signals": 0,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 0
+      }
+    }
+  ],
+  "verifiedTradeHorizonBaseline": {
+    "signals": 228,
+    "verifiedTrades": 228,
+    "wins": 46,
+    "losses": 182,
+    "winRate": 0.20175438596491227,
+    "profitFactor": 0.36840088000794485,
+    "expectancy": -0.413815285614035,
+    "netPnl": -94.34988511999998,
+    "maximumDrawdown": 97.78497160999999,
+    "missed": 209
+  },
+  "verifiedTradeHorizonProposed": {
+    "signals": 5,
+    "verifiedTrades": 5,
+    "wins": 1,
+    "losses": 4,
+    "winRate": 0.2,
+    "profitFactor": 0.061954704052646685,
+    "expectancy": -2.783148008,
+    "netPnl": -13.91574004,
+    "maximumDrawdown": 14.83482738,
+    "missed": 5
+  },
+  "verifiedFolds": [
+    {
+      "trainingEnd": "2026-11-28T13:43:58.155Z",
+      "testStart": "2026-11-28T13:50:26.151Z",
+      "testEnd": "2026-11-28T18:05:36.619Z",
+      "baseline": {
+        "signals": 45,
+        "verifiedTrades": 45,
+        "wins": 9,
+        "losses": 36,
+        "winRate": 0.2,
+        "profitFactor": 0.26952667693732324,
+        "expectancy": -0.5581873444444446,
+        "netPnl": -25.118430500000006,
+        "maximumDrawdown": 28.553516990000006,
+        "missed": 35
+      },
+      "proposed": {
+        "signals": 0,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 0
+      }
+    },
+    {
+      "trainingEnd": "2026-11-28T18:05:36.619Z",
+      "testStart": "2026-11-28T18:05:38.776Z",
+      "testEnd": "2026-11-28T20:54:46.675Z",
+      "baseline": {
+        "signals": 45,
+        "verifiedTrades": 45,
+        "wins": 3,
+        "losses": 42,
+        "winRate": 0.06666666666666667,
+        "profitFactor": 0.10634429673598707,
+        "expectancy": -0.5699973013333333,
+        "netPnl": -25.649878559999998,
+        "maximumDrawdown": 25.649878559999998,
+        "missed": 45
+      },
+      "proposed": {
+        "signals": 0,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 0
+      }
+    },
+    {
+      "trainingEnd": "2026-11-28T20:54:46.675Z",
+      "testStart": "2026-11-28T21:03:22.241Z",
+      "testEnd": "2026-11-29T01:31:20.265Z",
+      "baseline": {
+        "signals": 45,
+        "verifiedTrades": 45,
+        "wins": 14,
+        "losses": 31,
+        "winRate": 0.3111111111111111,
+        "profitFactor": 0.8207345718172302,
+        "expectancy": -0.09775908488888888,
+        "netPnl": -4.399158819999999,
+        "maximumDrawdown": 7.462818319999999,
+        "missed": 45
+      },
+      "proposed": {
+        "signals": 2,
+        "verifiedTrades": 2,
+        "wins": 0,
+        "losses": 2,
+        "winRate": 0,
+        "profitFactor": 0,
+        "expectancy": -2.3622297249999997,
+        "netPnl": -4.7244594499999994,
+        "maximumDrawdown": 4.7244594499999994,
+        "missed": 2
+      }
+    },
+    {
+      "trainingEnd": "2026-11-29T01:31:20.265Z",
+      "testStart": "2026-11-29T01:31:40.468Z",
+      "testEnd": "2026-11-29T06:46:16.800Z",
+      "baseline": {
+        "signals": 45,
+        "verifiedTrades": 45,
+        "wins": 13,
+        "losses": 32,
+        "winRate": 0.28888888888888886,
+        "profitFactor": 0.6001576139156864,
+        "expectancy": -0.20984798222222223,
+        "netPnl": -9.4431592,
+        "maximumDrawdown": 10.434243169999998,
+        "missed": 45
+      },
+      "proposed": {
+        "signals": 3,
+        "verifiedTrades": 3,
+        "wins": 1,
+        "losses": 2,
+        "winRate": 0.3333333333333333,
+        "profitFactor": 0.09090542959102775,
+        "expectancy": -3.0637601966666668,
+        "netPnl": -9.19128059,
+        "maximumDrawdown": 10.11036793,
+        "missed": 3
+      }
+    },
+    {
+      "trainingEnd": "2026-11-29T06:46:16.800Z",
+      "testStart": "2026-11-29T06:46:39.438Z",
+      "testEnd": "2026-11-29T11:32:13.365Z",
+      "baseline": {
+        "signals": 45,
+        "verifiedTrades": 45,
+        "wins": 7,
+        "losses": 38,
+        "winRate": 0.15555555555555556,
+        "profitFactor": 0.22775075049630908,
+        "expectancy": -0.6327514711111112,
+        "netPnl": -28.4738162,
+        "maximumDrawdown": 28.4738162,
+        "missed": 37
+      },
+      "proposed": {
+        "signals": 0,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 0
+      }
+    },
+    {
+      "trainingEnd": "2026-11-29T11:32:13.365Z",
+      "testStart": "2026-11-29T13:00:48.952Z",
+      "testEnd": "2026-11-29T13:31:36.168Z",
+      "baseline": {
+        "signals": 3,
+        "verifiedTrades": 3,
+        "wins": 0,
+        "losses": 3,
+        "winRate": 0,
+        "profitFactor": 0,
+        "expectancy": -0.42181394666666666,
+        "netPnl": -1.26544184,
+        "maximumDrawdown": 1.26544184,
+        "missed": 2
+      },
+      "proposed": {
+        "signals": 0,
+        "verifiedTrades": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "profitFactor": null,
+        "expectancy": null,
+        "netPnl": 0,
+        "maximumDrawdown": 0,
+        "missed": 0
+      }
+    }
+  ]
+}

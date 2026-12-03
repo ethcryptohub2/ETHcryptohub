@@ -606,6 +606,8 @@ export async function reconcileBinanceDemoReporting(options: {
         sl_client_algo_id: string | null;
         tp_client_algo_id: string | null;
         trailing_client_algo_id: string | null;
+        progressive_sl_order_id: string | null;
+        progressive_sl_client_algo_id: string | null;
         exit_client_order_id: string | null;
         tp1_price: string | null;
         tp2_price: string | null;
@@ -624,14 +626,17 @@ export async function reconcileBinanceDemoReporting(options: {
         `SELECT id::TEXT, symbol, side, quantity::TEXT, entry_price::TEXT, actual_fill_price::TEXT,
                 binance_order_id, client_order_id, sl_order_id, tp_order_id, trailing_order_id,
                 exit_order_id, sl_client_algo_id, tp_client_algo_id, trailing_client_algo_id,
+                progressive_sl_order_id, progressive_sl_client_algo_id,
                 exit_client_order_id, tp1_price::TEXT, tp2_price::TEXT, tp3_price::TEXT,
                 created_at::TEXT, closed_at::TEXT, stop_loss::TEXT, execution_status, commission_usdt::TEXT,
                 notional_usdt::TEXT, leverage::TEXT, tp1_reached_at::TEXT, tp2_reached_at::TEXT, tp3_reached_at::TEXT
            FROM public.trade_executions
           WHERE user_id = $1 AND exchange = 'BINANCE' AND environment = 'DEMO'
             AND execution_status IN ('ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED', 'CLOSED')
-          ORDER BY id ASC`,
-        [user_id],
+            AND ($2::boolean = TRUE OR COALESCE(reconciliation_status, 'PENDING') <> 'RECONCILED')
+          ORDER BY (COALESCE(reconciliation_status, 'PENDING') <> 'RECONCILED') DESC, id DESC
+          LIMIT $3`,
+        [user_id, Boolean(options.force), Math.max(1, Math.min(options.maxExecutionLimit ?? 150, 1500))],
       );
 
       for (const exec of execsToMatch.rows) {
@@ -654,12 +659,30 @@ export async function reconcileBinanceDemoReporting(options: {
           if (exec.execution_status === 'CLOSED') {
             const protections = [
               { id: exec.sl_order_id, clientId: exec.sl_client_algo_id, reason: 'STOP_LOSS' },
+              { id: exec.progressive_sl_order_id, clientId: exec.progressive_sl_client_algo_id, reason: 'STOP_LOSS' },
               { id: exec.tp_order_id, clientId: exec.tp_client_algo_id, reason: 'TAKE_PROFIT_3' },
               { id: exec.trailing_order_id, clientId: exec.trailing_client_algo_id, reason: 'TRAILING_STOP' },
             ];
 
             for (const protection of protections) {
               if (!protection.id && !protection.clientId) continue;
+              let hasCachedOrderMatch = false;
+              if (protection.clientId) {
+                const cachedOrd = await query<{ order_id: string | null }>(
+                  `SELECT order_id
+                     FROM public.binance_demo_reconciliation_records
+                    WHERE user_id = $1 AND symbol = $2 AND record_type = 'ORDER'
+                      AND client_order_id = $3
+                      AND order_id ~ '^[1-9][0-9]*$'
+                    ORDER BY trade_time DESC LIMIT 1`,
+                  [user_id, symbol, protection.clientId],
+                );
+                const cachedOrderId = cachedOrd.rows[0]?.order_id;
+                if (cachedOrderId) {
+                  verifiedExitOrders.set(cachedOrderId, protection.reason);
+                  hasCachedOrderMatch = true;
+                }
+              }
 
               try {
                 const identifier = protection.id
@@ -726,7 +749,9 @@ export async function reconcileBinanceDemoReporting(options: {
                   verifiedExitOrders.set(protection.clientId, protection.reason);
                 }
               } catch {
-                throw new Error('One or more Algo orders could not be verified.');
+                if (!hasCachedOrderMatch) {
+                  throw new Error('One or more Algo orders could not be verified.');
+                }
               }
             }
           }
@@ -753,6 +778,7 @@ export async function reconcileBinanceDemoReporting(options: {
             `SELECT id::TEXT, symbol, side, quantity::TEXT, entry_price::TEXT, actual_fill_price::TEXT,
                 binance_order_id, client_order_id, sl_order_id, tp_order_id, trailing_order_id,
                 exit_order_id, sl_client_algo_id, tp_client_algo_id, trailing_client_algo_id,
+                progressive_sl_order_id, progressive_sl_client_algo_id,
                 exit_client_order_id, tp1_price::TEXT, tp2_price::TEXT, tp3_price::TEXT,
                 created_at::TEXT, closed_at::TEXT, stop_loss::TEXT, execution_status, commission_usdt::TEXT,
                 notional_usdt::TEXT, leverage::TEXT, tp1_reached_at::TEXT, tp2_reached_at::TEXT, tp3_reached_at::TEXT
@@ -778,6 +804,19 @@ export async function reconcileBinanceDemoReporting(options: {
         const entrySide = exec.side === 'LONG' ? 'BUY' : 'SELL';
         const exitSide = exec.side === 'LONG' ? 'SELL' : 'BUY';
 
+        let resolvedEntryOrderId = exec.binance_order_id;
+        if (!resolvedEntryOrderId && exec.client_order_id) {
+          const entryOrd = await query<{ order_id: string | null }>(
+            `SELECT order_id
+               FROM public.binance_demo_reconciliation_records
+              WHERE user_id = $1 AND symbol = $2 AND record_type = 'ORDER'
+                AND client_order_id = $3
+              ORDER BY trade_time ASC LIMIT 1`,
+            [user_id, symbol, exec.client_order_id],
+          );
+          resolvedEntryOrderId = entryOrd.rows[0]?.order_id ?? null;
+        }
+
         // A. Match entry trade fills:
         const entryFills = await query<{ id: string; exchange_id: string; amount: string; raw_payload: Record<string, unknown> }>(
           `SELECT id::TEXT, exchange_id::TEXT, amount::TEXT, raw_payload
@@ -787,7 +826,7 @@ export async function reconcileBinanceDemoReporting(options: {
               AND raw_payload->>'side' = $5
               AND (matched_execution_id IS NULL OR matched_execution_id::TEXT = $6::TEXT)
             ORDER BY trade_time ASC`,
-          [user_id, symbol, exec.binance_order_id, exec.client_order_id, entrySide, execId],
+          [user_id, symbol, resolvedEntryOrderId, exec.client_order_id, entrySide, execId],
         );
 
         let entryCommission = 0;
@@ -844,6 +883,7 @@ export async function reconcileBinanceDemoReporting(options: {
               Array.from(verifiedExitOrders.keys()),
               [
                 exec.sl_client_algo_id,
+                exec.progressive_sl_client_algo_id,
                 exec.tp_client_algo_id,
                 exec.trailing_client_algo_id,
                 exec.exit_client_order_id,

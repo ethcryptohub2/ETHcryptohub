@@ -104,6 +104,7 @@ export async function GET(request: NextRequest) {
         WHERE n.user_id = $1
           AND n.created_at >= $2::TIMESTAMPTZ
           AND e.event_type IN ('NEW_SIGNAL', 'SIGNAL_GENERATED')
+          AND public.signal_quality_allows(s.id)
           AND (e.actor_user_id = n.user_id OR e.actor_user_id IS NULL)
           AND (s.status = 'ACTIVE' OR s.generated_at >= $2::TIMESTAMPTZ)
           AND NOT EXISTS (

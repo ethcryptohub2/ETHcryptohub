@@ -52,7 +52,8 @@ export async function qualifyHistoricalSignal(input: HistoricalInput) {
     const setup = highRiskSettings.enabled && highRiskSettings.enabledTimeframes.includes('5m') &&
       instrument.quoteVolume24h >= highRiskSettings.minimumQuoteVolume
       ? analyzeHighRiskScalpingSetup({ symbol: instrument.symbol, timeframe, candles: closed,
-        price: instrument.lastPrice, btcDirection, settings: highRiskSettings, now: asOf }) : null;
+        price: instrument.lastPrice, quoteVolume24h: instrument.quoteVolume24h,
+        btcDirection, settings: highRiskSettings, now: asOf }) : null;
     return { strategy: input.strategy, setup };
   }
 

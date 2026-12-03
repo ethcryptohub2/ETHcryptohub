@@ -21,6 +21,8 @@ export async function GET() {
            JOIN public.signal_events e ON e.id = n.event_id
            JOIN public.market_signals s ON s.id = n.signal_id
           WHERE n.user_id = $1
+             AND (e.event_type NOT IN ('NEW_SIGNAL', 'SIGNAL_GENERATED', 'SIGNAL_UPDATED')
+               OR public.signal_quality_allows(s.id))
             AND (e.actor_user_id = n.user_id OR
               (e.actor_user_id IS NULL AND e.event_type NOT IN ('ENTRY_MARKED_AS_ENTERED', 'TRADE_CLOSED')))
           ORDER BY n.created_at DESC LIMIT 100`,
@@ -30,7 +32,10 @@ export async function GET() {
         `SELECT COUNT(*)::TEXT AS count
            FROM public.user_signal_notifications n
            JOIN public.signal_events e ON e.id = n.event_id
+           JOIN public.market_signals s ON s.id = n.signal_id
           WHERE n.user_id = $1 AND n.read_at IS NULL
+            AND (e.event_type NOT IN ('NEW_SIGNAL', 'SIGNAL_GENERATED', 'SIGNAL_UPDATED')
+              OR public.signal_quality_allows(s.id))
             AND (e.actor_user_id = n.user_id OR
               (e.actor_user_id IS NULL AND e.event_type NOT IN ('ENTRY_MARKED_AS_ENTERED', 'TRADE_CLOSED')))`,
         [user.id],

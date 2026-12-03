@@ -93,6 +93,7 @@ async function archiveKlines(symbol: string, interval: '5m' | '15m', endTimeMs: 
 
 async function publicKlines(symbol: string, interval: '5m' | '15m', endTimeMs: number) {
   const endpoints = [
+    'https://fapi.binance.com/fapi/v1/klines',
     'https://api.binance.com/api/v3/klines',
     'https://data-api.binance.vision/api/v3/klines',
   ];
@@ -103,8 +104,9 @@ async function publicKlines(symbol: string, interval: '5m' | '15m', endTimeMs: n
     url.searchParams.set('symbol', symbol);
     url.searchParams.set('interval', interval);
     url.searchParams.set('endTime', String(endTimeMs));
-    url.searchParams.set('limit', '300');
-    const response = await fetch(url, { headers: { Accept: 'application/json' }, redirect: 'error' });
+    url.searchParams.set('limit', '500');
+    const response = await fetch(url, { headers: { Accept: 'application/json' }, redirect: 'error' }).catch(() => null);
+    if (!response) continue;
     lastStatus = response.status;
     if (response.ok) {
       raw = await response.json();
@@ -143,7 +145,7 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: 'Invalid reconstruction limit.' }, { status: 422, headers: noStore });
     }
-    const boundedLimit = Math.min(parsed.data.limit, 25);
+    const boundedLimit = Math.min(parsed.data.limit, 200);
     const result = await query<{
       snapshot_id: string;
       symbol: string;
@@ -204,7 +206,14 @@ export async function POST(request: NextRequest) {
         const emaDirection = ema9 !== null && ema20 !== null
           ? ema9 > ema20 ? 'BULLISH' : ema9 < ema20 ? 'BEARISH' : 'MIXED'
           : 'UNAVAILABLE';
-        const quoteVolume = symbolCandles.slice(-24).reduce((sum, candle) => sum + candle.quoteVolume, 0);
+        const dayCandles = interval === '5m' ? 288 : 96;
+        const quoteVolume = symbolCandles.slice(-dayCandles).reduce((sum, candle) => sum + candle.quoteVolume, 0);
+        const volWindow = symbolCandles.slice(-21);
+        const latestVol = volWindow.at(-1)?.volume ?? null;
+        const avgVol = volWindow.length > 1
+          ? volWindow.slice(0, -1).reduce((sum, c) => sum + c.volume, 0) / (volWindow.length - 1)
+          : null;
+        const relVol = latestVol !== null && avgVol !== null && avgVol > 0 ? latestVol / avgVol : null;
         const highs = symbolCandles.slice(-20).map((candle) => candle.high);
         const lows = symbolCandles.slice(-20).map((candle) => candle.low);
         const indicatorSnapshot = {
@@ -218,11 +227,13 @@ export async function POST(request: NextRequest) {
             emaDirection,
             btcRegime,
             btcDirection: btcRegime,
+            ...(relVol !== null ? { relativeVolume: relVol } : {}),
           },
         };
         const volumeSnapshot = {
           ...(row.volume_snapshot ?? {}),
           quoteVolume24h: quoteVolume,
+          ...(relVol !== null ? { relativeVolume: relVol } : {}),
           quoteVolumeSource: 'BINANCE_PUBLIC_CLOSED_KLINES',
           observedAt: endTimeMs,
         };

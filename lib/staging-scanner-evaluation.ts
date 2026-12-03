@@ -164,7 +164,8 @@ export async function evaluateStagingScanner(options: EvaluationOptions) {
       const candles = validated.get(symbol)!;
       const candidate = standard?.candidates.find(item => item.symbol === symbol);
       const setup = quote.volume >= highRisk.minimumQuoteVolume
-        ? analyzeHighRiskScalpingSetup({ symbol, timeframe: '5m', candles, price: quote.price, btcDirection, settings: highRisk, now: evaluatedAt })
+        ? analyzeHighRiskScalpingSetup({ symbol, timeframe: '5m', candles, price: quote.price,
+          quoteVolume24h: quote.volume, btcDirection, settings: highRisk, now: evaluatedAt })
         : null;
       return { symbol, candleCloseAt: new Date(candles.at(-1)!.closeTime).toISOString(),
         standard: standard && { status: candidate?.status === 'READY' && candidate.setup ? 'QUALIFIED' : 'WAIT',

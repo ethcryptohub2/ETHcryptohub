@@ -26,6 +26,7 @@ import {
   calculateSupertrend,
   type MarketCandle,
 } from '../smartexit/apps/api/src/services/market-scanner';
+import { attachSignalToQualityDecision, evaluateSharedSignalApproval } from './signal-quality-gate';
 
 export { SCALPING_TIMEFRAMES } from './high-risk-scalping-types';
 export type {
@@ -192,6 +193,7 @@ export function analyzeHighRiskScalpingSetup(input: {
   timeframe: ScalpingTimeframe;
   candles: MarketCandle[];
   price: number;
+  quoteVolume24h: number | null;
   btcDirection: ScalpingSetup['context']['btcDirection'];
   settings: HighRiskScalpingSettings;
   now?: number;
@@ -235,6 +237,8 @@ export function analyzeHighRiskScalpingSetup(input: {
       context: {
         rsi: analysis.rsi,
         relativeVolume: analysis.relativeVolume,
+        quoteVolume24h: input.quoteVolume24h,
+        atr: analysis.atr,
         ema9: analysis.ema9,
         ema20: analysis.ema20,
         vwap: analysis.vwap,
@@ -242,6 +246,7 @@ export function analyzeHighRiskScalpingSetup(input: {
         supertrend: analysis.supertrend,
         btcDirection: input.btcDirection,
         breakoutLevel: analysis.breakoutLevel,
+        structureAligned: analysis.breakout,
         warning: 'HIGH RISK · informational only; no order is placed.',
       },
     };
@@ -327,16 +332,40 @@ export async function insertHighRiskSignal(
   settings: HighRiskScalpingSettings,
 ) {
   const { symbol, timeframe } = setup;
+  const qualityKey = `HIGH_RISK:${setup.signalKey}`;
+  const quality = await evaluateSharedSignalApproval(client, {
+    signalKey: qualityKey,
+    scannerType: 'HIGH_RISK',
+    symbol,
+    side: setup.side,
+    timeframe,
+    generatedAtMs: Date.parse(setup.lastCandleCloseAt),
+    evaluatedAtMs: Date.now(),
+    entryPrice: setup.entryPrice,
+    stopLoss: setup.stop,
+    tp3: setup.tp3 ?? setup.tp2,
+    setupScore: setup.score,
+    quoteVolume24h: setup.context.quoteVolume24h,
+    relativeVolume: setup.context.relativeVolume,
+    atr: setup.context.atr,
+    supertrend: setup.context.supertrend,
+    emaDirection: setup.context.ema9 > setup.context.ema20 ? 'BULLISH' : 'BEARISH',
+    btcRegime: setup.context.btcDirection,
+    structureAligned: setup.context.structureAligned,
+    duplicate: false,
+    inputSnapshot: setup,
+  });
+  if (!quality.effectiveApproved) return null;
   const central = await client.query<{ id: string }>(
     `INSERT INTO public.market_signals (
        signal_key, scanner_type, exchange, strategy_name, symbol, timeframe, side, setup_score,
        entry_price, entry_zone_low, entry_zone_high, initial_stop, tp1, tp2, tp3,
        latest_price, last_candle_close_at, candle_open_at, expires_at, entry_expires_at, entry_status,
-       research_snapshot, source_metadata
+       research_snapshot, source_metadata, quality_decision_id, quality_score, quality_approved
      ) VALUES ($1, 'HIGH_RISK', 'BINANCE', 'HIGH_RISK_SCALPING', $2, $3, $4, $5,
                $6, $7, $8, $9, $10, $11, $19, $12, $18, $13,
                NOW() + ($14 * INTERVAL '1 minute'),
-               NOW() + ($15 * INTERVAL '1 minute'), 'OPEN', $16::JSONB, $17::JSONB)
+               NOW() + ($15 * INTERVAL '1 minute'), 'OPEN', $16::JSONB, $17::JSONB, $20, $21, $22)
      ON CONFLICT DO NOTHING RETURNING id::text`,
     [
       `HIGH_RISK:${setup.signalKey}`, symbol, timeframe, setup.side, setup.score,
@@ -347,10 +376,14 @@ export async function insertHighRiskSignal(
       JSON.stringify({ priceSource: 'BINANCE_USDM_TICKER_LAST_PRICE', market: 'USD-M_PERPETUAL' }),
       setup.lastCandleCloseAt,
       setup.tp3 ?? null,
+      quality.decisionId,
+      quality.score,
+      quality.effectiveApproved,
     ],
   );
   if (!central.rowCount) return null;
   const centralId = central.rows[0]!.id;
+  await attachSignalToQualityDecision(client, quality.decisionId, centralId);
   const legacy = await client.query<{ id: string }>(
     `INSERT INTO public.high_risk_scalping_signals (
        signal_key, symbol, timeframe, side, setup_score, entry_price,
@@ -459,6 +492,7 @@ export async function runHighRiskScalpingScan(
           timeframe,
           candles,
           price: market.lastPrice,
+          quoteVolume24h: market.quoteVolume24h,
           btcDirection,
           settings,
           now,
@@ -540,6 +574,7 @@ export async function listHighRiskScalpingSignals(userId: number) {
        FROM public.market_signals s
        LEFT JOIN public.signal_user_entries e ON e.signal_id = s.id AND e.user_id = $1
       WHERE s.scanner_type = 'HIGH_RISK'
+        AND (e.status IS NOT NULL OR public.signal_quality_allows(s.id))
       ORDER BY s.generated_at DESC, s.id DESC LIMIT 200`,
     [userId],
   );
@@ -590,6 +625,7 @@ export async function markScalpingSignalEntered(userId: number, signalId: string
           AND generated_at <= NOW()
           AND entry_expires_at > NOW()
           AND expires_at > NOW()
+          AND public.signal_quality_allows(id)
           AND EXISTS (
             SELECT 1 FROM public.high_risk_scalping_settings AS settings
              WHERE settings.singleton = TRUE AND settings.enabled

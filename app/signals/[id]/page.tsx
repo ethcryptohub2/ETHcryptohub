@@ -50,7 +50,9 @@ export default async function SignalDetailPage({ params }: { params: Promise<{ i
   const result = await query<SignalDetail>(
     `SELECT id, symbol, timeframe, side, setup_score, entry_price, entry_zone_low, entry_zone_high,
             initial_stop, tp1, tp2, tp3, latest_price, generated_at, expires_at, status
-       FROM public.market_signals WHERE id = $1`,
+       FROM public.market_signals s
+      WHERE s.id = $1
+        AND (s.status NOT IN ('ACTIVE', 'TP1_HIT', 'TP2_HIT') OR public.signal_quality_allows(s.id))`,
     [id],
   );
   const signal = result.rows[0];

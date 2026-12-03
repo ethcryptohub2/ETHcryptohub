@@ -37,9 +37,11 @@ export async function claimNextSquareJob(workerId: string): Promise<ClaimedSquar
       `WITH claim AS (
          SELECT q.id
            FROM public.square_post_queue q
+           JOIN public.square_signal_events event ON event.id = q.signal_event_id
           WHERE q.status IN ('PENDING','SCHEDULED','RETRY_SCHEDULED')
             AND q.next_attempt_at <= NOW()
             AND (q.lease_until IS NULL OR q.lease_until <= NOW())
+            AND public.signal_quality_allows(event.signal_id)
             AND NOT EXISTS (
               SELECT 1
                 FROM public.square_post_queue prior_queue
@@ -108,6 +110,12 @@ export async function claimSpecificSquareJobForManualPublish(
               error_reason=NULL,
               updated_at=NOW()
         WHERE id=$1
+          AND EXISTS (
+            SELECT 1
+              FROM public.square_signal_events event
+             WHERE event.id = square_post_queue.signal_event_id
+               AND public.signal_quality_allows(event.signal_id)
+          )
           AND status NOT IN ('PUBLISHED','PROCESSING','UNKNOWN_SUBMISSION_OUTCOME')
         RETURNING id::TEXT AS id`,
       [queueId, workerId],

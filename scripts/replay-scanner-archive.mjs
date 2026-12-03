@@ -16,7 +16,9 @@ const allowedModules = new Set([
   'lib/binance-rate-limit.ts', 'lib/candle-cache.ts',
   'smartexit/apps/api/src/services/market-scanner.ts', 'smartexit/apps/api/src/services/binance-futures-markets.ts',
 ]);
-const disabledImports = new Set(['lib/db', 'lib/notifications', 'lib/signal-lifecycle', 'lib/scanner-coins']);
+const disabledImports = new Set([
+  'lib/db', 'lib/notifications', 'lib/signal-lifecycle', 'lib/scanner-coins', 'lib/signal-quality-gate',
+]);
 
 function loadReviewedModules() {
   const cache = new Map();

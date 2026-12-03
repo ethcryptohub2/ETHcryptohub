@@ -1,0 +1,543 @@
+{
+  "generatedAt": "2026-12-02T09:34:18.663Z",
+  "source": "Staging PostgreSQL plus persisted Binance Demo reconciliation evidence",
+  "limitations": [
+    "MFE and MAE are not stored for historical executions; they cannot be reconstructed without complete chronological mark-price candles.",
+    "Unmatched exchange rows are reported but are not guessed into financial fields.",
+    "This audit does not treat TP milestone timestamps as exchange fills unless matching venue evidence exists."
+  ],
+  "headline": {
+    "closedWithVerifiedNetPnl": 325,
+    "wins": 85,
+    "losses": 240,
+    "winRate": 0.26153846153846155,
+    "profitFactor": 0.3641430290963128,
+    "expectancy": -0.66179161,
+    "netPnl": -215.08227354
+  },
+  "signals": [
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "LONG",
+      "status": "AMBIGUOUS",
+      "entry_status": "OPEN",
+      "count": 39,
+      "average_score": 99.15
+    },
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "LONG",
+      "status": "COMPLETED",
+      "entry_status": "ENTERED",
+      "count": 2,
+      "average_score": 100
+    },
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "LONG",
+      "status": "ENTRY_INVALIDATED",
+      "entry_status": "INVALIDATED",
+      "count": 1,
+      "average_score": 89
+    },
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "LONG",
+      "status": "EXPIRED",
+      "entry_status": "ENTERED",
+      "count": 35,
+      "average_score": 99.37
+    },
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "LONG",
+      "status": "MISSED",
+      "entry_status": "MISSED",
+      "count": 1346,
+      "average_score": 97.97
+    },
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "LONG",
+      "status": "STOP_LOSS_HIT",
+      "entry_status": "ENTERED",
+      "count": 8,
+      "average_score": 98.63
+    },
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "SHORT",
+      "status": "ACTIVE",
+      "entry_status": "OPEN",
+      "count": 8,
+      "average_score": 93.13
+    },
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "SHORT",
+      "status": "AMBIGUOUS",
+      "entry_status": "OPEN",
+      "count": 176,
+      "average_score": 95.75
+    },
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "SHORT",
+      "status": "ENTRY_INVALIDATED",
+      "entry_status": "INVALIDATED",
+      "count": 1,
+      "average_score": 100
+    },
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "SHORT",
+      "status": "EXPIRED",
+      "entry_status": "ENTERED",
+      "count": 62,
+      "average_score": 94.32
+    },
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "SHORT",
+      "status": "MISSED",
+      "entry_status": "MISSED",
+      "count": 1499,
+      "average_score": 96.36
+    },
+    {
+      "scanner_type": "HIGH_RISK",
+      "side": "SHORT",
+      "status": "STOP_LOSS_HIT",
+      "entry_status": "ENTERED",
+      "count": 4,
+      "average_score": 91.75
+    },
+    {
+      "scanner_type": "STANDARD",
+      "side": "LONG",
+      "status": "ACTIVE",
+      "entry_status": "OPEN",
+      "count": 4,
+      "average_score": 98.25
+    },
+    {
+      "scanner_type": "STANDARD",
+      "side": "LONG",
+      "status": "AMBIGUOUS",
+      "entry_status": "ENTERED",
+      "count": 1,
+      "average_score": 100
+    },
+    {
+      "scanner_type": "STANDARD",
+      "side": "LONG",
+      "status": "ENTRY_INVALIDATED",
+      "entry_status": "INVALIDATED",
+      "count": 2,
+      "average_score": 97.5
+    },
+    {
+      "scanner_type": "STANDARD",
+      "side": "LONG",
+      "status": "EXPIRED",
+      "entry_status": "ENTERED",
+      "count": 32,
+      "average_score": 99.44
+    },
+    {
+      "scanner_type": "STANDARD",
+      "side": "LONG",
+      "status": "MISSED",
+      "entry_status": "MISSED",
+      "count": 881,
+      "average_score": 99.13
+    },
+    {
+      "scanner_type": "STANDARD",
+      "side": "LONG",
+      "status": "STOP_LOSS_HIT",
+      "entry_status": "ENTERED",
+      "count": 3,
+      "average_score": 99.67
+    },
+    {
+      "scanner_type": "STANDARD",
+      "side": "SHORT",
+      "status": "ACTIVE",
+      "entry_status": "OPEN",
+      "count": 1,
+      "average_score": 99
+    },
+    {
+      "scanner_type": "STANDARD",
+      "side": "SHORT",
+      "status": "ENTRY_INVALIDATED",
+      "entry_status": "INVALIDATED",
+      "count": 4,
+      "average_score": 98.75
+    },
+    {
+      "scanner_type": "STANDARD",
+      "side": "SHORT",
+      "status": "EXPIRED",
+      "entry_status": "ENTERED",
+      "count": 35,
+      "average_score": 99.23
+    },
+    {
+      "scanner_type": "STANDARD",
+      "side": "SHORT",
+      "status": "MISSED",
+      "entry_status": "MISSED",
+      "count": 891,
+      "average_score": 98.63
+    },
+    {
+      "scanner_type": "STANDARD",
+      "side": "SHORT",
+      "status": "STOP_LOSS_HIT",
+      "entry_status": "ENTERED",
+      "count": 2,
+      "average_score": 99.5
+    }
+  ],
+  "executions": [
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "LONG",
+      "execution_status": "CLOSED",
+      "exit_reason": "MANUAL_CLOSE",
+      "count": 8,
+      "wins": 0,
+      "losses": 8,
+      "net_pnl": -2.2279306,
+      "commissions": 1.41705162,
+      "funding": 0
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "LONG",
+      "execution_status": "CLOSED",
+      "exit_reason": "MISSING",
+      "count": 469,
+      "wins": 0,
+      "losses": 0,
+      "net_pnl": 0,
+      "commissions": 21.83220545,
+      "funding": 0
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "LONG",
+      "execution_status": "CLOSED",
+      "exit_reason": "STOP_LOSS",
+      "count": 2,
+      "wins": 0,
+      "losses": 2,
+      "net_pnl": -3.54013179,
+      "commissions": 0.69242179,
+      "funding": 0
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "LONG",
+      "execution_status": "CLOSED",
+      "exit_reason": "TAKE_PROFIT_3",
+      "count": 1,
+      "wins": 1,
+      "losses": 0,
+      "net_pnl": 2.40232069,
+      "commissions": 0.10142485,
+      "funding": -0.08267645
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "LONG",
+      "execution_status": "FAILED",
+      "exit_reason": "MISSING",
+      "count": 59,
+      "wins": 0,
+      "losses": 0,
+      "net_pnl": 0,
+      "commissions": 0,
+      "funding": 0
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "SHORT",
+      "execution_status": "CLOSED",
+      "exit_reason": "MANUAL_CLOSE",
+      "count": 128,
+      "wins": 1,
+      "losses": 127,
+      "net_pnl": -84.38219961,
+      "commissions": 59.63305263,
+      "funding": 0.12819548
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "SHORT",
+      "execution_status": "CLOSED",
+      "exit_reason": "MISSING",
+      "count": 60,
+      "wins": 0,
+      "losses": 0,
+      "net_pnl": 0,
+      "commissions": 2.84212611,
+      "funding": -0.00009463
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "SHORT",
+      "execution_status": "CLOSED",
+      "exit_reason": "STOP_LOSS",
+      "count": 59,
+      "wins": 0,
+      "losses": 59,
+      "net_pnl": -182.34668997,
+      "commissions": 94.78660921,
+      "funding": -4.08063776
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "SHORT",
+      "execution_status": "CLOSED",
+      "exit_reason": "TAKE_PROFIT_3",
+      "count": 43,
+      "wins": 32,
+      "losses": 11,
+      "net_pnl": 46.35157319,
+      "commissions": 73.33507814,
+      "funding": -0.14278166
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "SHORT",
+      "execution_status": "CLOSED",
+      "exit_reason": "TRAILING_STOP",
+      "count": 82,
+      "wins": 51,
+      "losses": 31,
+      "net_pnl": 23.00190118,
+      "commissions": 63.12947875,
+      "funding": -0.83964512
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "SHORT",
+      "execution_status": "FAILED",
+      "exit_reason": "MISSING",
+      "count": 61,
+      "wins": 0,
+      "losses": 0,
+      "net_pnl": 0,
+      "commissions": 0,
+      "funding": 0
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "SHORT",
+      "execution_status": "PROTECTED",
+      "exit_reason": "MISSING",
+      "count": 22,
+      "wins": 0,
+      "losses": 0,
+      "net_pnl": 0,
+      "commissions": 1.04772637,
+      "funding": 0.01677062
+    },
+    {
+      "strategy": "HIGH_RISK_SCALPING",
+      "side": "SHORT",
+      "execution_status": "PROTECTION_FAILED",
+      "exit_reason": "MISSING",
+      "count": 2,
+      "wins": 0,
+      "losses": 0,
+      "net_pnl": 0,
+      "commissions": 0,
+      "funding": 0
+    },
+    {
+      "strategy": "STANDARD",
+      "side": "LONG",
+      "execution_status": "CLOSED",
+      "exit_reason": "MISSING",
+      "count": 5,
+      "wins": 0,
+      "losses": 0,
+      "net_pnl": 0,
+      "commissions": 0.22878999,
+      "funding": 0
+    },
+    {
+      "strategy": "STANDARD",
+      "side": "LONG",
+      "execution_status": "CLOSED",
+      "exit_reason": "STOP_LOSS",
+      "count": 1,
+      "wins": 0,
+      "losses": 1,
+      "net_pnl": -5.00183918,
+      "commissions": 3.91599918,
+      "funding": 0
+    },
+    {
+      "strategy": "STANDARD",
+      "side": "LONG",
+      "execution_status": "CLOSED",
+      "exit_reason": "TRAILING_STOP",
+      "count": 1,
+      "wins": 0,
+      "losses": 1,
+      "net_pnl": -9.33927745,
+      "commissions": 9.83933415,
+      "funding": 0.1489967
+    },
+    {
+      "strategy": "STANDARD",
+      "side": "LONG",
+      "execution_status": "FAILED",
+      "exit_reason": "MISSING",
+      "count": 2,
+      "wins": 0,
+      "losses": 0,
+      "net_pnl": 0,
+      "commissions": 0,
+      "funding": 0
+    },
+    {
+      "strategy": "STANDARD",
+      "side": "SHORT",
+      "execution_status": "CLOSED",
+      "exit_reason": "MISSING",
+      "count": 2,
+      "wins": 0,
+      "losses": 0,
+      "net_pnl": 0,
+      "commissions": 0.08816462,
+      "funding": 0
+    }
+  ],
+  "reconciliation": [
+    {
+      "record_type": "INCOME_COMMISSION",
+      "count": 2099,
+      "unmatched": 2098,
+      "amount": -139.87727623
+    },
+    {
+      "record_type": "INCOME_FUNDING_FEE",
+      "count": 300,
+      "unmatched": 165,
+      "amount": -2.7923755
+    },
+    {
+      "record_type": "INCOME_REALIZED_PNL",
+      "count": 1012,
+      "unmatched": 1012,
+      "amount": -74.74560429
+    },
+    {
+      "record_type": "ORDER",
+      "count": 1266,
+      "unmatched": 1266,
+      "amount": 0
+    },
+    {
+      "record_type": "TRADE_FILL",
+      "count": 2203,
+      "unmatched": 1009,
+      "amount": -72.12152429
+    }
+  ],
+  "protectionFailures": [
+    {
+      "id": "1406",
+      "signal_id": "12598",
+      "symbol": "GLMUSDT",
+      "side": "SHORT",
+      "strategy": "HIGH_RISK_SCALPING",
+      "execution_status": "PROTECTION_FAILED",
+      "protection_status": "FAILED",
+      "error_code": null,
+      "error_message": "Entry order outcome is unknown. The system did not retry; check Binance order history before taking action.",
+      "created_at": "2026-12-02T08:15:12.179Z",
+      "updated_at": "2026-12-02T08:15:18.888Z",
+      "sl_order_id": null,
+      "tp_order_id": null,
+      "trailing_order_id": null,
+      "sl_client_algo_id": "ehs3af14da825f046de8d997ee5f1d67da0",
+      "tp_client_algo_id": "eht45e7bdcbe87b4d68bb89aa2189eda627",
+      "trailing_client_algo_id": "etrf3a74a16bf08463985e5ad921ca5b6df"
+    },
+    {
+      "id": "1407",
+      "signal_id": "12601",
+      "symbol": "BTCDOMUSDT",
+      "side": "SHORT",
+      "strategy": "HIGH_RISK_SCALPING",
+      "execution_status": "PROTECTION_FAILED",
+      "protection_status": "FAILED",
+      "error_code": null,
+      "error_message": "Entry order outcome is unknown. The system did not retry; check Binance order history before taking action.",
+      "created_at": "2026-12-02T08:20:11.853Z",
+      "updated_at": "2026-12-02T08:20:18.102Z",
+      "sl_order_id": null,
+      "tp_order_id": null,
+      "trailing_order_id": null,
+      "sl_client_algo_id": "ehse72f4f966a134325bb1eba7555ebb5ac",
+      "tp_client_algo_id": "ehtd348000a6a74410aa3568d132194524c",
+      "trailing_client_algo_id": "etrf6ef2567158540aaa58fe2ee49309a3f"
+    }
+  ],
+  "protectionEvidence": [
+    {
+      "execution_id": "1406",
+      "symbol": "GLMUSDT",
+      "record_type": null,
+      "exchange_id": null,
+      "order_id": null,
+      "client_order_id": null,
+      "trade_time": null,
+      "amount": null,
+      "matched_execution_id": null,
+      "order_status": null,
+      "exchange_side": null,
+      "position_side": null,
+      "exchange_realized_pnl": null,
+      "exchange_commission": null
+    },
+    {
+      "execution_id": "1407",
+      "symbol": "BTCDOMUSDT",
+      "record_type": null,
+      "exchange_id": null,
+      "order_id": null,
+      "client_order_id": null,
+      "trade_time": null,
+      "amount": null,
+      "matched_execution_id": null,
+      "order_status": null,
+      "exchange_side": null,
+      "position_side": null,
+      "exchange_realized_pnl": null,
+      "exchange_commission": null
+    }
+  ],
+  "missingFinancials": {
+    "closed": 861,
+    "missing_exit_reason": 536,
+    "missing_realized_pnl": 536,
+    "missing_commission": 0,
+    "missing_net_pnl": 536,
+    "missing_exit_fill": 536
+  },
+  "tpIntegrity": {
+    "tp3_count": 44,
+    "tp3_missing_tp1": 20,
+    "tp3_missing_tp2": 22,
+    "identical_tp1_tp2": 15,
+    "negative_tp3_net": 11
+  }
+}

@@ -596,6 +596,7 @@ async function executeCoordinatedV2Cycle(options: {
                   timeframe,
                   candles: assessed.candles,
                   price: mkt.lastPrice,
+                  quoteVolume24h: mkt.quoteVolume24h,
                   btcDirection,
                   settings: highRiskSettings,
                   now: Date.now(),

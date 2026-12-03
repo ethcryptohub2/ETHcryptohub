@@ -445,7 +445,8 @@ async function getSignal(signalId: string): Promise<Signal> {
     `SELECT id::TEXT, signal_key, scanner_type, symbol, side, entry_price::TEXT, initial_stop::TEXT,
             entry_zone_low::TEXT, entry_zone_high::TEXT, tp1::TEXT, tp2::TEXT, tp3::TEXT,
             generated_at, expires_at, status, entry_status
-       FROM public.market_signals WHERE id = $1`,
+       FROM public.market_signals
+      WHERE id = $1 AND public.signal_quality_allows(id)`,
     [signalId],
   );
   const signal = result.rows[0];
@@ -1916,6 +1917,7 @@ export async function processNewAutomaticTrades(signalIds: string[]) {
       `SELECT s.id::text
          FROM public.market_signals s
         WHERE s.status = 'ACTIVE'
+          AND public.signal_quality_allows(s.id)
           AND (s.entry_status = 'OPEN' OR s.entry_status IS NULL)
           AND s.generated_at > NOW() - INTERVAL '5 minutes'
           AND s.entry_expires_at > statement_timestamp()
@@ -1938,7 +1940,9 @@ export async function processNewAutomaticTrades(signalIds: string[]) {
   const telemetryEvents: DemoAutoTelemetryEntry[] = [];
   for (const signalId of candidateSignalIds) {
     const signal = await query<{ scanner_type: Signal['scanner_type']; symbol?: string; side?: string }>(
-      'SELECT scanner_type, symbol, side FROM public.market_signals WHERE id = $1',
+      `SELECT scanner_type, symbol, side FROM public.market_signals
+        WHERE id = $1 AND public.signal_quality_allows(id)
+          AND entry_expires_at > statement_timestamp() AND expires_at > statement_timestamp()`,
       [signalId],
     );
     const sigRow = signal.rows[0];
