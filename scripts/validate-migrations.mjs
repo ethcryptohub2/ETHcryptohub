@@ -47,6 +47,9 @@ export const EXPECTED_MIGRATIONS = [
   '202612020002_square_scheduler_and_manual_controls.sql',
   '202612020003_24h_data_retention_cleanup.sql',
   '202612020004_ai_provider_defaults_cleanup.sql',
+  '202612020005_signal_quality_supervisor.sql',
+  '202612020006_signal_quality_fail_closed.sql',
+  '202612030001_ai_advisory_agent_registry.sql',
 ];
 
 export const EXPECTED_VERIFICATION_FILES = EXPECTED_MIGRATIONS.map((name) => name);

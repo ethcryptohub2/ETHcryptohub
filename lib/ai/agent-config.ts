@@ -24,6 +24,8 @@ export const agentSchema = z.object({
     .max(Number.MAX_SAFE_INTEGER).nullable(),
   priority: z.number().int().min(1).max(100),
   enabled: z.boolean(),
+  scheduleIntervalSeconds: z.number().int().min(60).max(86400).default(900),
+  quotaDaily: z.number().int().min(0).max(10000).default(20),
 }).strict();
 
 export const agentUpdateSchema = agentSchema.extend({

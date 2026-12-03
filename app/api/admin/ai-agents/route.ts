@@ -26,6 +26,12 @@ export async function GET() {
         a.agent_role AS "agentRole",
         a.provider_id::text AS "providerId",
         a.priority, a.enabled,
+        COALESCE(a.schedule_interval_seconds,900) AS "scheduleIntervalSeconds",
+        COALESCE(a.quota_daily,20) AS "quotaDaily",
+        a.last_run_at::text AS "lastRunAt",
+        a.last_heartbeat_at::text AS "lastHeartbeatAt",
+        a.last_status AS "lastStatus",
+        a.last_error AS "lastError",
         p.provider_name AS "providerName",
         COALESCE(p.enabled, false) AS "providerEnabled"
       FROM public.ai_advisory_agents a
@@ -104,6 +110,8 @@ async function save(request: NextRequest, update: boolean) {
         data.priority,
         data.enabled,
         admin.id,
+        data.scheduleIntervalSeconds,
+        data.quotaDaily,
       ];
 
       const result = update
@@ -112,14 +120,17 @@ async function save(request: NextRequest, update: boolean) {
           SET agent_name=$1, agent_role=$2,
               provider_id=$3, priority=$4,
               enabled=$5, updated_by=$6,
+              schedule_interval_seconds=$7,
+              quota_daily=$8,
               updated_at=NOW()
-          WHERE id=$7 RETURNING *
+          WHERE id=$9 RETURNING *
         `, [...values, id])
         : await db.query(`
           INSERT INTO public.ai_advisory_agents
             (agent_name, agent_role, provider_id,
-             priority, enabled, created_by, updated_by)
-          VALUES ($1,$2,$3,$4,$5,$6,$6)
+             priority, enabled, created_by, updated_by,
+             schedule_interval_seconds, quota_daily)
+          VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8)
           RETURNING *
         `, values);
 

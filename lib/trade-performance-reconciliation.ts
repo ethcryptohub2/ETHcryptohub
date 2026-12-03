@@ -718,6 +718,13 @@ export async function reconcileBinanceDemoReporting(options: {
 
                   verifiedExitOrders.set(actualId, protection.reason);
                 }
+                if (protection.clientId) {
+                  const existingReason = verifiedExitOrders.get(protection.clientId);
+                  if (existingReason && existingReason !== protection.reason) {
+                    throw new Error('Conflicting protection client identity');
+                  }
+                  verifiedExitOrders.set(protection.clientId, protection.reason);
+                }
               } catch {
                 throw new Error('One or more Algo orders could not be verified.');
               }
@@ -772,15 +779,15 @@ export async function reconcileBinanceDemoReporting(options: {
         const exitSide = exec.side === 'LONG' ? 'SELL' : 'BUY';
 
         // A. Match entry trade fills:
-        const entryFills = await query<{ id: string; amount: string; raw_payload: Record<string, unknown> }>(
-          `SELECT id::TEXT, amount::TEXT, raw_payload
+        const entryFills = await query<{ id: string; exchange_id: string; amount: string; raw_payload: Record<string, unknown> }>(
+          `SELECT id::TEXT, exchange_id::TEXT, amount::TEXT, raw_payload
              FROM public.binance_demo_reconciliation_records
             WHERE user_id = $1 AND symbol = $2 AND record_type = 'TRADE_FILL'
-              AND order_id = $3
-              AND raw_payload->>'side' = $4
-              AND (matched_execution_id IS NULL OR matched_execution_id::TEXT = $5::TEXT)
+              AND (order_id = $3 OR client_order_id = $4)
+              AND raw_payload->>'side' = $5
+              AND (matched_execution_id IS NULL OR matched_execution_id::TEXT = $6::TEXT)
             ORDER BY trade_time ASC`,
-          [user_id, symbol, exec.binance_order_id, entrySide, execId],
+          [user_id, symbol, exec.binance_order_id, exec.client_order_id, entrySide, execId],
         );
 
         let entryCommission = 0;
@@ -822,15 +829,26 @@ export async function reconcileBinanceDemoReporting(options: {
 
         if (exec.execution_status === 'CLOSED') {
           // Look for opposite side trade fills between entry time and close time + 5 minutes
-          const exitFills = await query<{ id: string; order_id: string; client_order_id?: string; raw_payload: Record<string, unknown> }>(
-            `SELECT id::TEXT, order_id, client_order_id, raw_payload
+          const exitFills = await query<{ id: string; exchange_id: string; order_id: string; client_order_id?: string; raw_payload: Record<string, unknown> }>(
+            `SELECT id::TEXT, exchange_id::TEXT, order_id, client_order_id, raw_payload
                FROM public.binance_demo_reconciliation_records
               WHERE user_id = $1 AND symbol = $2 AND record_type = 'TRADE_FILL'
                 AND raw_payload->>'side' = $3
                 AND (matched_execution_id IS NULL OR matched_execution_id::TEXT = $4::TEXT)
-                AND order_id = ANY($5::TEXT[])
+                AND (
+                  order_id = ANY($5::TEXT[])
+                  OR client_order_id = ANY($6::TEXT[])
+                )
               ORDER BY trade_time ASC`,
-            [user_id, symbol, exitSide, execId, Array.from(verifiedExitOrders.keys())],
+            [user_id, symbol, exitSide, execId,
+              Array.from(verifiedExitOrders.keys()),
+              [
+                exec.sl_client_algo_id,
+                exec.tp_client_algo_id,
+                exec.trailing_client_algo_id,
+                exec.exit_client_order_id,
+              ].filter((value): value is string => Boolean(value)),
+            ],
           );
 
           if (exitFills.rows.length > 0) {
@@ -858,7 +876,9 @@ export async function reconcileBinanceDemoReporting(options: {
 
               // Check if orderId or clientOrderId matches any protection order
               const fOrderId = String(fill.order_id);
-              const verifiedReason = verifiedExitOrders.get(fOrderId);
+              const verifiedReason =
+                verifiedExitOrders.get(fOrderId) ??
+                (fill.client_order_id ? verifiedExitOrders.get(fill.client_order_id) : undefined);
               if (!verifiedReason) {
                 throw new Error('Exit fill lacks verified order identity');
               }
@@ -878,6 +898,53 @@ export async function reconcileBinanceDemoReporting(options: {
           }
 
           // Income must not substitute for exact exchange fills.
+        }
+
+        const matchedFillIds = await query<{ exchange_id: string }>(
+          `SELECT exchange_id::TEXT
+             FROM public.binance_demo_reconciliation_records
+            WHERE user_id = $1 AND symbol = $2
+              AND record_type = 'TRADE_FILL'
+              AND matched_execution_id::TEXT = $3::TEXT
+            ORDER BY trade_time ASC`,
+          [user_id, symbol, execId],
+        );
+        const exactTradeIds = matchedFillIds.rows
+          .map((fill) => fill.exchange_id)
+          .filter((value, index, values) => /^[1-9]\d*$/.test(value) && values.indexOf(value) === index);
+
+        if (exactTradeIds.length > 0) {
+          const exactIncome = await query<{
+            id: string;
+            record_type: 'INCOME_COMMISSION' | 'INCOME_REALIZED_PNL';
+            amount: string | null;
+            asset: string | null;
+          }>(
+            `SELECT id::TEXT, record_type, amount::TEXT, asset
+               FROM public.binance_demo_reconciliation_records
+              WHERE user_id = $1 AND symbol = $2
+                AND record_type IN ('INCOME_COMMISSION', 'INCOME_REALIZED_PNL')
+                AND order_id = ANY($3::TEXT[])
+                AND (matched_execution_id IS NULL OR matched_execution_id::TEXT = $4::TEXT)
+              ORDER BY trade_time ASC`,
+            [user_id, symbol, exactTradeIds, execId],
+          );
+
+          let exactRealizedPnl = 0;
+          let exactRealizedPnlRows = 0;
+          for (const income of exactIncome.rows) {
+            if (income.asset !== 'USDT' || income.amount === null || !Number.isFinite(Number(income.amount))) {
+              throw new Error('Invalid exact income evidence');
+            }
+            if (income.record_type === 'INCOME_REALIZED_PNL') {
+              exactRealizedPnl += Number(income.amount);
+              exactRealizedPnlRows++;
+            }
+            await claimReconciliationRecord(execId, income.id, query);
+          }
+          if (exactRealizedPnlRows > 0) {
+            grossRealizedPnl = exactRealizedPnl;
+          }
         }
 
         // Do not overwrite financials without attributable fills.
@@ -1152,7 +1219,7 @@ export async function reconcileBinanceDemoReporting(options: {
           committed = true;
           totalReconciled++;
 
-        } catch (executionError) {
+        } catch {
           syncError = 'One or more execution transactions failed.';
           console.warn('[TradePerformance] Execution reconciliation failed');
 

@@ -13,6 +13,12 @@ type Agent = {
   providerName?: string | null;
   priority: number;
   enabled: boolean;
+  scheduleIntervalSeconds: number;
+  quotaDaily: number;
+  lastRunAt?: string | null;
+  lastHeartbeatAt?: string | null;
+  lastStatus?: string | null;
+  lastError?: string | null;
 };
 
 const defaults: Agent = {
@@ -22,6 +28,8 @@ const defaults: Agent = {
   providerId: null,
   priority: 10,
   enabled: false,
+  scheduleIntervalSeconds: 900,
+  quotaDaily: 20,
 };
 
 export function AiAgentManagement({ providers }: {
@@ -78,6 +86,8 @@ export function AiAgentManagement({ providers }: {
           ? null : Number(form.providerId),
         priority: form.priority,
         enabled: form.enabled,
+        scheduleIntervalSeconds: form.scheduleIntervalSeconds,
+        quotaDaily: form.quotaDaily,
       };
 
       const result = await fetch('/api/admin/ai-agents', {
@@ -129,6 +139,9 @@ export function AiAgentManagement({ providers }: {
           <p>Provider: {agent.providerName ?? 'Offline'}</p>
           <p>Configuration: {agent.enabled ? 'Enabled' : 'Disabled'}</p>
           <p>Runtime: Not connected</p>
+          {agent.lastHeartbeatAt && <p>Heartbeat: {agent.lastHeartbeatAt}</p>}
+          {agent.lastRunAt && <p>Last run: {agent.lastRunAt}</p>}
+          {agent.lastStatus && <p>Status: {agent.lastStatus}</p>}
           <button type="button" onClick={() => setForm(agent)}>
             Edit Agent
           </button>
@@ -205,6 +218,24 @@ export function AiAgentManagement({ providers }: {
               value={form.priority}
               onChange={e => setForm({
                 ...form, priority: Number(e.target.value),
+              })} />
+          </label>
+
+          <label>
+            Advisory interval (seconds)
+            <input type="number" min={60} max={86400}
+              value={form.scheduleIntervalSeconds}
+              onChange={e => setForm({
+                ...form, scheduleIntervalSeconds: Number(e.target.value),
+              })} />
+          </label>
+
+          <label>
+            Daily advisory quota
+            <input type="number" min={0} max={10000}
+              value={form.quotaDaily}
+              onChange={e => setForm({
+                ...form, quotaDaily: Number(e.target.value),
               })} />
           </label>
 
