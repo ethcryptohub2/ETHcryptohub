@@ -79,6 +79,10 @@ type DiscoveredModel = {
   contextLimit: number | null;
   outputLimit: number | null;
   costStatus: 'FREE' | 'PAID' | 'UNKNOWN' | 'PREVIEW' | 'DEPRECATED';
+  billing?: {
+    paygEnabled: boolean | null;
+    subscriptionCoverage: 'INCLUDED' | 'NOT_INCLUDED' | 'UNKNOWN';
+  };
   pricing: Record<string, unknown> | null;
   deprecated: boolean;
   preview: boolean;
@@ -556,20 +560,30 @@ function ProviderForm({ initial, onSave, onCancel, saving }: {
               >
                 <option value="">Select a discovered model</option>
                 {filteredModels.map((model) => {
+                  const subscriptionIncluded = model.billing?.subscriptionCoverage === 'INCLUDED';
                   const executable =
-                    model.costStatus === 'FREE' &&
-                    form.monthlyCostLimitUsd === 0;
+                    form.monthlyCostLimitUsd === 0 &&
+                    (model.costStatus === 'FREE' ||
+                      (subscriptionIncluded && form.isFreeTier));
+                  const statusLabel = model.billing?.subscriptionCoverage === 'UNKNOWN'
+                    ? `${model.billing.paygEnabled === true ? 'PAYG enabled' : model.billing.paygEnabled === false ? 'PAYG disabled' : 'PAYG status unknown'}; subscription coverage unverified`
+                    : model.costStatus;
                   return (
                     <option
                       key={model.id}
                       value={model.id}
                       disabled={!executable}
                     >
-                      {model.name} ({model.id}) — {model.costStatus}{executable ? '' : ' — blocked under zero-cost policy'}
+                      {model.name} ({model.id}) — {statusLabel}{executable ? '' : ' — blocked under zero-cost policy'}
                     </option>
                   );
                 })}
               </select>
+              {form.providerType === 'NARAROUTER' && (
+                <span style={{ color: '#d97706', fontSize: 11 }}>
+                  Listed token rates describe pay-as-you-go pricing, not account subscription coverage. Models remain blocked until Free-plan inclusion is verified.
+                </span>
+              )}
               {selectedModelUnavailable && (
                 <span style={{ color: '#dc2626', fontSize: 11 }}>
                   Warning: selected model is unavailable in the latest catalog. It has not been changed automatically.

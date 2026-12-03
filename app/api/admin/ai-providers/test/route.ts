@@ -55,6 +55,15 @@ function formatProviderFailureMessage(kind: string, httpStatus?: number): string
   if (kind === 'RATE_LIMIT' || httpStatus === 429) {
     return 'Provider rate limit exceeded (HTTP 429). Retry after cooldown.';
   }
+  if (kind === 'CREDITS_EXHAUSTED' || httpStatus === 402) {
+    return 'Provider credits are exhausted (HTTP 402). The provider is paused for cooldown; check its available balance before retrying.';
+  }
+  if (kind === 'AUTHENTICATION' || httpStatus === 401) {
+    return 'Provider authentication failed (HTTP 401 Unauthorized). Check API key.';
+  }
+  if (kind === 'ACCESS_DENIED' || httpStatus === 403) {
+    return 'Provider access denied (HTTP 403 Forbidden). Check model permissions, account policy, or billing.';
+  }
   if (kind === 'NETWORK') {
     return 'Network connection to provider endpoint failed.';
   }
@@ -63,12 +72,6 @@ function formatProviderFailureMessage(kind: string, httpStatus?: number): string
   }
   if (httpStatus === 400) {
     return 'Provider rejected request (HTTP 400 Bad Request). Verify model name and settings.';
-  }
-  if (httpStatus === 401) {
-    return 'Provider authentication failed (HTTP 401 Unauthorized). Check API key.';
-  }
-  if (httpStatus === 403) {
-    return 'Provider access denied (HTTP 403 Forbidden). Check API key permissions or billing.';
   }
   if (httpStatus === 404) {
     return 'Provider endpoint or model not found (HTTP 404). Check API Base URL and model name.';

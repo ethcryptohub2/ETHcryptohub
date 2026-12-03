@@ -12,7 +12,7 @@ export function isAiDispatchAllowed(input: {
   estimatedRequestCostUsd: number;
   freeEligibilityVerified: boolean;
   freeUseAuthorized: boolean;
-  paidCallsAuthorized?: boolean;
+  paidCallsAuthorized: boolean;
 }): boolean {
   const { settings } = input;
   if (!settings || !input.environmentEnabled ||
@@ -33,7 +33,7 @@ export function isAiDispatchAllowed(input: {
       input.freeUseAuthorized;
   }
 
-  if (input.paidCallsAuthorized === false) {
+  if (!input.paidCallsAuthorized) {
     return false;
   }
 

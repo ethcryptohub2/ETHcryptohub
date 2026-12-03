@@ -5,6 +5,25 @@ export type BudgetReservationResult =
   | { ok: true; periodHour: Date }
   | { ok: false; status: string; message: string; httpStatus: number };
 
+export function providerFailureCooldownMs(errorCode: string | null): number {
+  if (!errorCode) return 0;
+  if (errorCode.startsWith('CREDITS_EXHAUSTED') ||
+      errorCode.startsWith('RATE_LIMIT')) {
+    return 60 * 60 * 1000;
+  }
+  if (errorCode.startsWith('AUTHENTICATION') ||
+      errorCode.startsWith('ACCESS_DENIED')) {
+    return 15 * 60 * 1000;
+  }
+  if (errorCode.startsWith('NETWORK') ||
+      errorCode.startsWith('TIMEOUT') ||
+      errorCode.startsWith('INVALID_OUTPUT') ||
+      errorCode.startsWith('PROVIDER')) {
+    return 60 * 1000;
+  }
+  return 0;
+}
+
 export async function reserveProviderBudgetDetailed(
   providerId: number,
   raw: string,
@@ -75,6 +94,35 @@ export async function reserveProviderBudgetDetailed(
     if (!settings) {
       await db.query('ROLLBACK');
       return { ok: false, status: 'DISPATCH_BLOCKED', message: 'Global AI supervisor settings are unavailable.', httpStatus: 503 };
+    }
+
+    const recentFailure = await db.query<{
+      last_error: string | null;
+      last_error_at: Date | string | null;
+    }>(
+      `SELECT last_error, last_error_at
+         FROM public.ai_provider_usage
+        WHERE provider_id = $1 AND last_error_at IS NOT NULL
+        ORDER BY last_error_at DESC
+        LIMIT 1`,
+      [providerId],
+    );
+    const previousFailure = recentFailure.rows[0];
+    const failureCooldownMs = providerFailureCooldownMs(previousFailure?.last_error ?? null);
+    if (failureCooldownMs > 0) {
+      const lastErrorAt = previousFailure?.last_error_at instanceof Date
+        ? previousFailure.last_error_at.getTime()
+        : Date.parse(String(previousFailure?.last_error_at ?? ''));
+      if (!Number.isFinite(lastErrorAt) ||
+          Date.now() - lastErrorAt < failureCooldownMs) {
+        await db.query('ROLLBACK');
+        return {
+          ok: false,
+          status: 'PROVIDER_COOLDOWN',
+          message: 'Provider is in cooldown after a recent failure; automatic failover may use another provider.',
+          httpStatus: 429,
+        };
+      }
     }
 
     const freeVerified = provider.provider_type === 'OLLAMA' || (provider.is_free_tier && provider.free_eligibility_verified);

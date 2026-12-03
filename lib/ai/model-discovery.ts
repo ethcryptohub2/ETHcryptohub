@@ -6,6 +6,10 @@ export type DiscoveredModel = {
   contextLimit: number | null;
   outputLimit: number | null;
   costStatus: 'FREE' | 'PAID' | 'UNKNOWN' | 'PREVIEW' | 'DEPRECATED';
+  billing?: {
+    paygEnabled: boolean | null;
+    subscriptionCoverage: 'INCLUDED' | 'NOT_INCLUDED' | 'UNKNOWN';
+  };
   pricing: Record<string, unknown> | null;
   deprecated: boolean;
   preview: boolean;
@@ -258,6 +262,10 @@ export async function discoverProviderModels(input: {
           deprecated,
           preview,
         });
+        model.billing = {
+          paygEnabled: typeof record.payg_enabled === 'boolean' ? record.payg_enabled : null,
+          subscriptionCoverage: 'UNKNOWN',
+        };
         model.costStatus = deprecated
           ? 'DEPRECATED'
           : preview

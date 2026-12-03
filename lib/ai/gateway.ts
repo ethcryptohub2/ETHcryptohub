@@ -9,7 +9,15 @@ export type ProviderId =
   | 'ANTHROPIC'
   | 'OLLAMA'
   | 'CUSTOM';
-export type Failure = 'TIMEOUT' | 'RATE_LIMIT' | 'NETWORK' | 'INVALID_OUTPUT' | 'PROVIDER';
+export type Failure =
+  | 'TIMEOUT'
+  | 'RATE_LIMIT'
+  | 'CREDITS_EXHAUSTED'
+  | 'AUTHENTICATION'
+  | 'ACCESS_DENIED'
+  | 'NETWORK'
+  | 'INVALID_OUTPUT'
+  | 'PROVIDER';
 
 export class ProviderFailure extends Error {
   readonly kind: Failure;
@@ -190,6 +198,13 @@ export function createAiGateway(
         }
         if (failure.kind === 'RATE_LIMIT') {
           state.rateLimitedUntil = Math.min(
+            Number.MAX_SAFE_INTEGER,
+            failedAt + Math.max(delay, provider.cooldownMs),
+          );
+        } else if (failure.kind === 'CREDITS_EXHAUSTED' ||
+                   failure.kind === 'AUTHENTICATION' ||
+                   failure.kind === 'ACCESS_DENIED') {
+          state.blockedUntil = Math.min(
             Number.MAX_SAFE_INTEGER,
             failedAt + Math.max(delay, provider.cooldownMs),
           );

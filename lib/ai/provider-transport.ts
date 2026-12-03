@@ -186,6 +186,30 @@ export function createProviderTransport(
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
 
+      if (response.status === 402) {
+        throw new ProviderFailure(
+          'CREDITS_EXHAUSTED',
+          60 * 60 * 1000,
+          402,
+        );
+      }
+
+      if (response.status === 401) {
+        throw new ProviderFailure(
+          'AUTHENTICATION',
+          15 * 60 * 1000,
+          401,
+        );
+      }
+
+      if (response.status === 403) {
+        throw new ProviderFailure(
+          'ACCESS_DENIED',
+          15 * 60 * 1000,
+          403,
+        );
+      }
+
       if (response.status === 429) {
         const seconds = Number(
           response.headers.get('retry-after') ?? '0',
