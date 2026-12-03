@@ -11,10 +11,15 @@ type Agent = {
   agentRole: string;
   providerId: string | null;
   providerName?: string | null;
+  providerEnabled?: boolean;
+  providerModel?: string | null;
   priority: number;
   enabled: boolean;
   scheduleIntervalSeconds: number;
   quotaDaily: number;
+  runsToday?: number;
+  runtimeStatus?: string;
+  runtimeReason?: string;
   lastRunAt?: string | null;
   lastHeartbeatAt?: string | null;
   lastStatus?: string | null;
@@ -36,10 +41,14 @@ export function AiAgentManagement({ providers }: {
   providers: { id: number; providerName: string; modelName: string }[];
 }) {
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [runtimeMode, setRuntimeMode] = useState<string>('OFFLINE_CONFIGURATION');
+  const [runtimeConnected, setRuntimeConnected] = useState<boolean>(false);
+  const [runtimeReason, setRuntimeReason] = useState<string>('');
   const [form, setForm] = useState<Agent>(defaults);
   const [message, setMessage] = useState('');
   const [available, setAvailable] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [runningId, setRunningId] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -51,6 +60,9 @@ export function AiAgentManagement({ providers }: {
 
       const body = await result.json();
       setAgents(body.agents ?? []);
+      setRuntimeMode(body.mode ?? 'OFFLINE_CONFIGURATION');
+      setRuntimeConnected(Boolean(body.runtimeConnected));
+      setRuntimeReason(body.runtimeReason ?? '');
       setAvailable(true);
     } catch {
       setAvailable(false);
@@ -115,6 +127,32 @@ export function AiAgentManagement({ providers }: {
     }
   }
 
+  async function runAgent(agentId: number) {
+    setRunningId(agentId);
+    setMessage('');
+    try {
+      const csrf = await fetch('/api/csrf', { cache: 'no-store' });
+      const token = (await csrf.json()).data?.csrfToken;
+      if (!csrf.ok || !token) throw new Error('CSRF unavailable');
+
+      const res = await fetch('/api/admin/ai-agents/run', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': token,
+        },
+        body: JSON.stringify({ agentId, forceRun: true }),
+      });
+      const body = await res.json();
+      setMessage(body.reason ?? (res.ok ? 'Advisory run completed.' : 'Advisory run blocked.'));
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Advisory run failed.');
+    } finally {
+      setRunningId(null);
+    }
+  }
+
   return (
     <section style={{
       padding: 16,
@@ -123,7 +161,11 @@ export function AiAgentManagement({ providers }: {
       borderRadius: 10,
     }}>
       <h3>AI Agent Management</h3>
-      <p>Advisory only. External execution is not connected.</p>
+      <p>
+        Advisory only (no direct order permissions). Mode:{' '}
+        <b>{runtimeMode.replaceAll('_', ' ')}</b>
+        {runtimeReason ? ` — ${runtimeReason}` : ''}
+      </p>
 
       {message && <p role="status">{message}</p>}
 
@@ -136,15 +178,28 @@ export function AiAgentManagement({ providers }: {
         }}>
           <strong>{agent.agentName}</strong>
           <p>{agent.agentRole.replaceAll('_', ' ')}</p>
-          <p>Provider: {agent.providerName ?? 'Offline'}</p>
-          <p>Configuration: {agent.enabled ? 'Enabled' : 'Disabled'}</p>
-          <p>Runtime: Not connected</p>
+          <p>
+            Provider: {agent.providerName ?? 'Failover routing'}
+            {agent.providerModel ? ` (${agent.providerModel})` : ''}
+          </p>
+          <p>Configuration: {agent.enabled ? 'Enabled' : 'Disabled'} · Schedule: {agent.scheduleIntervalSeconds}s · Quota: {agent.runsToday ?? 0}/{agent.quotaDaily}/day</p>
+          <p>Runtime: {agent.runtimeStatus ? agent.runtimeStatus.replaceAll('_', ' ') : (runtimeConnected ? 'Connected' : 'Gated')}{agent.runtimeReason ? ` — ${agent.runtimeReason}` : ''}</p>
           {agent.lastHeartbeatAt && <p>Heartbeat: {agent.lastHeartbeatAt}</p>}
           {agent.lastRunAt && <p>Last run: {agent.lastRunAt}</p>}
           {agent.lastStatus && <p>Status: {agent.lastStatus}</p>}
-          <button type="button" onClick={() => setForm(agent)}>
-            Edit Agent
-          </button>
+          {agent.lastError && <p style={{ color: '#ef4444' }}>Last error: {agent.lastError}</p>}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+            <button type="button" onClick={() => setForm(agent)}>
+              Edit Agent
+            </button>
+            <button
+              type="button"
+              disabled={!agent.enabled || !runtimeConnected || runningId === agent.id}
+              onClick={() => void runAgent(agent.id)}
+            >
+              {runningId === agent.id ? 'Running...' : 'Run Advisory Now'}
+            </button>
+          </div>
         </div>
       ))}
 

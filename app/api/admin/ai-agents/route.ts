@@ -6,6 +6,12 @@ import {
   agentSchema,
   agentUpdateSchema,
 } from '../../../../lib/ai/agent-config';
+import {
+  computeAgentRuntimeOverview,
+  type AgentRow,
+  type SupervisorControlRow,
+} from '../../../../lib/ai/agent-runtime';
+import type { RuntimeProviderRow } from '../../../../lib/ai/provider-runtime-factory';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -21,29 +27,92 @@ export async function GET() {
   try {
     await requireAdmin();
 
-    const result = await query(`
-      SELECT a.id, a.agent_name AS "agentName",
-        a.agent_role AS "agentRole",
-        a.provider_id::text AS "providerId",
-        a.priority, a.enabled,
-        COALESCE(a.schedule_interval_seconds,900) AS "scheduleIntervalSeconds",
-        COALESCE(a.quota_daily,20) AS "quotaDaily",
-        a.last_run_at::text AS "lastRunAt",
-        a.last_heartbeat_at::text AS "lastHeartbeatAt",
-        a.last_status AS "lastStatus",
-        a.last_error AS "lastError",
-        p.provider_name AS "providerName",
-        COALESCE(p.enabled, false) AS "providerEnabled"
-      FROM public.ai_advisory_agents a
-      LEFT JOIN public.ai_provider_configs p
-        ON p.id = a.provider_id
-      ORDER BY a.priority, a.id
-    `);
+    const [result, controlsRes, providersRes, runsTodayRes] = await Promise.all([
+      query<AgentRow & {
+        providerName: string | null;
+        providerEnabled: boolean;
+        providerModel: string | null;
+      }>(`
+        SELECT a.id, a.agent_name,
+          a.agent_role,
+          a.provider_id,
+          a.priority, a.enabled,
+          COALESCE(a.schedule_interval_seconds, 900) AS schedule_interval_seconds,
+          COALESCE(a.quota_daily, 20) AS quota_daily,
+          a.last_run_at::text AS last_run_at,
+          a.last_heartbeat_at::text AS last_heartbeat_at,
+          a.last_status,
+          a.last_error,
+          p.provider_name AS "providerName",
+          COALESCE(p.enabled, false) AS "providerEnabled",
+          p.model_name AS "providerModel"
+        FROM public.ai_advisory_agents a
+        LEFT JOIN public.ai_provider_configs p
+          ON p.id = a.provider_id
+        ORDER BY a.priority, a.id
+      `),
+      query<SupervisorControlRow>(
+        `SELECT emergency_stop, external_calls_enabled, execution_mode,
+                primary_provider_id, daily_request_limit, daily_token_limit,
+                daily_spend_limit_usd, max_output_tokens, request_timeout_ms
+           FROM public.ai_supervisor_settings
+          WHERE singleton_id = TRUE`,
+      ).catch(() => ({ rows: [] as SupervisorControlRow[] })),
+      query<RuntimeProviderRow>(
+        `SELECT id, provider_type, api_base_url, model_name, api_version, enabled,
+                priority, timeout_ms, cooldown_ms, failures_before_open,
+                daily_request_limit, daily_token_limit, is_free_tier,
+                free_eligibility_verified, monthly_cost_limit_usd, max_output_tokens
+           FROM public.ai_provider_configs`,
+      ).catch(() => ({ rows: [] as RuntimeProviderRow[] })),
+      query<{ agent_id: number; cnt: number }>(
+        `SELECT agent_id, COUNT(*)::int AS cnt
+           FROM public.ai_advisory_agent_runs
+          WHERE started_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+            AND status IN ('OK', 'SUCCESS', 'ERROR', 'FAILED')
+          GROUP BY agent_id`,
+      ).catch(() => ({ rows: [] as Array<{ agent_id: number; cnt: number }> })),
+    ]);
+
+    const runsTodayByAgent = new Map(runsTodayRes.rows.map(r => [r.agent_id, r.cnt]));
+    const overview = computeAgentRuntimeOverview({
+      settings: controlsRes.rows[0] ?? null,
+      providers: providersRes.rows,
+      agents: result.rows,
+      runsTodayByAgent,
+    });
+    const statusById = new Map(overview.agents.map(a => [a.id, a]));
+
+    const agents = result.rows.map(row => {
+      const rt = statusById.get(row.id);
+      return {
+        id: row.id,
+        agentName: row.agent_name,
+        agentRole: row.agent_role,
+        providerId: row.provider_id !== null && row.provider_id !== undefined ? String(row.provider_id) : null,
+        providerName: row.providerName,
+        providerEnabled: row.providerEnabled,
+        providerModel: row.providerModel,
+        priority: row.priority,
+        enabled: row.enabled,
+        scheduleIntervalSeconds: row.schedule_interval_seconds,
+        quotaDaily: row.quota_daily,
+        runsToday: rt?.runsToday ?? 0,
+        runtimeStatus: rt?.runtimeStatus ?? 'DISABLED',
+        runtimeReason: rt?.runtimeReason ?? '',
+        lastRunAt: row.last_run_at,
+        lastHeartbeatAt: row.last_heartbeat_at,
+        lastStatus: row.last_status,
+        lastError: row.last_error,
+      };
+    });
 
     return response({
       ok: true,
-      mode: 'OFFLINE_CONFIGURATION',
-      agents: result.rows,
+      mode: overview.mode,
+      runtimeConnected: overview.runtimeConnected,
+      runtimeReason: overview.runtimeReason,
+      agents,
     });
   } catch (error) {
     return response({

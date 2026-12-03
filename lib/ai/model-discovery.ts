@@ -1,3 +1,6 @@
+import { fetchPinnedCustomEndpoint } from './custom-endpoint-fetch';
+import { isAllowedProviderEndpoint } from './provider-security';
+
 export type DiscoveredModel = {
   id: string;
   name: string;
@@ -74,8 +77,13 @@ function openAiCompatible(payload: unknown, baseCostStatus: DiscoveredModel['cos
   });
 }
 
-async function fetchJson(url: string, headers: Record<string, string>, timeoutMs: number): Promise<Response> {
-  return fetch(url, {
+async function fetchJson(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs: number,
+  fetcher: typeof fetch = fetch,
+): Promise<Response> {
+  return fetcher(url, {
     method: 'GET',
     headers,
     redirect: 'error',
@@ -122,7 +130,31 @@ export async function discoverProviderModels(input: {
     manualReason: reason,
     warning: null,
   });
-  if (input.providerType === 'CUSTOM') return manual('Custom providers require manual model configuration unless a compatible catalog endpoint is configured.');
+  if (input.providerType === 'CUSTOM') {
+    if (!input.apiKey.trim() || !isAllowedProviderEndpoint('CUSTOM', input.apiBaseUrl, process.env.SMARTEXIT_AI_ALLOWED_ORIGINS ?? '')) {
+      return manual('Custom providers require manual model configuration unless an approved HTTPS compatible catalog endpoint is configured.');
+    }
+    try {
+      const pinnedFetcher = input.fetcher ?? (fetchPinnedCustomEndpoint as unknown as typeof fetch);
+      const response = await fetchJson(
+        `${base}/models`,
+        { Accept: 'application/json', Authorization: `Bearer ${input.apiKey}` },
+        input.timeoutMs,
+        pinnedFetcher,
+      );
+      if (!response.ok) {
+        return manual(`Custom provider catalog endpoint returned HTTP ${response.status}; using manual model input.`);
+      }
+      const payload = await response.json() as unknown;
+      const models = openAiCompatible(payload, input.freeCompatible ? 'FREE' : 'UNKNOWN');
+      if (!models.length) {
+        return manual('Custom provider catalog returned no models; using manual model input.');
+      }
+      return { providerType: input.providerType, models, discoveredAt, source: 'API', manualReason: null, warning: null };
+    } catch (error) {
+      return manual(`Custom provider model discovery unavailable (${catalogError(error)}); using manual model input.`);
+    }
+  }
 
   if (input.providerType === 'OLLAMA') {
     if (!isAllowedOllamaUrl(input.apiBaseUrl)) return manual('Ollama endpoint must be loopback and port 11434.');
@@ -171,13 +203,14 @@ export async function discoverProviderModels(input: {
       headers.Authorization = `Bearer ${input.apiKey}`;
     }
 
-    let response = await fetchJson(url, headers, input.timeoutMs);
+    let response = await fetchJson(url, headers, input.timeoutMs, input.fetcher);
     if (!response.ok && input.providerType === 'GEMINI') {
       for (const fallbackUrl of fallbackUrls) {
         if (fallbackUrl === url) continue;
-        const fallback = await fetchJson(fallbackUrl, headers, input.timeoutMs);
+        const fallback = await fetchJson(fallbackUrl, headers, input.timeoutMs, input.fetcher);
         response = fallback;
         if (fallback.ok) {
+          url = fallbackUrl;
           break;
         }
         if (fallback.status === 429) {
@@ -194,13 +227,30 @@ export async function discoverProviderModels(input: {
     const payload = await response.json() as unknown;
     let models: DiscoveredModel[];
     if (input.providerType === 'GEMINI') {
-      const data = (payload as { models?: unknown }).models;
-      if (!Array.isArray(data)) throw new Error('INVALID_RESPONSE');
-      models = data.flatMap((item) => {
+      const allItems: unknown[] = [];
+      let currentPayload = payload as { models?: unknown; nextPageToken?: unknown };
+      for (let page = 0; page < 5; page += 1) {
+        if (!Array.isArray(currentPayload?.models)) {
+          if (page === 0) throw new Error('INVALID_RESPONSE');
+          break;
+        }
+        allItems.push(...currentPayload.models);
+        const token = text(currentPayload.nextPageToken);
+        if (!token) break;
+        const nextUrl = new URL(url);
+        nextUrl.searchParams.set('pageSize', '100');
+        nextUrl.searchParams.set('pageToken', token);
+        const nextResp = await fetchJson(nextUrl.toString(), headers, input.timeoutMs, input.fetcher);
+        if (!nextResp.ok) break;
+        currentPayload = await nextResp.json() as { models?: unknown; nextPageToken?: unknown };
+      }
+      const seen = new Set<string>();
+      models = allItems.flatMap((item) => {
         if (!item || typeof item !== 'object') return [];
         const rawName = text((item as { name?: unknown }).name);
         const id = rawName?.replace(/^models\//, '') ?? null;
-        if (!id) return [];
+        if (!id || seen.has(id)) return [];
+        seen.add(id);
         const methods = (item as { supportedGenerationMethods?: unknown }).supportedGenerationMethods;
         const capabilities = Array.isArray(methods) &&
           methods.some((method) => typeof method === 'string' && method.toLowerCase().includes('generate'))
@@ -222,6 +272,40 @@ export async function discoverProviderModels(input: {
             : input.freeCompatible
               ? 'FREE'
               : 'UNKNOWN';
+        return [model];
+      });
+    } else if (input.providerType === 'ANTHROPIC') {
+      const allItems: unknown[] = [];
+      let currentPayload = payload as { data?: unknown; has_more?: unknown; last_id?: unknown };
+      for (let page = 0; page < 5; page += 1) {
+        if (!Array.isArray(currentPayload?.data)) {
+          if (page === 0) throw new Error('INVALID_RESPONSE');
+          break;
+        }
+        allItems.push(...currentPayload.data);
+        const lastId = text(currentPayload.last_id);
+        if (currentPayload.has_more !== true || !lastId) break;
+        const nextUrl = new URL(url);
+        nextUrl.searchParams.set('limit', '100');
+        nextUrl.searchParams.set('after_id', lastId);
+        const nextResp = await fetchJson(nextUrl.toString(), headers, input.timeoutMs, input.fetcher);
+        if (!nextResp.ok) break;
+        currentPayload = await nextResp.json() as { data?: unknown; has_more?: unknown; last_id?: unknown };
+      }
+      const seen = new Set<string>();
+      models = allItems.flatMap((item) => {
+        if (!item || typeof item !== 'object') return [];
+        const record = item as Record<string, unknown>;
+        const id = text(record.id);
+        if (!id || seen.has(id)) return [];
+        seen.add(id);
+        const model = inferenceModel({
+          id,
+          name: text(record.display_name) ?? text(record.name) ?? id,
+          capabilities: ['text', 'chat'],
+          contextLimit: integer(record.max_tokens),
+        });
+        model.costStatus = model.deprecated ? 'DEPRECATED' : model.preview ? 'PREVIEW' : 'UNKNOWN';
         return [model];
       });
     } else if (input.providerType === 'NARAROUTER') {
@@ -285,9 +369,23 @@ export async function discoverProviderModels(input: {
         const id = text((item as { id?: unknown }).id);
         if (!id) return [];
         const contextLimit = integer((item as { context_length?: unknown }).context_length);
-        const pricing = (item as { pricing?: unknown }).pricing;
-        const model = inferenceModel({ id, name: text((item as { name?: unknown }).name) ?? id, capabilities: ['text', 'chat'], contextLimit, pricing: pricing && typeof pricing === 'object' ? pricing as Record<string, unknown> : null });
-        model.costStatus = model.deprecated ? 'DEPRECATED' : model.preview ? 'PREVIEW' : input.freeCompatible ? 'FREE' : 'UNKNOWN';
+        const pricingObj = (item as { pricing?: unknown }).pricing;
+        const pricing = pricingObj && typeof pricingObj === 'object' ? pricingObj as Record<string, unknown> : null;
+        const promptNum = pricing?.prompt !== undefined ? Number(pricing.prompt) : NaN;
+        const completionNum = pricing?.completion !== undefined ? Number(pricing.completion) : NaN;
+        const hasPrices = Number.isFinite(promptNum) && Number.isFinite(completionNum);
+        const isZeroFree = hasPrices && promptNum === 0 && completionNum === 0;
+        const hasPaidPrice = (Number.isFinite(promptNum) && promptNum > 0) || (Number.isFinite(completionNum) && completionNum > 0);
+        const model = inferenceModel({ id, name: text((item as { name?: unknown }).name) ?? id, capabilities: ['text', 'chat'], contextLimit, pricing });
+        model.costStatus = model.deprecated
+          ? 'DEPRECATED'
+          : model.preview
+            ? 'PREVIEW'
+            : hasPaidPrice
+              ? 'PAID'
+              : isZeroFree
+                ? 'FREE'
+                : 'UNKNOWN';
         return [model];
       });
     } else {
