@@ -159,6 +159,11 @@ export async function POST(request: NextRequest) {
         FROM public.market_signals s
         JOIN public.signal_research_snapshots r ON r.signal_id=s.id
        WHERE s.generated_at < NOW()-INTERVAL '15 minutes'
+          AND (
+            COALESCE(r.derivatives_snapshot->>'btcRegime','') = ''
+            OR COALESCE(r.indicator_snapshot->'context'->>'atr','') = ''
+            OR COALESCE(r.market_structure_snapshot->>'source','') = ''
+          )
        ORDER BY s.generated_at DESC
        LIMIT $1
     `, [boundedLimit]);
