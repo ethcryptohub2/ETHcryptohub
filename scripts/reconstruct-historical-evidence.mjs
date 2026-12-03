@@ -1,4 +1,5 @@
 const { query, pool } = await import('../lib/db.ts');
+import JSZip from 'jszip';
 
 function ema(values, period) {
   if (!values.length) return null;
@@ -39,6 +40,46 @@ function atr(candles, period = 14) {
   return sum / recent.length;
 }
 
+async function archiveKlines(symbol, interval, endTimeMs, limit = 300) {
+  const intervalMs = interval === '5m' ? 300_000 : 900_000;
+  const startMs = endTimeMs - intervalMs * limit;
+  const dates = new Set();
+  for (let time = startMs; time <= endTimeMs; time += 86_400_000) {
+    dates.add(new Date(time).toISOString().slice(0, 10));
+  }
+  dates.add(new Date(endTimeMs).toISOString().slice(0, 10));
+  const candles = [];
+  for (const date of dates) {
+    const url = `https://data.binance.vision/data/futures/um/daily/klines/${symbol}/${interval}/${symbol}-${interval}-${date}.zip`;
+    const response = await fetch(url, { headers: { Accept: 'application/zip' }, redirect: 'error' });
+    if (!response.ok) continue;
+    const zip = await JSZip.loadAsync(await response.arrayBuffer());
+    const csvName = Object.keys(zip.files).find((name) => name.endsWith('.csv'));
+    if (!csvName) continue;
+    const csv = await zip.files[csvName].async('string');
+    for (const line of csv.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const row = line.split(',');
+      if (row.length < 12) continue;
+      const openTime = Number(row[0]);
+      const closeTime = Number(row[6]);
+      if (!Number.isSafeInteger(openTime) || !Number.isSafeInteger(closeTime) ||
+          closeTime >= endTimeMs || openTime < startMs) continue;
+      candles.push({
+        openTime,
+        closeTime,
+        open: Number(row[1]),
+        high: Number(row[2]),
+        low: Number(row[3]),
+        close: Number(row[4]),
+        volume: Number(row[5]),
+        quoteVolume: Number(row[7]),
+      });
+    }
+  }
+  return candles.sort((a, b) => a.openTime - b.openTime);
+}
+
 async function publicKlines(symbol, interval, endTimeMs, limit = 300) {
   const endpoints = [
     'https://api.binance.com/api/v3/klines',
@@ -59,7 +100,11 @@ async function publicKlines(symbol, interval, endTimeMs, limit = 300) {
       break;
     }
   }
-  if (!raw) throw new Error(`BINANCE_PUBLIC_KLINES_${lastStatus}`);
+  if (!raw) {
+    const archived = await archiveKlines(symbol, interval, endTimeMs, limit).catch(() => []);
+    if (archived.length >= 30) return archived;
+    throw new Error(`BINANCE_PUBLIC_KLINES_${lastStatus}`);
+  }
   if (!Array.isArray(raw)) throw new Error('INVALID_KLINES_RESPONSE');
   return raw
     .map((row) => ({
