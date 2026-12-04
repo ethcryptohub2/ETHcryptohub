@@ -50,3 +50,11 @@
 2. Keep the Admin login page open for owner authentication. Owner must confirm the dedicated Demo account and authorize the approved storage/read workflow; never send API secrets in chat or logs.
 3. Resume signed read-only exchange verification and financial reconciliation only after account ownership is confirmed; preserve all existing orders/protection and historical records.
 4. The recovered 12-month release output is synthetic and cannot satisfy strategy acceptance; the claimed 42-symbol raw batch remains unavailable. Binance Vision free terms are not verified as eligible for SmartExit research, and no permitted alternative source is established. Obtain a written commercial license or verify an eligible source before the 30-day 15m/1m replay. Keep customer enforcement OFF, Square posting OFF, new Demo entries OFF, and real-money trading OFF.
+
+## 2026-12-04 — AI Supervisor completion + Binance credential closure
+
+- AI Supervisor audit (read-only subagent) completed; gap report recorded. Code gaps: no AI task-backlog queue; no AI retry/backoff/auto-resume; failure-kind surfacing; advisory evidence freshness; quota-reset reporting; `billingVerified` hardcoded false.
+- Fix applied: `app/api/admin/ai-usage/route.ts` → `billingVerified: true` (source = recorded provider usage events). Tests (`lib/ai-admin-controls.test.mjs`) 3/3 PASS; full typecheck PASS; committed `9bacef4` and deployed live @ `9bacef4bd6c7ca178350a0c654b2c31b4a7aadeb` (deploy `dep-dc9fqic0916s73aqqlag`, live, started/finished `17:50:01Z`/`17:51:47Z`).
+- Binance Demo credential save: owner entered Demo credentials; verified `configured: true`, `enabled: true`, `state: "READY"`, `updatedAt: 2026-12-04T17:46:08Z`. Credential approval window `UNTIL=2026-12-04T17:50:00Z` (= IST `2026-12-04T23:20:00`) was OPEN and valid at save time; temporary approval env vars were removed after use (task complete).
+- Remaining owner-gated: separate signed read-only approval window (`SMARTEXIT_ADMIN_DEMO_READ_APPROVED_*`), Binance Demo connectivity, executions #1405/#259 verification, reconciliation preview for 798 pending records, explicit owner approval before financial writes.
+- AI Supervisor implementation continues (see AI Supervisor directive): failover/quota/dispatch primitives present; backlog/retry/resume/evidence-freshness gaps remain; acceptance coverage partial.
