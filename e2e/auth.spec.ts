@@ -25,7 +25,7 @@ async function openLoginPage(page: Page) {
     ?? defaultPreviewUrl;
 
   try {
-    await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+    await page.goto(targetUrl, { waitUntil: 'load' });
   } catch {
     throw new Error('The configured functional-staging Preview could not be reached.');
   }
@@ -51,7 +51,7 @@ async function openLoginPage(page: Page) {
 
   const origin = landedUrl.origin;
   try {
-    await page.goto(`${origin}/login`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${origin}/login`, { waitUntil: 'load' });
   } catch {
     throw new Error('The functional-staging login page could not be opened.');
   }

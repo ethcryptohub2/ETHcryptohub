@@ -624,12 +624,19 @@ export interface ManualPublishResult {
   errorReason: string | null;
 }
 
-async function claimJobById(queueId: string): Promise<{ job: ClaimedSquareJob | null; existingStatus: string | null }> {
+async function claimJobById(
+  queueId: string,
+): Promise<{ job: ClaimedSquareJob | null; existingStatus: string | null; blockedReason?: string | null }> {
   const client = await pool().connect();
   try {
     await client.query('BEGIN');
-    const existing = await client.query<{ status: string }>(
-      `SELECT status FROM public.square_post_queue WHERE id=$1 FOR UPDATE`,
+    const existing = await client.query<{ status: string; quality_allowed: boolean | null }>(
+      `SELECT q.status,
+              public.signal_quality_allows(e.signal_id) AS quality_allowed
+         FROM public.square_post_queue q
+         JOIN public.square_signal_events e ON e.id = q.signal_event_id
+        WHERE q.id = $1
+        FOR UPDATE OF q`,
       [queueId],
     );
     const currentStatus = existing.rows[0]?.status ?? null;
@@ -640,6 +647,14 @@ async function claimJobById(queueId: string): Promise<{ job: ClaimedSquareJob | 
     if (['PUBLISHED', 'PROCESSING', 'UNKNOWN_SUBMISSION_OUTCOME'].includes(currentStatus)) {
       await client.query('COMMIT');
       return { job: null, existingStatus: currentStatus };
+    }
+    if (existing.rows[0]?.quality_allowed === false) {
+      await client.query('COMMIT');
+      return {
+        job: null,
+        existingStatus: currentStatus,
+        blockedReason: 'Signal quality gate blocked manual publishing.',
+      };
     }
     await client.query(
       `UPDATE public.square_post_queue
@@ -677,7 +692,7 @@ async function claimJobById(queueId: string): Promise<{ job: ClaimedSquareJob | 
 }
 
 export async function executeSquareJobById(queueId: string, adminId: string): Promise<ManualPublishResult> {
-  const { job, existingStatus } = await claimJobById(queueId);
+  const { job, existingStatus, blockedReason } = await claimJobById(queueId);
   if (!job) {
     if (!existingStatus) {
       return {
@@ -697,7 +712,7 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
       postId: null,
       publicUrl: null,
       chartAttached: false,
-      errorReason: `Cannot manually publish a post in ${existingStatus} state.`,
+      errorReason: blockedReason ?? `Cannot manually publish a post in ${existingStatus} state.`,
     };
   }
 
@@ -1094,15 +1109,14 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
 }
 
 export async function runSquarePublisherWorker() {
-  await updateHeartbeat('ONLINE');
-  let lastHeartbeat = Date.now();
+  let lastHeartbeat = 0;
   while (true) {
     try {
-      const processed = await processOneSquareJob();
-      if (Date.now() - lastHeartbeat >= 15_000) {
+      if (lastHeartbeat === 0 || Date.now() - lastHeartbeat >= 15_000) {
         await updateHeartbeat('ONLINE');
         lastHeartbeat = Date.now();
       }
+      const processed = await processOneSquareJob();
       await new Promise((resolve) => setTimeout(resolve, processed ? 250 : 1500));
     } catch (error) {
       const safeReason = 'Publisher worker loop failed; it will retry after a short delay.';

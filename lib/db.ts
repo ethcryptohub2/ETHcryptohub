@@ -198,7 +198,7 @@ export async function query<Row extends QueryResultRow>(sql: string, values: rea
 function isRetryableDatabaseError(error: unknown) {
   if (!error || typeof error !== 'object' || !('code' in error)) return false;
   const code = String(error.code);
-  return code.startsWith('08') || ['40001', '40P01', '53300', '57P01', '57P02', '57P03'].includes(code);
+  return code.startsWith('08') || ['25006', '40001', '40P01', '53300', '57P01', '57P02', '57P03'].includes(code);
 }
 
 export async function retryDatabaseWrite<T>(operation: () => Promise<T>, retries = 2): Promise<T> {
