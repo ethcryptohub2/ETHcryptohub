@@ -10,8 +10,13 @@ export async function GET(request: NextRequest) {
     await requireAdmin();
 
     const searchParams = request.nextUrl.searchParams;
+    const environment = searchParams.get('environment') ?? 'DEMO';
+    if (environment !== 'DEMO' && environment !== 'LIVE') {
+      return NextResponse.json({ error: 'Invalid report environment.' }, { status: 422 });
+    }
 
     const filterParams: PerformanceFilterParams = {
+      environment,
       dateFilter: (searchParams.get('dateFilter') as DateFilterType) || 'ALL_TIME',
       customFrom: searchParams.get('customFrom') || undefined,
       customTo: searchParams.get('customTo') || undefined,

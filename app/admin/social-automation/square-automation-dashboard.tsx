@@ -594,6 +594,11 @@ export function SquareAutomationDashboard() {
       </section>
       {error && <p className="error" role="alert">{error}</p>}
       {message && <p className="success" role="status">{message}</p>}
+      {!settings && !error && (
+        <section className="card" style={{ marginTop: 16 }}>
+          <p className="muted" style={{ margin: 0 }}>Loading Binance Square controls…</p>
+        </section>
+      )}
       {settings && (
         <section
           className="card"

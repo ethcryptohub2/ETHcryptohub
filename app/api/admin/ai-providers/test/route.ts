@@ -148,9 +148,14 @@ export async function POST(request: NextRequest) {
         WHERE singleton_id = TRUE`,
     );
     const controls = controlsResult.rows[0] ?? null;
+    const hasZeroMonthlyCap =
+      provider.monthly_cost_limit_usd !== '' &&
+      provider.monthly_cost_limit_usd !== null &&
+      provider.monthly_cost_limit_usd !== undefined &&
+      Number(provider.monthly_cost_limit_usd) === 0;
     const freeVerified = provider.provider_type === 'OLLAMA'
-      || (provider.is_free_tier && provider.free_eligibility_verified);
-    const effectiveCostRaw = freeVerified && Number(provider.monthly_cost_limit_usd ?? 0) === 0
+      || (provider.is_free_tier && provider.free_eligibility_verified && hasZeroMonthlyCap);
+    const effectiveCostRaw = freeVerified
       ? '0.0000'
       : (process.env.SMARTEXIT_AI_TEST_MAX_COST_USD ?? '0.0100');
     const cost = /^\d{1,4}\.\d{4}$/.test(effectiveCostRaw) ? Number(effectiveCostRaw) : NaN;

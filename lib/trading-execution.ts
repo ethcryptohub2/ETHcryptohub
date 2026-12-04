@@ -330,7 +330,8 @@ function createCustomerBinanceLifecycle(
           tp_order_id: string | null;
           trailing_order_id: string | null;
         }>(
-          `SELECT sl_order_id, tp_order_id, trailing_order_id
+          `SELECT COALESCE(progressive_sl_order_id, sl_order_id) AS sl_order_id,
+                  tp_order_id, trailing_order_id
              FROM public.trade_executions WHERE ${scopedWhere}`,
           [candidate.executionId, candidate.userId, candidate.strategy, candidate.environment],
         );
@@ -867,6 +868,7 @@ async function updateExecution(
     tpOrderId?: string;
     slOrderId?: string;
     trailingOrderId?: string;
+    exitClientOrderId?: string;
     error?: string;
   },
   reconcileLockToken?: string,
@@ -881,11 +883,16 @@ async function updateExecution(
             tp_order_id = COALESCE($5, tp_order_id),
             sl_order_id = COALESCE($6, sl_order_id),
             trailing_order_id = COALESCE($7, trailing_order_id),
+            exit_client_order_id = COALESCE($15, exit_client_order_id),
             protection_status = CASE
               WHEN $2::TEXT = 'PROTECTED' THEN 'PROTECTED'
               WHEN $2::TEXT = 'PROTECTION_FAILED' THEN 'FAILED'
               WHEN $2::TEXT = 'CLOSED' THEN 'CLOSED'
               ELSE protection_status
+            END,
+            reconciliation_status = CASE
+              WHEN $2::TEXT = 'CLOSED' AND execution_status <> 'CLOSED' THEN 'PENDING'
+              ELSE reconciliation_status
             END,
             closed_at = CASE WHEN $2::TEXT = 'CLOSED' THEN COALESCE(closed_at, NOW()) ELSE closed_at END,
             last_reconciled_at = CASE WHEN $12::UUID IS NOT NULL THEN NOW() ELSE last_reconciled_at END,
@@ -897,7 +904,7 @@ async function updateExecution(
       id, status, fields.fillPrice ?? null, fields.orderId ?? null, fields.tpOrderId ?? null,
       fields.slOrderId ?? null, fields.trailingOrderId ?? null, fields.error ?? null,
       userId, strategy, environment, reconcileLockToken ?? null,
-      fields.exitFillPrice ?? null, fields.commissionUsdt ?? null,
+      fields.exitFillPrice ?? null, fields.commissionUsdt ?? null, fields.exitClientOrderId ?? null,
     ],
   );
   if (!result.rows[0]) throw new BinanceFuturesError('Execution record scope changed; lifecycle update was not applied.', 409);
@@ -1301,11 +1308,12 @@ export async function executeSignal(
         ...(targetOrderAttempted ? [{ algoId: targetOrderId, clientAlgoId: targetClientAlgoId }] : []),
         ...(trailingOrderAttempted ? [{ algoId: trailingOrderId, clientAlgoId: trailingClientAlgoId }] : []),
       ];
+      const emergencyCloseClientOrderId = `ec${executionId}`.slice(0, 36);
       try {
         const closeResult = await closePositionAndVerify(createBinanceProtectionExchange(adapter), {
           symbol: signal.symbol,
           positionSide: signal.side,
-          clientOrderId: `ec${executionId}`.slice(0, 36),
+          clientOrderId: emergencyCloseClientOrderId,
         });
         flatConfirmed = closeResult.closed;
         if (!closeResult.closed) emergencyError = `${closeResult.reason} Existing protection was retained.`;
@@ -1329,6 +1337,7 @@ export async function executeSignal(
         slOrderId: stopOrderId,
         tpOrderId: targetOrderId,
         trailingOrderId,
+        exitClientOrderId: emergencyCloseClientOrderId,
         error: `${message} ${emergencyError ?? (flatConfirmed ? 'Emergency close was confirmed by Binance position state; obsolete protective orders were cancelled.' : 'Emergency recovery did not confirm a flat position.')}`,
       });
       return { id: executionId, status: recoveryStatus as 'CLOSED' | 'PROTECTION_FAILED' };
@@ -1382,13 +1391,19 @@ async function reconcileBinanceProtection(environment: TradingEnvironment, limit
     sl_client_algo_id: string | null;
     tp_client_algo_id: string | null;
     trailing_client_algo_id: string | null;
+    progressive_sl_order_id: string | null;
+    progressive_sl_client_algo_id: string | null;
     exit_client_order_id: string | null;
   }>(
     `    SELECT id::TEXT, user_id, strategy, symbol, side, execution_status, client_order_id,
            quantity::TEXT, stop_loss::TEXT, take_profit::TEXT,
            tp1_price::TEXT, tp2_price::TEXT, tp3_price::TEXT,
-           sl_order_id, tp_order_id, trailing_order_id, sl_client_algo_id,
-           tp_client_algo_id, trailing_client_algo_id, exit_client_order_id
+           COALESCE(progressive_sl_order_id, sl_order_id) AS sl_order_id,
+           tp_order_id, trailing_order_id,
+           COALESCE(progressive_sl_client_algo_id, sl_client_algo_id) AS sl_client_algo_id,
+           tp_client_algo_id, trailing_client_algo_id,
+           progressive_sl_order_id, progressive_sl_client_algo_id,
+           exit_client_order_id
        FROM public.trade_executions
       WHERE exchange = 'BINANCE' AND environment = $2
         AND execution_status IN ('EXECUTING', 'ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED')
@@ -1505,9 +1520,11 @@ async function reconcileBinanceProtection(environment: TradingEnvironment, limit
 
       const protectionIds = [
         execution.sl_order_id,
+        execution.progressive_sl_order_id,
         execution.tp_order_id,
         execution.trailing_order_id,
         execution.sl_client_algo_id,
+        execution.progressive_sl_client_algo_id,
         execution.tp_client_algo_id,
         execution.trailing_client_algo_id,
       ].filter((value): value is string => Boolean(value));
@@ -1517,6 +1534,7 @@ async function reconcileBinanceProtection(environment: TradingEnvironment, limit
         await query(
           `UPDATE public.trade_executions
               SET execution_status = $3::TEXT, protection_status = $4::TEXT,
+                  reconciliation_status = CASE WHEN $3::TEXT = 'CLOSED' AND execution_status <> 'CLOSED' THEN 'PENDING' ELSE reconciliation_status END,
                   closed_at = CASE WHEN $3::TEXT = 'CLOSED' THEN COALESCE(closed_at, NOW()) ELSE closed_at END,
                   last_reconciled_at = NOW(),
                   updated_at = NOW()

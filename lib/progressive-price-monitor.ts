@@ -11,6 +11,7 @@ import {
   getAdaptiveProtectionSettings,
   DEFAULT_ADAPTIVE_CONFIG,
 } from './adaptive-profit-protection';
+import { hasReachedTarget } from './binance-protection-lifecycle';
 
 export interface MarkPriceEntry {
   price: number;
@@ -356,6 +357,31 @@ export class ProgressivePriceMonitor {
         const result = evaluateAdaptiveProtection(ctx, config, now);
         this.evaluationsTotal++;
         this.lastEvaluationAt = Date.now();
+
+        // Persist TP1/TP2 milestone timestamps on first real-time cross so fast reversals between cron polls are captured
+        const tp1Num = Number(pos.tp1_price);
+        const tp2Num = Number(pos.tp2_price);
+        const newlyReachedTp1 = !pos.tp1_reached_at && Number.isFinite(tp1Num) && tp1Num > 0 &&
+          hasReachedTarget(pos.side, String(markPrice), String(tp1Num));
+        const newlyReachedTp2 = !pos.tp2_reached_at && Number.isFinite(tp2Num) && tp2Num > 0 &&
+          hasReachedTarget(pos.side, String(markPrice), String(tp2Num));
+        if (newlyReachedTp1 || newlyReachedTp2) {
+          const reachedAtIso = now.toISOString();
+          try {
+            await query(
+              `UPDATE public.trade_executions
+                  SET tp1_reached_at = CASE WHEN $2 THEN COALESCE(tp1_reached_at, $4::timestamptz) ELSE tp1_reached_at END,
+                      tp2_reached_at = CASE WHEN $3 THEN COALESCE(tp2_reached_at, $4::timestamptz) ELSE tp2_reached_at END,
+                      updated_at = NOW()
+                WHERE id = $1 AND closed_at IS NULL`,
+              [pos.id, newlyReachedTp1, newlyReachedTp2, reachedAtIso],
+            );
+            if (newlyReachedTp1) pos.tp1_reached_at = reachedAtIso;
+            if (newlyReachedTp2) pos.tp2_reached_at = reachedAtIso;
+          } catch (milestoneErr) {
+            console.warn(`[ProgressiveMonitor] Failed to persist TP milestone for ${pos.symbol}:`, milestoneErr);
+          }
+        }
 
         // Update in-memory MFE
         if (result.effectiveMaxProgress > (Number(pos.max_favorable_progress) || 0)) {

@@ -79,6 +79,25 @@ export interface DailyBreakdownRow {
   netRealizedPnl: number;
 }
 
+export interface WeeklyBreakdownRow {
+  weekStartIst: string; // YYYY-MM-DD (Monday in IST)
+  totalTrades: number;
+  closedTrades: number;
+  unverifiedClosedTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  tp1Hits: number;
+  tp2Hits: number;
+  tp3Hits: number;
+  slHits: number;
+  trailingStopHits: number;
+  grossRealizedProfit: number;
+  grossRealizedLoss: number;
+  commissions: number;
+  fundingFees: number;
+  netRealizedPnl: number;
+}
+
 export interface PerformanceAnalyticsResult {
   filters: PerformanceFilterParams;
   dateRange: DateRangeUtc;
@@ -101,6 +120,7 @@ export interface PerformanceAnalyticsResult {
     customers: Array<{ userId: number; email: string; count: number; netPnl: number; winRate: number }>;
   };
   dailyBreakdown: DailyBreakdownRow[];
+  weeklyBreakdown: WeeklyBreakdownRow[];
   activePositions: Array<{
     id: string;
     symbol: string;
@@ -267,6 +287,21 @@ export function utcToIstDateString(utcIso: string): string {
 }
 
 /**
+ * Maps an IST YYYY-MM-DD date string to the Monday (YYYY-MM-DD) of its ISO week.
+ */
+export function istDateToWeekStartString(istDate: string): string {
+  const [y, m, d] = istDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dayOfWeek = dt.getUTCDay(); // 0 = Sun, 1 = Mon ... 6 = Sat
+  const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+  const monday = new Date(dt.getTime() - diffToMonday * 24 * 60 * 60 * 1000);
+  const my = monday.getUTCFullYear();
+  const mm = String(monday.getUTCMonth() + 1).padStart(2, '0');
+  const md = String(monday.getUTCDate()).padStart(2, '0');
+  return `${my}-${mm}-${md}`;
+}
+
+/**
  * Returns complete Trade Performance Report analytics and summary cards.
  */
 export async function getTradePerformanceAnalytics(
@@ -413,18 +448,18 @@ export async function getTradePerformanceAnalytics(
 
   // Chart data structures
   const dailyPnlMap = new Map<string, { netPnl: number; grossProfit: number; grossLoss: number; count: number }>();
-  const symbolStatsMap = new Map<string, { count: number; netPnl: number; wins: number; closedCount: number }>();
-  const customerStatsMap = new Map<number, { email: string; count: number; netPnl: number; wins: number; closedCount: number }>();
+  const symbolStatsMap = new Map<string, { count: number; netPnl: number; wins: number; verifiedClosedCount: number }>();
+  const customerStatsMap = new Map<number, { email: string; count: number; netPnl: number; wins: number; verifiedClosedCount: number }>();
   const dailyBreakdownMap = new Map<string, DailyBreakdownRow>();
 
   const strategyStats = {
-    standard: { count: 0, closed: 0, wins: 0, grossProfit: 0, grossLoss: 0, netPnl: 0 },
-    highRisk: { count: 0, closed: 0, wins: 0, grossProfit: 0, grossLoss: 0, netPnl: 0 },
+    standard: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, grossProfit: 0, grossLoss: 0, netPnl: 0 },
+    highRisk: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, grossProfit: 0, grossLoss: 0, netPnl: 0 },
   };
 
   const directionStats = {
-    long: { count: 0, closed: 0, wins: 0, netPnl: 0 },
-    short: { count: 0, closed: 0, wins: 0, netPnl: 0 },
+    long: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, netPnl: 0 },
+    short: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, netPnl: 0 },
   };
 
   const activePositionsList: PerformanceAnalyticsResult['activePositions'] = [];
@@ -569,23 +604,25 @@ export async function getTradePerformanceAnalytics(
       // Strategy stats
       const st = exec.strategy === 'STANDARD' ? strategyStats.standard : strategyStats.highRisk;
       st.closed++;
+      if (verifiedNet) st.verifiedClosed++;
       st.netPnl += netPnl;
       if (verifiedNet && netPnl > 0) st.grossProfit += netPnl;
       else if (verifiedNet && netPnl < 0) st.grossLoss += Math.abs(netPnl);
-      if (netPnl > 0) st.wins++;
+      if (verifiedNet && netPnl > 0.00000001) st.wins++;
 
       // Direction stats
       const dir = exec.side === 'LONG' ? directionStats.long : directionStats.short;
       dir.closed++;
+      if (verifiedNet) dir.verifiedClosed++;
       dir.netPnl += netPnl;
-      if (netPnl > 0) dir.wins++;
+      if (verifiedNet && netPnl > 0.00000001) dir.wins++;
 
       // Symbol stats
-      const symEntry = symbolStatsMap.get(exec.symbol) ?? { count: 0, netPnl: 0, wins: 0, closedCount: 0 };
+      const symEntry = symbolStatsMap.get(exec.symbol) ?? { count: 0, netPnl: 0, wins: 0, verifiedClosedCount: 0 };
       symEntry.count++;
-      symEntry.closedCount++;
+      if (verifiedNet) symEntry.verifiedClosedCount++;
       symEntry.netPnl += netPnl;
-      if (netPnl > 0) symEntry.wins++;
+      if (verifiedNet && netPnl > 0.00000001) symEntry.wins++;
       symbolStatsMap.set(exec.symbol, symEntry);
 
       // Customer stats
@@ -594,12 +631,12 @@ export async function getTradePerformanceAnalytics(
         count: 0,
         netPnl: 0,
         wins: 0,
-        closedCount: 0,
+        verifiedClosedCount: 0,
       };
       custEntry.count++;
-      custEntry.closedCount++;
+      if (verifiedNet) custEntry.verifiedClosedCount++;
       custEntry.netPnl += netPnl;
-      if (netPnl > 0) custEntry.wins++;
+      if (verifiedNet && netPnl > 0.00000001) custEntry.wins++;
       customerStatsMap.set(exec.user_id, custEntry);
     } else {
       // Open trade contribution to daily breakdown
@@ -695,20 +732,30 @@ export async function getTradePerformanceAnalytics(
     };
   });
 
-  // Weekly PnL
-  const weeklyPnl = dailyPnl.map((d) => ({
-    week: d.date,
-    netPnl: d.netPnl,
-    count: d.count,
-  }));
+  // Weekly PnL (aggregated by Monday-start IST week)
+  const weeklyPnlMap = new Map<string, { netPnl: number; count: number }>();
+  for (const d of dailyPnl) {
+    const weekStart = istDateToWeekStartString(d.date);
+    const existing = weeklyPnlMap.get(weekStart) ?? { netPnl: 0, count: 0 };
+    existing.netPnl += d.netPnl;
+    existing.count += d.count;
+    weeklyPnlMap.set(weekStart, existing);
+  }
+  const weeklyPnl = Array.from(weeklyPnlMap.entries())
+    .map(([week, w]) => ({
+      week,
+      netPnl: Number(w.netPnl.toFixed(4)),
+      count: w.count,
+    }))
+    .sort((a, b) => a.week.localeCompare(b.week));
 
   // Strategy Comparison
   const strategiesChart = {
     standard: {
       count: strategyStats.standard.count,
       netPnl: Number(strategyStats.standard.netPnl.toFixed(4)),
-      winRate: strategyStats.standard.closed > 0
-        ? Number(((strategyStats.standard.wins / strategyStats.standard.closed) * 100).toFixed(1))
+      winRate: strategyStats.standard.verifiedClosed > 0
+        ? Number(((strategyStats.standard.wins / strategyStats.standard.verifiedClosed) * 100).toFixed(1))
         : 0,
       profitFactor: strategyStats.standard.grossLoss > 0
         ? Number((strategyStats.standard.grossProfit / strategyStats.standard.grossLoss).toFixed(2))
@@ -717,8 +764,8 @@ export async function getTradePerformanceAnalytics(
     highRisk: {
       count: strategyStats.highRisk.count,
       netPnl: Number(strategyStats.highRisk.netPnl.toFixed(4)),
-      winRate: strategyStats.highRisk.closed > 0
-        ? Number(((strategyStats.highRisk.wins / strategyStats.highRisk.closed) * 100).toFixed(1))
+      winRate: strategyStats.highRisk.verifiedClosed > 0
+        ? Number(((strategyStats.highRisk.wins / strategyStats.highRisk.verifiedClosed) * 100).toFixed(1))
         : 0,
       profitFactor: strategyStats.highRisk.grossLoss > 0
         ? Number((strategyStats.highRisk.grossProfit / strategyStats.highRisk.grossLoss).toFixed(2))
@@ -731,15 +778,15 @@ export async function getTradePerformanceAnalytics(
     long: {
       count: directionStats.long.count,
       netPnl: Number(directionStats.long.netPnl.toFixed(4)),
-      winRate: directionStats.long.closed > 0
-        ? Number(((directionStats.long.wins / directionStats.long.closed) * 100).toFixed(1))
+      winRate: directionStats.long.verifiedClosed > 0
+        ? Number(((directionStats.long.wins / directionStats.long.verifiedClosed) * 100).toFixed(1))
         : 0,
     },
     short: {
       count: directionStats.short.count,
       netPnl: Number(directionStats.short.netPnl.toFixed(4)),
-      winRate: directionStats.short.closed > 0
-        ? Number(((directionStats.short.wins / directionStats.short.closed) * 100).toFixed(1))
+      winRate: directionStats.short.verifiedClosed > 0
+        ? Number(((directionStats.short.wins / directionStats.short.verifiedClosed) * 100).toFixed(1))
         : 0,
     },
   };
@@ -750,7 +797,7 @@ export async function getTradePerformanceAnalytics(
       symbol: sym,
       count: st.count,
       netPnl: Number(st.netPnl.toFixed(4)),
-      winRate: st.closedCount > 0 ? Number(((st.wins / st.closedCount) * 100).toFixed(1)) : 0,
+      winRate: st.verifiedClosedCount > 0 ? Number(((st.wins / st.verifiedClosedCount) * 100).toFixed(1)) : 0,
     }))
     .sort((a, b) => b.netPnl - a.netPnl);
 
@@ -761,13 +808,55 @@ export async function getTradePerformanceAnalytics(
       email: st.email,
       count: st.count,
       netPnl: Number(st.netPnl.toFixed(4)),
-      winRate: st.closedCount > 0 ? Number(((st.wins / st.closedCount) * 100).toFixed(1)) : 0,
+      winRate: st.verifiedClosedCount > 0 ? Number(((st.wins / st.verifiedClosedCount) * 100).toFixed(1)) : 0,
     }))
     .sort((a, b) => b.netPnl - a.netPnl);
 
   // Daily breakdown sorted descending by date
   const dailyBreakdown = Array.from(dailyBreakdownMap.values())
     .sort((a, b) => b.dateIst.localeCompare(a.dateIst));
+
+  // Weekly breakdown aggregated by Monday-start IST week, sorted descending
+  const weeklyBreakdownMap = new Map<string, WeeklyBreakdownRow>();
+  for (const d of dailyBreakdown) {
+    const weekStartIst = istDateToWeekStartString(d.dateIst);
+    const w = weeklyBreakdownMap.get(weekStartIst) ?? {
+      weekStartIst,
+      totalTrades: 0,
+      closedTrades: 0,
+      unverifiedClosedTrades: 0,
+      winningTrades: 0,
+      losingTrades: 0,
+      tp1Hits: 0,
+      tp2Hits: 0,
+      tp3Hits: 0,
+      slHits: 0,
+      trailingStopHits: 0,
+      grossRealizedProfit: 0,
+      grossRealizedLoss: 0,
+      commissions: 0,
+      fundingFees: 0,
+      netRealizedPnl: 0,
+    };
+    w.totalTrades += d.totalTrades;
+    w.closedTrades += d.closedTrades;
+    w.unverifiedClosedTrades += d.unverifiedClosedTrades;
+    w.winningTrades += d.winningTrades;
+    w.losingTrades += d.losingTrades;
+    w.tp1Hits += d.tp1Hits;
+    w.tp2Hits += d.tp2Hits;
+    w.tp3Hits += d.tp3Hits;
+    w.slHits += d.slHits;
+    w.trailingStopHits += d.trailingStopHits;
+    w.grossRealizedProfit += d.grossRealizedProfit;
+    w.grossRealizedLoss += d.grossRealizedLoss;
+    w.commissions += d.commissions;
+    w.fundingFees += d.fundingFees;
+    w.netRealizedPnl += d.netRealizedPnl;
+    weeklyBreakdownMap.set(weekStartIst, w);
+  }
+  const weeklyBreakdown = Array.from(weeklyBreakdownMap.values())
+    .sort((a, b) => b.weekStartIst.localeCompare(a.weekStartIst));
 
   // Sync checkpoint info
   let syncInfo = {
@@ -814,6 +903,7 @@ export async function getTradePerformanceAnalytics(
       customers: customersChart,
     },
     dailyBreakdown,
+    weeklyBreakdown,
     activePositions: activePositionsList,
     syncInfo,
   };
@@ -822,6 +912,30 @@ export async function getTradePerformanceAnalytics(
 /**
  * Returns paginated execution history with full lifecycle details for the admin table and drawer.
  */
+function pushExecutionSearchCondition(
+  conditions: string[],
+  queryParams: (string | number | boolean | null)[],
+  paramIdx: number,
+  search: string | undefined,
+): number {
+  const raw = search?.trim() ?? '';
+  if (!raw) return paramIdx;
+  const normalizedId = raw.replace(/^#/, '');
+  const likeTerm = `%${raw}%`;
+  if (/^\d+$/.test(normalizedId)) {
+    conditions.push(
+      `(te.id::TEXT = $${paramIdx} OR te.symbol ILIKE $${paramIdx + 1} OR te.binance_order_id ILIKE $${paramIdx + 1} OR te.client_order_id ILIKE $${paramIdx + 1} OR u.email ILIKE $${paramIdx + 1})`,
+    );
+    queryParams.push(normalizedId, likeTerm);
+    return paramIdx + 2;
+  }
+  conditions.push(
+    `(te.id::TEXT ILIKE $${paramIdx} OR te.symbol ILIKE $${paramIdx} OR te.binance_order_id ILIKE $${paramIdx} OR te.client_order_id ILIKE $${paramIdx} OR u.email ILIKE $${paramIdx})`,
+  );
+  queryParams.push(likeTerm);
+  return paramIdx + 1;
+}
+
 export async function getDetailedExecutionHistory(
   params: PerformanceFilterParams & {
     page?: number;
@@ -849,13 +963,7 @@ export async function getDetailedExecutionHistory(
   const queryParams: (string | number | boolean | null)[] = [params.environment ?? 'DEMO'];
   let paramIdx = 2;
 
-  if (params.search && params.search.trim()) {
-    conditions.push(
-      `(te.symbol ILIKE $${paramIdx} OR te.binance_order_id ILIKE $${paramIdx} OR te.client_order_id ILIKE $${paramIdx} OR u.email ILIKE $${paramIdx})`,
-    );
-    queryParams.push(`%${params.search.trim()}%`);
-    paramIdx++;
-  }
+  paramIdx = pushExecutionSearchCondition(conditions, queryParams, paramIdx, params.search);
 
   if (params.customerId && params.customerId !== 'ALL') {
     conditions.push(`te.user_id = $${paramIdx++}`);
@@ -1172,13 +1280,7 @@ export async function getTradeLifecycleAudit(
   const queryParams: (string | number | boolean | null)[] = [params.environment ?? 'DEMO'];
   let paramIdx = 2;
 
-  if (params.search && params.search.trim()) {
-    conditions.push(
-      `(te.symbol ILIKE $${paramIdx} OR te.binance_order_id ILIKE $${paramIdx} OR te.client_order_id ILIKE $${paramIdx} OR u.email ILIKE $${paramIdx})`,
-    );
-    queryParams.push(`%${params.search.trim()}%`);
-    paramIdx++;
-  }
+  paramIdx = pushExecutionSearchCondition(conditions, queryParams, paramIdx, params.search);
 
   if (params.customerId && params.customerId !== 'ALL') {
     conditions.push(`te.user_id = $${paramIdx++}`);

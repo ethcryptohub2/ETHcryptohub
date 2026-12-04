@@ -6,6 +6,7 @@ import {
   DateFilterType,
   PerformanceFilterParams,
   DailyBreakdownRow,
+  WeeklyBreakdownRow,
 } from '@/lib/trade-performance-analytics';
 
 export const runtime = 'nodejs';
@@ -56,11 +57,13 @@ export async function GET(request: NextRequest) {
     const filename = `trade-performance-${environment.toLowerCase()}-${reportType}-${nowIso}.csv`;
 
     if (reportType === 'executions') {
+      const sortBy = searchParams.get('sortField') || searchParams.get('sortBy') || 'created_at';
+      const sortOrder = (searchParams.get('sortOrder')?.toUpperCase() === 'ASC' ? 'ASC' : 'DESC') as 'ASC' | 'DESC';
       const history = await getDetailedExecutionHistory({
         ...filterParams,
         search: searchParams.get('search') || '',
-        sortBy: 'created_at',
-        sortOrder: 'DESC',
+        sortBy,
+        sortOrder,
       }, true);
 
       const headers = [
@@ -124,7 +127,51 @@ export async function GET(request: NextRequest) {
       ]);
 
       csvContent = [toCsvRow(headers), ...rows.map(toCsvRow)].join('\r\n');
-    } else if (reportType === 'daily' || reportType === 'weekly' || reportType === 'custom') {
+    } else if (reportType === 'weekly') {
+      const analytics = await getTradePerformanceAnalytics(filterParams);
+
+      const headers = [
+        'Week Start (IST)',
+        'Total Trades',
+        'Closed Trades',
+        'Winning Trades',
+        'Losing Trades',
+        'TP1 Hits',
+        'TP2 Hits',
+        'TP3 Hits',
+        'SL Hits',
+        'Trailing Stop Hits',
+        'Gross Realized Profit (USDT)',
+        'Gross Realized Loss (USDT)',
+        'Trading Commissions (USDT)',
+        'Net Funding Fees (USDT)',
+        'Net Realized PnL (USDT)',
+        'Closed Trades Missing Verified Financial Evidence',
+        'Win Rate (%)',
+      ];
+
+      const rows = analytics.weeklyBreakdown.map((w: WeeklyBreakdownRow) => [
+        w.weekStartIst,
+        w.totalTrades,
+        w.closedTrades,
+        w.winningTrades,
+        w.losingTrades,
+        w.tp1Hits,
+        w.tp2Hits,
+        w.tp3Hits,
+        w.slHits,
+        w.trailingStopHits,
+        w.grossRealizedProfit.toFixed(4),
+        w.grossRealizedLoss.toFixed(4),
+        w.commissions.toFixed(4),
+        w.unverifiedClosedTrades > 0 ? '' : w.fundingFees.toFixed(4),
+        w.unverifiedClosedTrades > 0 ? '' : w.netRealizedPnl.toFixed(4),
+        w.unverifiedClosedTrades,
+        w.unverifiedClosedTrades > 0 ? '' : w.closedTrades > 0 ? ((w.winningTrades / w.closedTrades) * 100).toFixed(1) : '0.0',
+      ]);
+
+      csvContent = [toCsvRow(headers), ...rows.map(toCsvRow)].join('\r\n');
+    } else if (reportType === 'daily' || reportType === 'custom') {
       const analytics = await getTradePerformanceAnalytics(filterParams);
 
       const headers = [

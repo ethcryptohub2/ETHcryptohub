@@ -270,6 +270,7 @@ test('Worker enforces minimum interval before chart upload, decrements retry cou
             rows: [{
               emergency_stop: false,
               master_auto_trigger: true,
+              applied_template_version: 1,
               publishing_mode: 'AUTOMATIC_PUBLIC_POSTING',
               standard_enabled: true,
               high_risk_enabled: true,

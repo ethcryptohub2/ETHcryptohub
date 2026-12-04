@@ -1,4 +1,5 @@
 import { writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { evaluateSignalQuality } from '../lib/signal-quality-supervisor.ts';
 import { pool, query } from '../lib/db.ts';
 
@@ -32,9 +33,66 @@ function finiteNumber(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function timestampMs(value) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'number') return Number.isFinite(value) ? value : Number.NaN;
+  return typeof value === 'string' ? Date.parse(value) : Number.NaN;
+}
+
 function direction(value, allowNeutral = false) {
   if (value === 'BULLISH' || value === 'BEARISH' || (allowNeutral && value === 'NEUTRAL')) return value;
   return 'UNAVAILABLE';
+}
+
+export function resolveStructureAlignment(row) {
+  const hasExplicitAlignment = typeof row.structure_aligned === 'boolean';
+  if (!hasExplicitAlignment && row.scanner_type !== 'HIGH_RISK') return null;
+  if (row.structure_source !== 'BINANCE_PUBLIC_CLOSED_KLINES') return null;
+
+  const generatedAt = timestampMs(row.generated_at);
+  const capturedAt = timestampMs(row.snapshot_captured_at);
+  const candleCloseAt = timestampMs(row.last_candle_close_at);
+  const observedAt = finiteNumber(row.structure_observed_at);
+  const entryPrice = finiteNumber(row.entry_price);
+  const support = finiteNumber(row.support_lvl);
+  const resistance = finiteNumber(row.resistance_lvl);
+  const timeframe = /^(\d+)(m|h)$/.exec(row.timeframe ?? '');
+  if (
+    !Number.isFinite(generatedAt) ||
+    !Number.isFinite(capturedAt) ||
+    !Number.isFinite(candleCloseAt) ||
+    observedAt === null ||
+    entryPrice === null ||
+    !timeframe ||
+    capturedAt > generatedAt ||
+    observedAt > generatedAt ||
+    candleCloseAt > generatedAt
+  ) return null;
+
+  const intervalMs = Number(timeframe[1]) * (timeframe[2] === 'h' ? 3_600_000 : 60_000);
+  const candleAgeMs = generatedAt - candleCloseAt;
+  if (candleAgeMs < 0 || candleAgeMs > Math.max(intervalMs * 1.5, 5 * 60_000)) return null;
+
+  if (hasExplicitAlignment) return row.structure_aligned;
+  if (row.scanner_type !== 'HIGH_RISK') return null;
+  if (row.side === 'SHORT' && support !== null) return entryPrice < support;
+  if (row.side === 'LONG' && resistance !== null) return entryPrice > resistance;
+  return null;
+}
+
+export function chronologicalFoldRanges(length, warmup, foldCount = 5) {
+  if (!Number.isInteger(length) || !Number.isInteger(warmup) || !Number.isInteger(foldCount) ||
+      length < 0 || warmup < 0 || warmup > length || foldCount < 1) {
+    throw new RangeError('Invalid chronological fold dimensions.');
+  }
+  const remaining = length - warmup;
+  const ranges = [];
+  for (let index = 0; index < foldCount; index += 1) {
+    const start = warmup + Math.floor(remaining * index / foldCount);
+    const end = warmup + Math.floor(remaining * (index + 1) / foldCount);
+    if (end > start) ranges.push({ start, end });
+  }
+  return ranges;
 }
 
 function mappedInput(row, approvedToday, consecutiveLosses) {
@@ -43,23 +101,13 @@ function mappedInput(row, approvedToday, consecutiveLosses) {
   const emaDirection = row.ema_dir ??
     (ema9 !== null && ema20 !== null ? (ema9 > ema20 ? 'BULLISH' : ema9 < ema20 ? 'BEARISH' : 'MIXED') : 'UNAVAILABLE');
   const entryPrice = finiteNumber(row.entry_price);
-  const support = finiteNumber(row.support_lvl);
-  const resistance = finiteNumber(row.resistance_lvl);
-  const breakoutLevel = finiteNumber(row.breakout_level);
-  const structureAligned = row.structure_aligned === true || row.structure_aligned === false
-    ? row.structure_aligned
-    : breakoutLevel !== null
-      ? true
-      : support !== null && resistance !== null && entryPrice !== null
-        ? (row.side === 'LONG' ? entryPrice >= support && entryPrice <= resistance * 1.01 : entryPrice <= resistance && entryPrice >= support * 0.99)
-        : null;
   return {
     scannerType: row.scanner_type,
     symbol: row.symbol,
     side: row.side,
     timeframe: row.timeframe,
-    generatedAtMs: Date.parse(row.generated_at),
-    evaluatedAtMs: Date.parse(row.generated_at),
+    generatedAtMs: timestampMs(row.generated_at),
+    evaluatedAtMs: timestampMs(row.generated_at),
     entryPrice,
     stopLoss: finiteNumber(row.initial_stop),
     tp3: finiteNumber(row.tp3),
@@ -70,7 +118,7 @@ function mappedInput(row, approvedToday, consecutiveLosses) {
     supertrend: direction(row.supertrend_dir),
     emaDirection: direction(emaDirection),
     btcRegime: direction(row.btc_regime, true),
-    structureAligned,
+    structureAligned: resolveStructureAlignment(row),
     duplicate: false,
     approvedToday,
     consecutiveLosses,
@@ -80,9 +128,11 @@ function mappedInput(row, approvedToday, consecutiveLosses) {
 async function main() {
   const result = await query(`SELECT s.id::text, s.scanner_type, s.symbol, s.side, s.timeframe,
       s.generated_at, s.status, s.setup_score, s.entry_price::text, s.initial_stop::text, s.tp3::text,
-      COALESCE(snapshot.indicator_snapshot->>'breakoutLevel', snapshot.indicator_snapshot->'context'->>'breakoutLevel', s.research_snapshot->>'breakoutLevel', s.research_snapshot->'context'->>'breakoutLevel') AS breakout_level,
-      COALESCE(snapshot.market_structure_snapshot->>'support', snapshot.indicator_snapshot->'supportResistance'->>'support', s.research_snapshot->'supportResistance'->>'support') AS support_lvl,
-      COALESCE(snapshot.market_structure_snapshot->>'resistance', snapshot.indicator_snapshot->'supportResistance'->>'resistance', s.research_snapshot->'supportResistance'->>'resistance') AS resistance_lvl,
+      s.last_candle_close_at, snapshot.captured_at AS snapshot_captured_at,
+      snapshot.market_structure_snapshot->>'source' AS structure_source,
+      snapshot.market_structure_snapshot->>'support' AS support_lvl,
+      snapshot.market_structure_snapshot->>'resistance' AS resistance_lvl,
+      snapshot.market_structure_snapshot->>'observedAt' AS structure_observed_at,
       COALESCE(snapshot.indicator_snapshot->>'ema9', snapshot.indicator_snapshot->'context'->>'ema9', s.research_snapshot->>'ema9', s.research_snapshot->'context'->>'ema9') AS ema9,
       COALESCE(snapshot.indicator_snapshot->>'ema20', snapshot.indicator_snapshot->'context'->>'ema20', s.research_snapshot->>'ema20', s.research_snapshot->'context'->>'ema20') AS ema20,
       COALESCE(snapshot.indicator_snapshot->'ema'->>'direction', snapshot.indicator_snapshot->'context'->>'emaDirection', s.research_snapshot->'ema'->>'direction', s.research_snapshot->'context'->>'emaDirection') AS ema_dir,
@@ -106,25 +156,32 @@ async function main() {
   const normalized = rows.map((row) => ({ ...row, netPnl: row.net_pnl === null ? null : Number(row.net_pnl) }));
   const approved = [];
   const approvedClosures = [];
+  const rejectionReasonCounts = new Map();
+  const rejectionReasonCountsByScanner = new Map();
   let consecutiveLosses = 0; let day = ''; let approvedToday = 0;
   for (const row of normalized) {
-    const signalAt = Date.parse(row.generated_at);
-    const signalDay = new Date(row.generated_at).toISOString().slice(0, 10);
+    const signalAt = timestampMs(row.generated_at);
+    const signalDay = new Date(signalAt).toISOString().slice(0, 10);
     if (signalDay !== day) {
       day = signalDay;
       approvedToday = 0;
-      consecutiveLosses = 0;
     }
     while (approvedClosures.length > 0 && approvedClosures[0].at <= signalAt) {
       const event = approvedClosures.shift();
       consecutiveLosses = event.pnl < 0 ? consecutiveLosses + 1 : 0;
     }
     const decision = evaluateSignalQuality(mappedInput(row, approvedToday, consecutiveLosses));
+    for (const reason of decision.reasons) {
+      rejectionReasonCounts.set(reason, (rejectionReasonCounts.get(reason) ?? 0) + 1);
+      const strategyCounts = rejectionReasonCountsByScanner.get(row.scanner_type) ?? new Map();
+      strategyCounts.set(reason, (strategyCounts.get(reason) ?? 0) + 1);
+      rejectionReasonCountsByScanner.set(row.scanner_type, strategyCounts);
+    }
     if (decision.approved) {
       approvedToday += 1;
       approved.push({ ...row, qualityScore: decision.score });
       if (row.closed_at && row.netPnl !== null && Number.isFinite(row.netPnl)) {
-        approvedClosures.push({ at: Date.parse(row.closed_at), pnl: row.netPnl });
+        approvedClosures.push({ at: timestampMs(row.closed_at), pnl: row.netPnl });
         approvedClosures.sort((a, b) => a.at - b.at);
       }
     }
@@ -132,38 +189,57 @@ async function main() {
   const warmup = Math.floor(rows.length * 0.3);
   const testRows = normalized.slice(warmup);
   const approvedIds = new Set(approved.map((row) => row.id));
-  const folds = [];
-  const foldSize = Math.max(1, Math.floor((rows.length - warmup) / 5));
-  for (let start = warmup; start < rows.length; start += foldSize) {
-    const test = normalized.slice(start, Math.min(rows.length, start + foldSize));
-    folds.push({
-      trainingEnd: rows[start - 1]?.generated_at ?? null,
+  const folds = chronologicalFoldRanges(rows.length, warmup).map(({ start, end }) => {
+    const test = normalized.slice(start, end);
+    return {
+      trainingEnd: normalized[start - 1]?.generated_at ?? null,
       testStart: test[0]?.generated_at ?? null,
       testEnd: test.at(-1)?.generated_at ?? null,
       baseline: metrics(test),
       proposed: metrics(test.filter((row) => approvedIds.has(row.id))),
-    });
-  }
+    };
+  });
 
   const verifiedRows = normalized.filter((row) => row.netPnl !== null);
   const verifiedWarmup = Math.floor(verifiedRows.length * 0.3);
   const verifiedOos = verifiedRows.slice(verifiedWarmup);
-  const verifiedFolds = [];
-  const vFoldSize = Math.max(1, Math.floor((verifiedRows.length - verifiedWarmup) / 5));
-  for (let start = verifiedWarmup; start < verifiedRows.length; start += vFoldSize) {
-    const test = verifiedRows.slice(start, Math.min(verifiedRows.length, start + vFoldSize));
-    verifiedFolds.push({
+  const verifiedFolds = chronologicalFoldRanges(verifiedRows.length, verifiedWarmup).map(({ start, end }) => {
+    const test = verifiedRows.slice(start, end);
+    return {
       trainingEnd: verifiedRows[start - 1]?.generated_at ?? null,
       testStart: test[0]?.generated_at ?? null,
       testEnd: test.at(-1)?.generated_at ?? null,
       baseline: metrics(test),
       proposed: metrics(test.filter((row) => approvedIds.has(row.id))),
-    });
-  }
+    };
+  });
+  const strategyResults = Object.fromEntries(['STANDARD', 'HIGH_RISK'].map((scannerType) => {
+    const allSignals = normalized.filter((row) => row.scanner_type === scannerType);
+    const strategyApproved = approved.filter((row) => row.scanner_type === scannerType);
+    const oosSignals = testRows.filter((row) => row.scanner_type === scannerType);
+    const strategyVerified = verifiedRows.filter((row) => row.scanner_type === scannerType);
+    const strategyVerifiedOos = strategyVerified.slice(Math.floor(strategyVerified.length * 0.3));
+    const strategyApprovedIds = new Set(strategyApproved.map((row) => row.id));
+    return [scannerType, {
+      completeHistory: {
+        baseline: metrics(allSignals),
+        proposed: metrics(strategyApproved),
+      },
+      outOfSample: {
+        baseline: metrics(oosSignals),
+        proposed: metrics(oosSignals.filter((row) => strategyApprovedIds.has(row.id))),
+      },
+      verifiedTradeHorizon: {
+        baseline: metrics(strategyVerifiedOos),
+        proposed: metrics(strategyVerifiedOos.filter((row) => strategyApprovedIds.has(row.id))),
+      },
+    }];
+  }));
+  const formatCounts = (counts) => Object.fromEntries([...counts.entries()].sort(([a], [b]) => a.localeCompare(b)));
 
   const report = {
     generatedAt: new Date().toISOString(),
-    methodology: 'Fixed policy; chronological 30% warmup plus five untouched forward test windows. Decisions use only signal-time snapshots and prior approved closed outcomes (daily breaker reset).',
+    methodology: 'Fixed policy; chronological 30% warmup followed by five equal, non-overlapping forward test folds. Decisions use only signal-time snapshots and prior approved closed outcomes; daily caps reset at UTC day boundaries while the loss breaker persists across days.',
     caveats: ['Historical MFE/MAE is unavailable.', 'Missing net P&L is excluded from financial metrics.', 'Results do not authorize customer enforcement.'],
     policy: { minimumScore: 85, minimumRiskReward: 2, maximumApprovedDaily: 5, maximumConsecutiveLosses: 2 },
     completeHistory: metrics(normalized),
@@ -174,10 +250,17 @@ async function main() {
     verifiedTradeHorizonBaseline: metrics(verifiedOos),
     verifiedTradeHorizonProposed: metrics(verifiedOos.filter((row) => approvedIds.has(row.id))),
     verifiedFolds,
+    strategyResults,
+    rejectionReasonCounts: formatCounts(rejectionReasonCounts),
+    rejectionReasonCountsByScanner: Object.fromEntries(
+      [...rejectionReasonCountsByScanner.entries()].map(([scannerType, counts]) => [scannerType, formatCounts(counts)]),
+    ),
   };
   const serialized = `${JSON.stringify(report, null, 2)}\n`;
   if (output) await writeFile(output, serialized, 'utf8');
   process.stdout.write(serialized);
 }
 
-try { await main(); } finally { await pool().end(); }
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try { await main(); } finally { await pool().end(); }
+}

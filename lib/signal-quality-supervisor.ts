@@ -150,7 +150,7 @@ export function evaluateSignalQuality(
     input.quoteVolume24h >= policy.minimumQuoteVolume && input.relativeVolume !== null &&
     Number.isFinite(input.relativeVolume) && input.relativeVolume >= 1.2;
   const volatilityValid = input.atr !== null && Number.isFinite(input.atr) &&
-    input.atr > 0 && riskPercent >= 0.75 && riskPercent <= 4;
+    input.atr > 0 && riskPercent >= 0.75 - 1e-9 && riskPercent <= 4 + 1e-9;
   const components = {
     trend: trendAligned ? 20 : 0,
     structure: input.structureAligned === true ? 15 : 0,

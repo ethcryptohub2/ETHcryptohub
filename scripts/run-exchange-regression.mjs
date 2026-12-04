@@ -37,7 +37,10 @@ for (const [index, file] of files.entries()) {
   const needsTsx =
     /ai-.*batch\d+\.test\.mjs$/.test(file) ||
     /[\\/]ai-[^\\/]+\.test\.mjs$/.test(file) ||
-    file.endsWith('binance-credential-route.test.mjs');
+    file.endsWith('binance-credential-route.test.mjs') ||
+    file.endsWith('binance-live-recovery.test.mjs') ||
+    file.endsWith('signal-guardian.test.mjs') ||
+    file.endsWith('staging-scanner-evaluation.test.mjs');
 
   const args = [
     ...(needsTsx ? ['--import', 'tsx'] : []),

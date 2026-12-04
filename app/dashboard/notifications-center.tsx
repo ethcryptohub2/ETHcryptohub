@@ -241,7 +241,7 @@ export function NotificationsCenter() {
       <button type="button" className="text-button" onClick={() => setToast(null)} aria-label="Dismiss notification">Dismiss</button>
     </div>}
     <div className="notification-center-heading">
-      <div><p className="mono">LIVE ALERTS</p><h2><svg className="notification-bell" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg> Notification Center <span className="notification-count">{unreadCount}</span></h2></div>
+      <div><p className="mono">LIVE ALERTS</p><h2><svg className="notification-bell" width={22} height={22} viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg> Notification Center <span className="notification-count">{unreadCount}</span></h2></div>
       <button type="button" className="button-secondary" disabled={!unreadCount} onClick={() => void markAllRead()}>Mark All as Read</button>
     </div>
     <p className="muted">Server-saved signal events · {serverNow

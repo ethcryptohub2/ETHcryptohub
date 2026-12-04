@@ -633,7 +633,11 @@ export async function reconcileBinanceDemoReporting(options: {
            FROM public.trade_executions
           WHERE user_id = $1 AND exchange = 'BINANCE' AND environment = 'DEMO'
             AND execution_status IN ('ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED', 'CLOSED')
-            AND ($2::boolean = TRUE OR COALESCE(reconciliation_status, 'PENDING') <> 'RECONCILED')
+            AND (
+              $2::boolean = TRUE
+              OR COALESCE(reconciliation_status, 'PENDING') <> 'RECONCILED'
+              OR (execution_status = 'CLOSED' AND (net_realized_pnl IS NULL OR exit_fill_price IS NULL))
+            )
           ORDER BY (COALESCE(reconciliation_status, 'PENDING') <> 'RECONCILED') DESC, id DESC
           LIMIT $3`,
         [user_id, Boolean(options.force), Math.max(1, Math.min(options.maxExecutionLimit ?? 150, 1500))],
@@ -654,6 +658,26 @@ export async function reconcileBinanceDemoReporting(options: {
 
           if (exec.exit_order_id) {
             verifiedExitOrders.set(String(exec.exit_order_id), 'MANUAL_CLOSE');
+          } else if (exec.execution_status === 'CLOSED') {
+            const candidateExitClientIds = [
+              exec.exit_client_order_id,
+              `ec${exec.id}`.slice(0, 36),
+            ].filter((v): v is string => Boolean(v));
+            if (candidateExitClientIds.length > 0) {
+              const cachedCloseOrd = await query<{ order_id: string | null }>(
+                `SELECT order_id
+                   FROM public.binance_demo_reconciliation_records
+                  WHERE user_id = $1 AND symbol = $2 AND record_type = 'ORDER'
+                    AND client_order_id = ANY($3::TEXT[])
+                    AND order_id ~ '^[1-9][0-9]*$'
+                  ORDER BY trade_time DESC LIMIT 1`,
+                [user_id, symbol, candidateExitClientIds],
+              );
+              const cachedCloseOrderId = cachedCloseOrd.rows[0]?.order_id;
+              if (cachedCloseOrderId) {
+                verifiedExitOrders.set(cachedCloseOrderId, 'MANUAL_CLOSE');
+              }
+            }
           }
 
           if (exec.execution_status === 'CLOSED') {

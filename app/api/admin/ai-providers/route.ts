@@ -13,6 +13,7 @@ import { encryptApiKey, decryptApiKey, keyLast4 } from '../../../../lib/ai/key-e
 import { createAdvisorySupervisor } from '../../../../lib/ai/supervisor';
 import { isAllowedProviderEndpoint, requiresNewProviderKey } from '../../../../lib/ai/provider-security';
 import { discoverProviderModels } from '../../../../lib/ai/model-discovery';
+import { providerFailureCooldownMs } from '../../../../lib/ai/test-budget';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -159,10 +160,14 @@ function computeEffectiveStatus(
   if (lastErrMs > 0 && lastErrMs > lastOkMs) {
     const consecutive = ev?.consecutive_failures ?? 0;
     const isRateLimited = ev?.last_status === 'RATE_LIMITED';
-    if ((consecutive >= row.failures_before_open || isRateLimited) && lastErrMs + row.cooldown_ms > Date.now()) {
+    const effectiveCooldownMs = Math.max(
+      row.cooldown_ms,
+      providerFailureCooldownMs(ev?.last_error_code ?? u?.last_error ?? null),
+    );
+    if ((consecutive >= row.failures_before_open || isRateLimited) && lastErrMs + effectiveCooldownMs > Date.now()) {
       return {
         effectiveStatus: 'COOLDOWN',
-        cooldownRemainingMs: Math.max(0, lastErrMs + row.cooldown_ms - Date.now()),
+        cooldownRemainingMs: Math.max(0, lastErrMs + effectiveCooldownMs - Date.now()),
       };
     }
     return { effectiveStatus: 'FAILED', cooldownRemainingMs: 0 };
@@ -603,11 +608,12 @@ export async function POST(request: NextRequest) {
       const controlsResult = await query<{
         emergency_stop: boolean;
         external_calls_enabled: boolean;
+        daily_spend_limit_usd: string;
         max_output_tokens: number;
         request_timeout_ms: number;
       }>(
         `SELECT emergency_stop, external_calls_enabled,
-                max_output_tokens, request_timeout_ms
+                daily_spend_limit_usd, max_output_tokens, request_timeout_ms
            FROM public.ai_supervisor_settings
           WHERE singleton_id = TRUE`,
       );
@@ -621,7 +627,14 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const rawCost = resolveRuntimeMaxCostRaw();
+      const rawCost = resolveRuntimeMaxCostRaw({
+        dailySpendLimitUsd: controls.daily_spend_limit_usd,
+      });
+      const allowPaid =
+        rawCost !== '0.0000' &&
+        process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true' &&
+        Number.isFinite(Number(controls.daily_spend_limit_usd)) &&
+        Number(controls.daily_spend_limit_usd) > 0;
 
       const providers: Provider[] = [];
 
@@ -642,6 +655,7 @@ export async function POST(request: NextRequest) {
             rawCost,
             {
               enabled: externalAiEnabled,
+              allowPaid,
               maxOutputTokens: controls.max_output_tokens,
               timeoutMs: controls.request_timeout_ms,
             },

@@ -171,9 +171,11 @@ export function evaluateGlobalRuntimeGate(input: {
     };
   }
 
+  const runtimeMaxCost = env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD?.trim() ?? '';
   const freeAllowed = env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true';
   const spendLimit = Number(settings.daily_spend_limit_usd);
   const paidAllowed =
+    runtimeMaxCost !== '0.0000' &&
     env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true' &&
     Number.isFinite(spendLimit) &&
     spendLimit > 0;
@@ -446,7 +448,7 @@ async function executeSingleAgent(
        FROM public.ai_advisory_agent_runs
       WHERE agent_id = $1
         AND started_at >= date_trunc('day', NOW(), 'UTC')
-        AND status IN ('SUCCESS', 'CACHE_HIT')`,
+        AND status IN ('OK', 'SUCCESS', 'CACHE_HIT')`,
     [agent.id],
   );
   const runsToday = runsTodayRes.rows[0]?.count ?? 0;
@@ -603,6 +605,76 @@ async function executeSingleAgent(
   };
 }
 
+export function selectDueAdvisoryAgents(input: {
+  agents: readonly AgentRow[];
+  runsTodayByAgent: ReadonlyMap<number, number>;
+  nowMs: number;
+  maxBatch: number;
+  agentId?: number | null;
+  forceRun?: boolean;
+}): {
+  queued: AgentRow[];
+  newlyExhaustedIds: number[];
+} {
+  const newlyExhaustedIds = input.agents
+    .filter((agent) => {
+      if (!agent.enabled) return false;
+      const runsToday = input.runsTodayByAgent.get(agent.id) ?? 0;
+      const exhausted = agent.quota_daily <= 0 || runsToday >= agent.quota_daily;
+      return exhausted && agent.last_status !== 'QUOTA_EXHAUSTED';
+    })
+    .map((agent) => agent.id);
+
+  if (input.agentId) {
+    return {
+      queued: input.agents.filter((a) => a.id === input.agentId),
+      newlyExhaustedIds,
+    };
+  }
+
+  const hasRemainingQuota = (agent: AgentRow) => {
+    const runsToday = input.runsTodayByAgent.get(agent.id) ?? 0;
+    return agent.quota_daily > 0 && runsToday < agent.quota_daily;
+  };
+
+  if (input.forceRun) {
+    return {
+      queued: input.agents
+        .filter((a) => a.enabled && hasRemainingQuota(a))
+        .slice(0, input.maxBatch),
+      newlyExhaustedIds,
+    };
+  }
+
+  const due = input.agents.filter((a) => {
+    if (!a.enabled || !hasRemainingQuota(a)) return false;
+    if (!a.last_run_at) return true;
+    const lastMs = a.last_run_at instanceof Date
+      ? a.last_run_at.getTime()
+      : Date.parse(String(a.last_run_at));
+    if (!Number.isFinite(lastMs)) return true;
+    return input.nowMs - lastMs >= a.schedule_interval_seconds * 1000;
+  });
+
+  // Order oldest-run-first so higher-ID agents cannot be starved when maxBatch < due.length.
+  due.sort((a, b) => {
+    const aMs = a.last_run_at
+      ? (a.last_run_at instanceof Date ? a.last_run_at.getTime() : Date.parse(String(a.last_run_at)))
+      : 0;
+    const bMs = b.last_run_at
+      ? (b.last_run_at instanceof Date ? b.last_run_at.getTime() : Date.parse(String(b.last_run_at)))
+      : 0;
+    const safeA = Number.isFinite(aMs) ? aMs : 0;
+    const safeB = Number.isFinite(bMs) ? bMs : 0;
+    return safeA - safeB || a.priority - b.priority || a.id - b.id;
+  });
+
+  return {
+    queued: due.slice(0, input.maxBatch),
+    newlyExhaustedIds,
+  };
+}
+
 export async function runAdvisoryAgents(options: {
   agentId?: number | null;
   triggerSource?: 'ADMIN_MANUAL' | 'CRON' | 'WORKER';
@@ -626,7 +698,7 @@ export async function runAdvisoryAgents(options: {
 
   tickInFlight = true;
   try {
-    const [settingsRes, providerRowsRes, agentRowsRes] = await Promise.all([
+    const [settingsRes, providerRowsRes, agentRowsRes, runsTodayRes, globalUsageRes] = await Promise.all([
       query<SupervisorControlRow>(
         `SELECT emergency_stop, external_calls_enabled, execution_mode,
                 primary_provider_id, daily_request_limit, daily_token_limit,
@@ -650,6 +722,18 @@ export async function runAdvisoryAgents(options: {
                 last_run_at, last_heartbeat_at, last_status, last_error
            FROM public.ai_advisory_agents
           ORDER BY priority ASC, id ASC`,
+      ),
+      query<{ agent_id: number; cnt: number }>(
+        `SELECT agent_id, COUNT(*)::int AS cnt
+           FROM public.ai_advisory_agent_runs
+          WHERE started_at >= date_trunc('day', NOW(), 'UTC')
+            AND status IN ('OK', 'SUCCESS', 'CACHE_HIT')
+          GROUP BY agent_id`,
+      ),
+      query<{ total_requests: number }>(
+        `SELECT COALESCE(SUM(requests_total), 0)::int AS total_requests
+           FROM public.ai_provider_usage
+          WHERE period_hour >= date_trunc('day', NOW(), 'UTC')`,
       ),
     ]);
 
@@ -685,7 +769,9 @@ export async function runAdvisoryAgents(options: {
       };
     }
 
-    const rawCost = resolveRuntimeMaxCostRaw();
+    const rawCost = resolveRuntimeMaxCostRaw({
+      dailySpendLimitUsd: settings.daily_spend_limit_usd,
+    });
     const providers: Provider[] = [];
     for (const row of providerRowsRes.rows) {
       const encrypted = row.api_key_encrypted ?? '';
@@ -693,6 +779,7 @@ export async function runAdvisoryAgents(options: {
         const apiKey = encrypted ? decryptApiKey(encrypted) : '';
         const built = buildRuntimeProvider(row, apiKey, rawCost, {
           enabled: externalAiEnabled,
+          allowPaid: gate.paidAllowed,
           maxOutputTokens: settings.max_output_tokens,
           timeoutMs: settings.request_timeout_ms,
         });
@@ -726,38 +813,73 @@ export async function runAdvisoryAgents(options: {
     const nowMs = Date.now();
     const maxBatch = Math.max(1, Math.min(options.limit ?? 13, 13));
     const forceRun = options.forceRun === true;
+    const runsTodayByAgent = new Map(runsTodayRes.rows.map((r) => [r.agent_id, r.cnt]));
+    const selection = selectDueAdvisoryAgents({
+      agents,
+      runsTodayByAgent,
+      nowMs,
+      maxBatch,
+      agentId: options.agentId,
+      forceRun,
+    });
 
-    let queued: AgentRow[];
-    if (options.agentId) {
-      queued = agents.filter((a) => a.id === options.agentId);
-      if (!queued.length) {
-        return {
-          ok: false,
-          status: 404,
-          gated: false,
-          mode: 'AI_CONNECTED',
-          tickedAt,
-          activeAgents,
-          queuedAgents: 0,
-          executed: [],
-          reason: 'Agent not found.',
-        };
-      }
-    } else if (forceRun) {
-      queued = agents.filter((a) => a.enabled).slice(0, maxBatch);
-    } else {
-      queued = agents
-        .filter((a) => {
-          if (!a.enabled) return false;
-          if (!a.last_run_at) return true;
-          const lastMs = a.last_run_at instanceof Date
-            ? a.last_run_at.getTime()
-            : Date.parse(String(a.last_run_at));
-          if (!Number.isFinite(lastMs)) return true;
-          return nowMs - lastMs >= a.schedule_interval_seconds * 1000;
-        })
-        .slice(0, maxBatch);
+    if (selection.newlyExhaustedIds.length > 0) {
+      await query(
+        `UPDATE public.ai_advisory_agents
+            SET last_heartbeat_at = NOW(),
+                last_status = 'QUOTA_EXHAUSTED',
+                last_error = 'Daily advisory quota reached.'
+          WHERE id = ANY($1::int[])`,
+        [selection.newlyExhaustedIds],
+      );
     }
+
+    if (options.agentId && !selection.queued.length) {
+      return {
+        ok: false,
+        status: 404,
+        gated: false,
+        mode: 'AI_CONNECTED',
+        tickedAt,
+        activeAgents,
+        queuedAgents: 0,
+        executed: [],
+        reason: 'Agent not found.',
+      };
+    }
+
+    const totalRequestsToday = globalUsageRes.rows[0]?.total_requests ?? 0;
+    const globalQuotaExhausted =
+      totalRequestsToday >= settings.daily_request_limit ||
+      (totalRequestsToday + 1) * settings.max_output_tokens > settings.daily_token_limit;
+
+    if (!options.agentId && globalQuotaExhausted) {
+      const reason = 'Global daily request or token quota reached for today UTC.';
+      await persistSupervisorHeartbeat({
+        lastTickAt: tickedAt,
+        triggerSource: options.triggerSource ?? 'ADMIN_MANUAL',
+        mode: 'AI_CONNECTED',
+        activeAgents,
+        queuedAgents: 0,
+        executedCount: 0,
+        successCount: 0,
+        providerCount: providers.length,
+        reason,
+      });
+      return {
+        ok: true,
+        status: 200,
+        gated: false,
+        mode: 'AI_CONNECTED',
+        tickedAt,
+        activeAgents,
+        queuedAgents: 0,
+        executed: [],
+        reason,
+      };
+    }
+
+    const queued = selection.queued;
 
     const telemetry = queued.length > 0 ? await collectAdvisoryTelemetry() : null;
     const executed: AgentRunSummary[] = [];

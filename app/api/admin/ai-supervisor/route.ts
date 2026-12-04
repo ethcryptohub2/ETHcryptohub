@@ -182,8 +182,14 @@ export async function PATCH(request: NextRequest) {
           `SELECT EXISTS (
              SELECT 1 FROM public.ai_provider_configs
              WHERE enabled = TRUE
-               AND is_free_tier = TRUE
-               AND free_eligibility_verified = TRUE
+               AND (
+                 provider_type = 'OLLAMA'
+                 OR (
+                   is_free_tier = TRUE
+                   AND free_eligibility_verified = TRUE
+                   AND monthly_cost_limit_usd = 0
+                 )
+               )
            ) AS available`,
         );
         if (!freeProvider.rows[0]?.available) {

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { runtimeCostMicros } from './runtime-cost';
 import { ProviderFailure, type Provider } from './gateway';
 import { createBudgetedAdvisoryRuntime } from './runtime-admission';
+import { isAiDispatchAllowed } from './dispatch-policy';
 import { reserveProviderRuntime } from './test-budget';
 import { query } from '../db';
 
@@ -14,16 +15,27 @@ export function externalAiEnabled(): boolean {
   return process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true';
 }
 
-export function resolveRuntimeMaxCostRaw(): string {
+export function resolveRuntimeMaxCostRaw(options?: {
+  dailySpendLimitUsd?: number | string | null;
+}): string {
   const configured = process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD?.trim() ?? '';
-  if (configured && configured !== '0.0000') {
-    return configured;
+  if (configured === '0.0000') {
+    return '0.0000';
   }
-  if (process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true') {
+  const spendLimitRaw = options?.dailySpendLimitUsd;
+  const spendLimitAllowed =
+    spendLimitRaw === undefined || spendLimitRaw === null
+      ? true
+      : Number.isFinite(Number(spendLimitRaw)) && Number(spendLimitRaw) > 0;
+
+  if (spendLimitAllowed && process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true') {
+    if (configured) {
+      return configured;
+    }
     const testCap = process.env.SMARTEXIT_AI_TEST_MAX_COST_USD?.trim() ?? '';
     return testCap && testCap !== '0.0000' ? testCap : '0.0100';
   }
-  if (configured === '0.0000' || process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true') {
+  if (process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true') {
     return '0.0000';
   }
   return '';
@@ -228,10 +240,10 @@ export function createDatabaseBackedAdvisoryRuntime(
           try {
             await query(
               `UPDATE public.ai_request_claims
-                  SET status = $2,
+                  SET status = $2::varchar,
                       finished_at = NOW(),
                       expires_at = CASE
-                        WHEN $2 = 'COMPLETED'
+                        WHEN $2::text = 'COMPLETED'
                           THEN NOW() + INTERVAL '5 minutes'
                         ELSE NOW()
                       END
@@ -303,11 +315,12 @@ export function createDatabaseBackedAdvisoryRuntime(
         external_calls_enabled: boolean;
         daily_request_limit: number;
         daily_token_limit: number;
+        daily_spend_limit_usd: string;
         response_cache_ttl_seconds: number;
       }>(
         `SELECT emergency_stop, external_calls_enabled,
                 daily_request_limit, daily_token_limit,
-                response_cache_ttl_seconds
+                daily_spend_limit_usd, response_cache_ttl_seconds
            FROM public.ai_supervisor_settings
           WHERE singleton_id = TRUE`,
       );
@@ -316,6 +329,24 @@ export function createDatabaseBackedAdvisoryRuntime(
           !settings.external_calls_enabled ||
           settings.daily_request_limit < 1 ||
           settings.daily_token_limit < 1) return false;
+
+      const runtimeCapRaw = resolveRuntimeMaxCostRaw({
+        dailySpendLimitUsd: settings.daily_spend_limit_usd,
+      });
+      if (
+        !isAiDispatchAllowed({
+          settings,
+          environmentEnabled: externalAiEnabled(),
+          estimatedRequestCostUsd: provider.requestCostMicros / 1_000_000,
+          freeEligibilityVerified: provider.freeEligibilityVerified === true,
+          freeUseAuthorized: process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true',
+          paidCallsAuthorized:
+            runtimeCapRaw !== '0.0000' &&
+            process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true',
+        })
+      ) {
+        return false;
+      }
 
       if (settings.response_cache_ttl_seconds > 0) {
         const cached = await query<{ response_text: string }>(

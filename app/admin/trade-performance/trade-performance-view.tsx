@@ -724,7 +724,10 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
                 key={p.id}
                 type="button"
                 className={dateFilter === p.id ? 'button' : 'button-secondary'}
-                onClick={() => setDateFilter(p.id as PresetType)}
+                onClick={() => {
+                  setDateFilter(p.id as PresetType);
+                  setPage(1);
+                }}
                 style={{
                   padding: '5px 11px',
                   fontSize: 12,
@@ -742,7 +745,10 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
             <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>ACCOUNTING:</span>
             <select
               value={periodMode}
-              onChange={(e) => setPeriodMode(e.target.value as 'opened' | 'closed')}
+              onChange={(e) => {
+                setPeriodMode(e.target.value as 'opened' | 'closed');
+                setPage(1);
+              }}
               style={{
                 padding: '5px 10px',
                 fontSize: 12,
@@ -838,7 +844,10 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
             <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>STRATEGY:</span>
             <select
               value={strategy}
-              onChange={(e) => setStrategy(e.target.value as 'ALL' | 'STANDARD' | 'HIGH_RISK_SCALPING')}
+              onChange={(e) => {
+                setStrategy(e.target.value as 'ALL' | 'STANDARD' | 'HIGH_RISK_SCALPING');
+                setPage(1);
+              }}
               style={{ padding: '4px 8px', fontSize: 12, borderRadius: 6, background: 'var(--surface)', border: '1px solid var(--surface-border)', color: 'var(--text-primary)' }}
             >
               <option value="ALL">All Strategies</option>
@@ -851,7 +860,10 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
             <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>SYMBOL:</span>
             <select
               value={symbol}
-              onChange={(e) => setSymbol(e.target.value)}
+              onChange={(e) => {
+                setSymbol(e.target.value);
+                setPage(1);
+              }}
               style={{ padding: '4px 8px', fontSize: 12, borderRadius: 6, background: 'var(--surface)', border: '1px solid var(--surface-border)', color: 'var(--text-primary)' }}
             >
               <option value="ALL">All Symbols</option>
@@ -867,7 +879,10 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
             <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>SIDE:</span>
             <select
               value={direction}
-              onChange={(e) => setDirection(e.target.value as 'ALL' | 'LONG' | 'SHORT')}
+              onChange={(e) => {
+                setDirection(e.target.value as 'ALL' | 'LONG' | 'SHORT');
+                setPage(1);
+              }}
               style={{ padding: '4px 8px', fontSize: 12, borderRadius: 6, background: 'var(--surface)', border: '1px solid var(--surface-border)', color: 'var(--text-primary)' }}
             >
               <option value="ALL">All Sides</option>
@@ -880,7 +895,10 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
             <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>STATUS:</span>
             <select
               value={status}
-              onChange={(e) => setStatus(e.target.value as 'ALL' | 'OPEN' | 'CLOSED')}
+              onChange={(e) => {
+                setStatus(e.target.value as 'ALL' | 'OPEN' | 'CLOSED');
+                setPage(1);
+              }}
               style={{ padding: '4px 8px', fontSize: 12, borderRadius: 6, background: 'var(--surface)', border: '1px solid var(--surface-border)', color: 'var(--text-primary)' }}
             >
               <option value="ALL">All Statuses</option>
@@ -893,7 +911,10 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
             <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>CUSTOMER:</span>
             <select
               value={customerId}
-              onChange={(e) => setCustomerId(e.target.value)}
+              onChange={(e) => {
+                setCustomerId(e.target.value);
+                setPage(1);
+              }}
               style={{ padding: '4px 8px', fontSize: 12, borderRadius: 6, background: 'var(--surface)', border: '1px solid var(--surface-border)', color: 'var(--text-primary)' }}
             >
               <option value="ALL">All Customers</option>
@@ -1700,7 +1721,10 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
                 type="text"
                 placeholder="Search symbol, user email, order ID…"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
                 style={{
                   padding: '6px 12px',
                   fontSize: 12,

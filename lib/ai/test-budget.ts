@@ -24,6 +24,47 @@ export function providerFailureCooldownMs(errorCode: string | null): number {
   return 0;
 }
 
+export function isProviderCooldownActive(input: {
+  lastErrorCode: string | null;
+  lastErrorAt: Date | string | null;
+  lastOkAt: Date | string | null;
+  providerUpdatedAt: Date | string | null;
+  bypassConfigCooldownOnEdit?: boolean;
+  nowMs?: number;
+}): boolean {
+  const failureCooldownMs = providerFailureCooldownMs(input.lastErrorCode);
+  if (failureCooldownMs <= 0) return false;
+
+  const lastErrorAt = input.lastErrorAt instanceof Date
+    ? input.lastErrorAt.getTime()
+    : Date.parse(String(input.lastErrorAt ?? ''));
+  if (!Number.isFinite(lastErrorAt)) return false;
+
+  const lastOkAt = input.lastOkAt instanceof Date
+    ? input.lastOkAt.getTime()
+    : Date.parse(String(input.lastOkAt ?? ''));
+  if (Number.isFinite(lastOkAt) && lastOkAt >= lastErrorAt) {
+    return false;
+  }
+
+  const updatedAtMs = input.providerUpdatedAt instanceof Date
+    ? input.providerUpdatedAt.getTime()
+    : Date.parse(String(input.providerUpdatedAt ?? ''));
+  const isHardCreditError = Boolean(
+    input.lastErrorCode && input.lastErrorCode.startsWith('CREDITS_EXHAUSTED'),
+  );
+  const editedAfterFailure = Boolean(
+    input.bypassConfigCooldownOnEdit &&
+    !isHardCreditError &&
+    Number.isFinite(updatedAtMs) &&
+    updatedAtMs > lastErrorAt,
+  );
+  if (editedAfterFailure) return false;
+
+  const nowMs = input.nowMs ?? Date.now();
+  return nowMs - lastErrorAt < failureCooldownMs;
+}
+
 export async function reserveProviderBudgetDetailed(
   providerId: number,
   raw: string,
@@ -102,48 +143,46 @@ export async function reserveProviderBudgetDetailed(
     const recentFailure = await db.query<{
       last_error: string | null;
       last_error_at: Date | string | null;
+      last_ok_at: Date | string | null;
     }>(
-      `SELECT last_error, last_error_at
+      `SELECT
+         (ARRAY_AGG(last_error ORDER BY last_error_at DESC, period_hour DESC)
+            FILTER (WHERE last_error_at IS NOT NULL))[1] AS last_error,
+         MAX(last_error_at) AS last_error_at,
+         MAX(last_ok_at) AS last_ok_at
          FROM public.ai_provider_usage
-        WHERE provider_id = $1 AND last_error_at IS NOT NULL
-        ORDER BY last_error_at DESC
-        LIMIT 1`,
+        WHERE provider_id = $1`,
       [providerId],
     );
     const previousFailure = recentFailure.rows[0];
-    const lastErrorCode = previousFailure?.last_error ?? null;
-    const failureCooldownMs = providerFailureCooldownMs(lastErrorCode);
-    if (failureCooldownMs > 0) {
-      const lastErrorAt = previousFailure?.last_error_at instanceof Date
-        ? previousFailure.last_error_at.getTime()
-        : Date.parse(String(previousFailure?.last_error_at ?? ''));
-      const updatedAtMs = provider.updated_at instanceof Date
-        ? provider.updated_at.getTime()
-        : Date.parse(String(provider.updated_at ?? ''));
-      const isHardCreditError = Boolean(
-        lastErrorCode && lastErrorCode.startsWith('CREDITS_EXHAUSTED'),
-      );
-      const editedAfterFailure = Boolean(
-        options.bypassConfigCooldownOnEdit &&
-        !isHardCreditError &&
-        Number.isFinite(updatedAtMs) &&
-        Number.isFinite(lastErrorAt) &&
-        updatedAtMs > lastErrorAt,
-      );
-      if (!editedAfterFailure &&
-          (!Number.isFinite(lastErrorAt) ||
-          Date.now() - lastErrorAt < failureCooldownMs)) {
-        await db.query('ROLLBACK');
-        return {
-          ok: false,
-          status: 'PROVIDER_COOLDOWN',
-          message: 'Provider is in cooldown after a recent failure; automatic failover may use another provider.',
-          httpStatus: 429,
-        };
-      }
+    if (
+      isProviderCooldownActive({
+        lastErrorCode: previousFailure?.last_error ?? null,
+        lastErrorAt: previousFailure?.last_error_at ?? null,
+        lastOkAt: previousFailure?.last_ok_at ?? null,
+        providerUpdatedAt: provider.updated_at,
+        bypassConfigCooldownOnEdit: options.bypassConfigCooldownOnEdit,
+      })
+    ) {
+      await db.query('ROLLBACK');
+      return {
+        ok: false,
+        status: 'PROVIDER_COOLDOWN',
+        message: 'Provider is in cooldown after a recent failure; automatic failover may use another provider.',
+        httpStatus: 429,
+      };
     }
 
-    const freeVerified = provider.provider_type === 'OLLAMA' || (provider.is_free_tier && provider.free_eligibility_verified);
+    const hasZeroMonthlyCap =
+      provider.monthly_cost_limit_usd !== '' &&
+      provider.monthly_cost_limit_usd !== null &&
+      provider.monthly_cost_limit_usd !== undefined &&
+      Number(provider.monthly_cost_limit_usd) === 0;
+    const freeVerified =
+      provider.provider_type === 'OLLAMA' ||
+      (provider.is_free_tier &&
+        provider.free_eligibility_verified &&
+        hasZeroMonthlyCap);
     const allowed = isAiDispatchAllowed({
       settings,
       environmentEnabled: process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true',
@@ -314,8 +353,14 @@ export async function reserveProviderRuntime(
     return null;
   }
 
+  const effectiveRaw = costRaw ?? process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD ?? '';
+  if (process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD?.trim() === '0.0000' &&
+      effectiveRaw !== '0.0000') {
+    return null;
+  }
+
   return reserveProviderBudget(
     providerId,
-    costRaw ?? process.env.SMARTEXIT_AI_RUNTIME_MAX_COST_USD ?? '',
+    effectiveRaw,
   );
 }
