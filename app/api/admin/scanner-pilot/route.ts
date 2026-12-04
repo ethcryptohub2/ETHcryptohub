@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
-import { guardedPost } from '../../../../lib/http';
+import { guardedPost, resolveRequestHostname } from '../../../../lib/http';
 import { isApprovedAdminDemoStagingTarget } from '../../../../lib/admin-demo-staging-policy';
 import { query } from '../../../../lib/db';
 
@@ -66,7 +66,8 @@ export async function POST(request: NextRequest) {
     await requireAdmin();
     if (request.body !== null || request.nextUrl.search) return json({ error: 'INVALID_PILOT_STOP' }, 422);
     const currentHost = process.env.RENDER_EXTERNAL_HOSTNAME || process.env.VERCEL_URL || (process.env.APP_URL ? new URL(process.env.APP_URL).hostname : null);
-    const hostMatches = request.nextUrl.hostname === currentHost || (currentHost && request.nextUrl.hostname.endsWith('.onrender.com'));
+    const hostname = resolveRequestHostname(request);
+    const hostMatches = hostname === currentHost || (currentHost && hostname.endsWith('.onrender.com'));
     if (!isStagingPilot() || !windowConfigured() || !hostMatches) {
       return json({ error: 'PILOT_STOP_UNAVAILABLE' }, 503);
     }

@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
-import { guardedPost } from '../../../../lib/http';
+import { guardedPost, resolveRequestHostname } from '../../../../lib/http';
 import { isPreviewMarketRequestApproved } from '../../../../lib/admin-demo-staging-policy';
 import { pool } from '../../../../lib/db';
 import { getEnabledScannerSymbols } from '../../../../lib/scanner-coins';
@@ -20,7 +20,7 @@ const input = z.object({ symbols: z.array(z.string().regex(/^[\p{L}\p{N}]{1,20}U
 const json = (body: object, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 
 function enabled(request: NextRequest) {
-  return isPreviewMarketRequestApproved(process.env, request.nextUrl.hostname, 'SCANNER_EVALUATION');
+  return isPreviewMarketRequestApproved(process.env, resolveRequestHostname(request), 'SCANNER_EVALUATION');
 }
 
 export async function GET(request: NextRequest) {

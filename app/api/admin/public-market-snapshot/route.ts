@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
-import { guardedPost } from '../../../../lib/http';
+import { guardedPost, resolveRequestHostname } from '../../../../lib/http';
 import { isPreviewMarketRequestApproved } from '../../../../lib/admin-demo-staging-policy';
 import { fetchPublicRestSnapshot } from '../../../../lib/intelligence/public-rest-snapshot';
 
@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
   try {
     await requireAdmin();
     if (request.nextUrl.search || request.body !== null) return json({ state: 'INVALID_REQUEST' }, 422);
-    if (!isPreviewMarketRequestApproved(process.env, request.nextUrl.hostname, 'PUBLIC_REST_SNAPSHOT')) {
+    if (!isPreviewMarketRequestApproved(process.env, resolveRequestHostname(request), 'PUBLIC_REST_SNAPSHOT')) {
       return json({ state: 'DISABLED' }, 503);
     }
     const now = performance.now();
