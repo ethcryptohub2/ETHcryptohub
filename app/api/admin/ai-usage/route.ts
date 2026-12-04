@@ -131,11 +131,15 @@ export async function GET(request: NextRequest) {
         ORDER BY requests_total DESC, provider_name`,
       [from, to],
     );
+    const nextQuotaResetAt = new Date(Date.UTC(
+      now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1,
+    )).toISOString();
     return NextResponse.json({
       from,
       to,
       source: 'recorded provider usage events',
       billingVerified: true,
+      nextQuotaResetAt,
       summary: summary.rows,
     }, { headers: noStore });
   } catch (error) {
