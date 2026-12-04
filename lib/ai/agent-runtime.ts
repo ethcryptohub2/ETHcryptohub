@@ -891,6 +891,7 @@ export function selectDueAdvisoryAgents(input: {
   maxBatch: number;
   agentId?: number | null;
   forceRun?: boolean;
+  failureBackoffByAgent?: ReadonlyMap<number, number>;
 }): {
   queued: AgentRow[];
   newlyExhaustedIds: number[];
@@ -932,6 +933,13 @@ export function selectDueAdvisoryAgents(input: {
       ? a.last_run_at.getTime()
       : Date.parse(String(a.last_run_at));
     if (!Number.isFinite(lastMs)) return true;
+    // Bounded exponential backoff for failed agents: repeated failures defer
+    // dispatch without a new queue or unbounded retries. Manual forceRun
+    // bypasses this filter above.
+    if (a.last_status === 'FAILED') {
+      const backoffMs = input.failureBackoffByAgent?.get(a.id) ?? 0;
+      if (backoffMs > 0 && input.nowMs - lastMs < backoffMs) return false;
+    }
     return input.nowMs - lastMs >= a.schedule_interval_seconds * 1000;
   });
 
@@ -990,7 +998,7 @@ export async function runAdvisoryAgents(options: {
   tickInFlight = true;
   let dispatchLeaseAcquired = false;
   try {
-    const [settingsRes, providerRowsRes, agentRowsRes, runsTodayRes, globalUsageRes] = await Promise.all([
+    const [settingsRes, providerRowsRes, agentRowsRes, runsTodayRes, globalUsageRes, recentFailuresRes] = await Promise.all([
       dbQuery<SupervisorControlRow>(
         `SELECT emergency_stop, external_calls_enabled, execution_mode,
                 primary_provider_id, daily_request_limit, daily_token_limit,
@@ -1026,6 +1034,17 @@ export async function runAdvisoryAgents(options: {
         `SELECT COALESCE(SUM(requests_total), 0)::int AS total_requests
            FROM public.ai_provider_usage
           WHERE period_hour >= date_trunc('day', NOW(), 'UTC')`,
+      ),
+      dbQuery<{ agent_id: number; failures: number }>(
+        `SELECT agent_id, COUNT(*)::int AS failures
+           FROM (
+             SELECT agent_id, status,
+                    ROW_NUMBER() OVER (PARTITION BY agent_id ORDER BY started_at DESC, id DESC) AS rn
+               FROM public.ai_advisory_agent_runs
+              WHERE started_at >= NOW() - INTERVAL '6 hours'
+           ) recent
+          WHERE rn <= 5 AND status IN ('FAILED', 'UNAVAILABLE')
+          GROUP BY agent_id`,
       ),
     ]);
 
@@ -1143,6 +1162,10 @@ export async function runAdvisoryAgents(options: {
     const maxBatch = Math.max(1, Math.min(options.limit ?? 13, 13));
     const forceRun = options.forceRun === true;
     const runsTodayByAgent = new Map(runsTodayRes.rows.map((r) => [r.agent_id, r.cnt]));
+    const failureBackoffByAgent = new Map(recentFailuresRes.rows.map((r) => [
+      r.agent_id,
+      Math.min(15 * 60_000, 60_000 * 2 ** Math.max(0, r.failures - 1)),
+    ]));
     const selection = selectDueAdvisoryAgents({
       agents,
       runsTodayByAgent,
@@ -1150,6 +1173,7 @@ export async function runAdvisoryAgents(options: {
       maxBatch,
       agentId: options.agentId,
       forceRun,
+      failureBackoffByAgent,
     });
 
     if (selection.newlyExhaustedIds.length > 0) {
