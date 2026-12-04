@@ -88,7 +88,8 @@ export async function GET(request: NextRequest, { params }: AdminDemoRouteContex
 
 export async function POST(request: NextRequest, { params }: AdminDemoRouteContext) {
   return withMutation(request, async admin => {
-    if (request.body !== null) throw new AdminDemoRequestValidationError('Use an empty Demo read request.');
+    const rawBody = typeof (request as unknown as { text?: () => Promise<string> }).text === 'function' ? await (request as unknown as { text: () => Promise<string> }).text() : String((request as unknown as { body?: unknown }).body ?? '');
+    if (rawBody.trim() !== '') throw new AdminDemoRequestValidationError('Use an empty Demo read request.');
     const { provider } = await resolveProvider(request, (await params).provider);
     const window = approval(request, provider, admin.id);
     if (!supportsApprovedDemoRead(provider) || !window || !isCredentialEncryptionConfigured()) {
@@ -186,3 +187,4 @@ export async function POST(request: NextRequest, { params }: AdminDemoRouteConte
     return summary;
   });
 }
+
