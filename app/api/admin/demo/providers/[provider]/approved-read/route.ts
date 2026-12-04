@@ -112,14 +112,22 @@ export async function POST(request: NextRequest, { params }: AdminDemoRouteConte
     }
     if (!claim) {
       const existing = await getClaim(key);
-      if (existing?.consumed_at) throw new AdminDemoProviderSecurityError('This approval claim was already consumed.', 409);
-      throw new AdminDemoProviderSecurityError('A durable one-time approval claim could not be acquired.', 503);
+      if (existing?.consumed_at) {
+        throw new AdminDemoProviderSecurityError('This approval claim was already consumed.', 409);
+      }
+      // Allow a single retry when the same approval-window claim exists but was not consumed (e.g. previous attempt failed before completion).
+      if (existing && !existing.consumed_at) {
+        claim = existing;
+      } else {
+        throw new AdminDemoProviderSecurityError('A durable one-time approval claim could not be acquired.', 503);
+      }
     }
 
     const credRes = await query<CredRow>(
       `SELECT api_key_ciphertext, secret_key_ciphertext, passphrase_ciphertext, revoked_at, owner_confirmed_at
          FROM public.admin_demo_exchange_credentials
-        WHERE admin_user_id = $1 AND provider = $2
+        WHERE admin_user_id = $1 AND admin_scope = 'ADMIN' AND provider = $2::public.admin_demo_provider
+        ORDER BY created_at DESC
         LIMIT 1`,
       [admin.id, provider],
     );
