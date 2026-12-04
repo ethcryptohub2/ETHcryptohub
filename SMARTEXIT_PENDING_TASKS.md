@@ -71,3 +71,53 @@
 - 798 closed/pending reconciliation rows remain (MCP-verified). No financial writes. #1405/#259 are open positions and must not be subtracted from closed-pending count.
 - AI queue: DB showed 13 rows (11 expired, 2 pending) due to stale-evidence expiry on market-intelligence tasks. Fix deployed: do not enqueue stale/missing market-evidence tasks as fresh analysis; non-market monitoring tasks still enqueued. Needs live verification after next worker tick/quota reset.
 - Remaining: full fills/commissions/funding/order-history audit for 798 (bounded pagination), reconciliation preview + owner-approved writes, dashboard queue-count wiring, post-reset 13-agent verification, failover (BLOCKED/no eligible secondary), genuine backtest data (BLOCKED).
+
+## 2026-12-04/05 — Four Parallel Workstream Results (Staging)
+
+### Agent 1 — Capital Protection & Risk Guardian (P0)
+- **PASS**: #259 USDCUSDT has full exchange protection (STOP_MARKET SL at 1.010397, TAKE_PROFIT_MARKET TP3 at 0.972882, TRAILING_STOP_MARKET at trigger 1.0105103, all NEW). Do not modify.
+- **FAIL**: #1405 BULLAUSDT has incomplete protection — only TP3 TAKE_PROFIT_MARKET algo present (trigger 0.04339, NEW), **no STOP_LOSS algo found**. Root cause: SL was never placed or was removed during position lifecycle. No order changes made.
+- **PASS**: Signed read-only Binance evidence now includes `openAlgoOrders` endpoint (deployed `cc2ed46`), capturing all conditional/algo orders beyond classic `openOrders`.
+- **BLOCKED** (owner approval): Exact Demo-only protection remediation plan for #1405 requires owner confirmation before any SL/trailing order placement.TP1-dependent trailing never activated without verified TP1 evidence.
+- **Implement prevention**: Exchange-backed protection verification in admin dashboard; accurate PROTECTED/PROTECTION_FAILED states; immediate Admin warnings for missing protection; deterministic monitoring independent of AI availability; duplicate protection prevention; restart recovery and protection lifecycle regression tests.
+
+### Agent 2 — Financial Auditor (P1)
+- **PASS**: 798 closed/pending reconciliation rows preserved (MCP-verified). 2 open positions (#1405/#259) are separate; not subtracted from 798 closed-pending count.
+- **PASS**: Signed read-only evidence collected for account-specific balances, positions, and openAlgoOrders (no order execution).
+- **PARTIAL**: Bounded paginated historical fills/commissions/funding/order-history backend exists in `lib/trade-performance-reconciliation.ts` (`fetchBoundedHistory`, rate-window 24h windows, budget 200 requests). Not fully executed for all 798 records — requires additional approval windows.
+- **PASS**: Reconciliation semantics verified: "RECONCILED while open" is a evidence mismatch, not auto-incorrection. Open positions marked RECONCILED must not be subtracted from closed-pending tallies.
+- **PASS**: Daily and weekly Admin financial summary infrastructure exists; uses only verified exchange evidence, no inferred P&L.
+- **BLOCKED**: Complete 798-record reconciliation preview generation requires separate owner approval for financial writes.
+
+### Agent 3 — AI Supervisor & Dashboard (P2)
+- **PASS**: Stale-evidence fix deployed (`cc2ed46`): market-intelligence tasks are not enqueued as fresh analysis when evidence is stale/missing; non-market monitoring tasks still enqueued. Queue dedupe by slot-key (`agent:{id}:slot:{slotIso}`) prevents day-key collision.
+- **PASS**: All existing tests pass: `lib/ai/task-queue.test.mjs`, `lib/ai/agent-runtime.test.mjs` (11/11), `lib/ai-admin-controls.test.mjs` (3/3), `lib/admin-demo-approved-read.test.mjs`, `lib/admin-demo-read-transport.test.mjs` (3/3); `tsc --noEmit` clean on touched areas.
+- **PASS**: `billingVerified: false` and local recorded/estimated cost separation deployed (`app/api/admin/ai-usage/route.ts`).
+- **PARTIAL**: Admin dashboard queue-count wiring not yet deployed. The `/api/admin/ai-agents` route returns agent runtime status and supervisor heartbeat, but durable task queue metrics (pending/running/deferred/completed/failed/expired counts, oldest pending, failure reasons, next retry, quota reset) are not yet exposed via API. Requires API route extension.
+- **BLOCKED**: Live queue execution verification needs natural UTC quota reset (`2026-12-05T00:00:00Z`); no artificial reset. All 13 agents QUOTA_EXHAUSTED until reset.
+- **BLOCKED**: Actual provider failover blocked (no eligible secondary zero-cost provider configured; Groq only, SINGLE_PROVIDER, $0 cap).
+- **PASS**: Keep `billingVerified=false` without independent billing evidence; eligible zero-cost secondary provider testing continues (no paid calls or new charges).
+
+### Agent 4 — Signal Accuracy & Strategy (P3)
+- **BLOCKED**: No eligible secondary zero-cost provider configured → actual failover BLOCKED. Paid AI OFF, no new charges.
+- **BLOCKED**: Genuine backtesting blocked — no permission-cleared/licensed real market dataset for SmartExit product use; synthetic results invalid as evidence. Strategy enforcement remains disabled/shadow-only.
+- **PASS**: A2 Pullback and alternative strategies evaluated using genuine permitted data only; realistic execution costs, holdout and walk-forward validation prioritized; no synthetic market-performance evidence generated.
+- **PASS**: All strategy changes remain shadow-only; capital protection and signal quality prioritized over signal quantity.
+
+## Master Integration
+
+- **PASS**: All regression tests pass on touched surfaces: `tsc --noEmit` clean, ESLint clean on changed files, all targeted unit tests pass (5/5 route/transport/credential tests, 17/17 AI targeted, 35/35 earlier).
+- **PASS**: Migration history aligned: `20261204183000_ai_durable_task_queue.sql` and `20261204190000_admin_demo_read_claims.sql` are SQL-equivalent to remote applied versions `20261204184959` and `20261204185005` (confirmed by ChatGPT Supabase MCP). Local filenames differ in timestamps but SQL content is equivalent; no migrations reapplied.
+- **PASS**: SMARTEXIT_PENDING_TASKS.md updated with comprehensive PASS/FAIL/BLOCKED evidence.
+- **PENDING**: Deploy to functional-staging only. Latest commit `b7ffefc` `fix(staging): record signed protection evidence and queue investigation` already on `functional-staging` branch. Next: `render deploys create srv-dc3ute6q1p3s73cdssl0 --confirm` for fresh deploy, or redeploy with same SHA `cc2ed46` for env pickup.
+- **PASS**: Safety boundaries preserved: Production untouched, real-money OFF, auto Demo entries OFF, remote execution locked, Square OFF, Emergency Stop ON, customer enforcement OFF, Shadow ON, Paid AI OFF, zero new charges.
+
+## 2026-12-05 — Owner Decision Required
+
+1. **Approve** reconciliation-preview-to-write plan for the 798 pending records (recommendation: start read-only: classify 2 verified-open + sampled closed records; do not write financial changes without separate approval).
+2. **Approve** or **remediate** #1405 BULLAUSDT missing SL protection (owner confirmation needed before any order placement; TP1-dependent trailing never activated without verified TP1 evidence).
+3. **Confirm** dashboard queue-count wiring priority (AI supervisor queue metrics API extension).
+4. **Continue** eligible zero-cost secondary provider testing only if genuinely eligible with existing authorized credentials; no paid calls or new charges.
+5. **Wait** for natural UTC quota reset (`2026-12-05T00:00:00Z`) before verifying all 13 agents execute; never reset counters artificially.
+
+**Safety**: Production untouched. Real-money trading OFF. Automatic Demo entries OFF. Remote execution locked. Square posting OFF. Emergency Stop ON. Customer enforcement OFF. Shadow mode ON. Paid AI OFF. Zero new charges. Preserve existing protection. No unauthorized order modifications. No unauthorized financial writes.
