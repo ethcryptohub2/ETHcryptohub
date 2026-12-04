@@ -1165,17 +1165,22 @@ export async function runAdvisoryAgents(options: {
         WHERE enabled = TRUE`,
     );
 
+    const selectionNowMs = nowFn();
     // Durable task queue (best-effort; migration may not be applied in every env).
     let queueState: { recovered: number; expired: number; enqueued: number; deduped: number; rejected: number; backlog: number } | null = null;
+    const taskKeyForAgent = (agent: AgentRow, nowMsValue: number) => {
+      const intervalSec = Math.max(60, agent.schedule_interval_seconds);
+      const slotMs = Math.floor(nowMsValue / (intervalSec * 1000)) * intervalSec * 1000;
+      return `agent:${agent.id}:slot:${new Date(slotMs).toISOString()}`;
+    };
     try {
       const recovered = await recoverAbandonedTasks(dbQuery);
       const expired = await expireStaleTasks(dbQuery, new Date(nowFn()).toISOString());
-      const utcDay = new Date(nowFn()).toISOString().slice(0, 10);
       let enqueued = 0;
       let deduped = 0;
       let rejected = 0;
       for (const agent of agents.filter((a) => a.enabled)) {
-        const taskKey = `agent:${agent.id}:day:${utcDay}`;
+        const taskKey = taskKeyForAgent(agent, selectionNowMs);
         const evidenceAt = agent.last_run_at ? new Date(agent.last_run_at).toISOString() : null;
         const result = await enqueueAgentTask(dbQuery, {
           taskKey,
@@ -1183,7 +1188,7 @@ export async function runAdvisoryAgents(options: {
           agentRole: agent.agent_role,
           priority: taskPriorityForRole(agent.agent_role),
           triggerSource: options.triggerSource ?? 'WORKER',
-          payload: { agentId: agent.id, agentName: agent.agent_name, utcDay },
+          payload: { agentId: agent.id, agentName: agent.agent_name, slot: taskKey },
           evidenceAt,
           evidenceMaxAgeSeconds: Math.max(agent.schedule_interval_seconds * 2, 900),
           maxAttempts: 5,
@@ -1199,7 +1204,7 @@ export async function runAdvisoryAgents(options: {
       queueState = null;
     }
 
-    const selectionNowMs = nowFn();
+    // selectionNowMs declared above (queue uses same tick time).
     const maxBatch = Math.max(1, Math.min(options.limit ?? 13, 13));
     const forceRun = options.forceRun === true;
     const runsTodayByAgent = new Map(runsTodayRes.rows.map((r) => [r.agent_id, r.cnt]));
@@ -1228,17 +1233,14 @@ export async function runAdvisoryAgents(options: {
       );
       if (queueState) {
         try {
-          const utcDay = new Date(selectionNowMs).toISOString().slice(0, 10);
           const nextReset = new Date(Date.UTC(new Date(selectionNowMs).getUTCFullYear(), new Date(selectionNowMs).getUTCMonth(), new Date(selectionNowMs).getUTCDate() + 1)).toISOString();
-          for (const id of selection.newlyExhaustedIds) {
-            await dbQuery(
-              `UPDATE public.ai_advisory_tasks
-                  SET status='deferred', updated_at=NOW(), run_after=$2::timestamptz,
-                      last_error='Daily advisory quota reached; deferred until UTC quota reset.'
-                WHERE task_key=$1 AND status IN ('pending','running','deferred')`,
-              [`agent:${id}:day:${utcDay}`, nextReset],
-            );
-          }
+          await dbQuery(
+            `UPDATE public.ai_advisory_tasks
+                SET status='deferred', updated_at=NOW(), run_after=$2::timestamptz,
+                    last_error='Daily advisory quota reached; deferred until UTC quota reset.'
+              WHERE agent_id = ANY($1::int[]) AND status IN ('pending','running')`,
+            [selection.newlyExhaustedIds, nextReset],
+          );
         } catch { /* best-effort */ }
       }
     }
@@ -1349,10 +1351,9 @@ export async function runAdvisoryAgents(options: {
     for (const agent of queued) {
       const result = await executeSingleAgent(agent, settings, providers, telemetry!);
       executed.push(result);
-      // Best-effort durable queue state update (idempotent by task_key/day).
+      // Best-effort durable queue state update (idempotent by slot key).
       if (queueState) {
-        const utcDay = new Date(selectionNowMs).toISOString().slice(0, 10);
-        const taskKey = `agent:${agent.id}:day:${utcDay}`;
+        const taskKey = taskKeyForAgent(agent, selectionNowMs);
         try {
           if (result.status === 'SUCCESS') {
             await dbQuery(
