@@ -3,7 +3,7 @@ import { z } from 'zod';
 import {
   AdminDemoRequestValidationError, type AdminDemoRouteContext, resolveProvider, withAdmin, withMutation,
 } from '../../_shared';
-import { isApprovedAdminDemoStagingTarget } from '../../../../../../../lib/admin-demo-staging-policy';
+import { isApprovedAdminDemoDeployment } from '../../../../../../../lib/admin-demo-staging-policy';
 import { createAdminDemoProviderRepository, type AdminDemoProviderQuery } from '../../../../../../../lib/admin-demo-provider-repository';
 import { isCredentialEncryptionConfigured } from '../../../../../../../lib/binance-credentials';
 import { pool, query } from '../../../../../../../lib/db';
@@ -20,15 +20,7 @@ const credential = z.object({
 }).strict();
 
 function staging(request: NextRequest) {
-  const env = process.env;
-  const currentBranch = env.RENDER_GIT_BRANCH || env.VERCEL_GIT_COMMIT_REF || env.SMARTEXIT_DEPLOYMENT_BRANCH;
-  const currentHost = env.RENDER_EXTERNAL_HOSTNAME || env.VERCEL_URL || (env.APP_URL ? new URL(env.APP_URL).hostname : null);
-  const isStaging = env.VERCEL_ENV === 'preview' || env.SMARTEXIT_DEPLOYMENT_ENV === 'staging';
-
-  return isStaging && currentBranch === 'functional-staging' &&
-    (request.nextUrl.hostname === currentHost || (currentHost && request.nextUrl.hostname.endsWith('.onrender.com'))) &&
-    env.SMARTEXIT_STAGING_SUPABASE_PROJECT_REF === 'ghecpkpaxbrvehquhzkr' &&
-    isApprovedAdminDemoStagingTarget(env);
+  return isApprovedAdminDemoDeployment(process.env, request.nextUrl.hostname);
 }
 
 function approved(provider: string) {
@@ -66,7 +58,7 @@ function repository() {
   });
 }
 
-async function prerequisites(request: NextRequest, adminId: number) {
+async function prerequisites(request: NextRequest, adminId: number, allowIdentitySetup = false) {
   if (!staging(request)) return 'OUTSIDE_STAGING';
   if (!isCredentialEncryptionConfigured()) return 'ENCRYPTION_REQUIRED';
   const schema = await query<{ installed: boolean }>(
@@ -78,22 +70,27 @@ async function prerequisites(request: NextRequest, adminId: number) {
       )`,
   );
   if (!schema.rows[0]?.installed) return 'SCHEMA_REQUIRED';
-  const identity = await query<{ ready: boolean }>(
-    `SELECT EXISTS (SELECT 1 FROM public.admin_demo_identities
-      WHERE admin_user_id = $1 AND admin_scope = 'ADMIN' AND is_active) AS ready`, [adminId],
+  const identity = await query<{ is_active: boolean }>(
+    `SELECT is_active FROM public.admin_demo_identities
+      WHERE admin_user_id = $1 AND admin_scope = 'ADMIN'`, [adminId],
   );
-  return identity.rows[0]?.ready ? null : 'ADMIN_DEMO_IDENTITY_REQUIRED';
+  if (identity.rows[0]?.is_active) return null;
+  if (!identity.rows.length && allowIdentitySetup) return 'ADMIN_DEMO_IDENTITY_SETUP_REQUIRED';
+  return 'ADMIN_DEMO_IDENTITY_REQUIRED';
 }
 
 export async function GET(request: NextRequest, { params }: AdminDemoRouteContext) {
   return withAdmin(async admin => {
     const scope = await resolveProvider(request, (await params).provider);
-    const blocker = await prerequisites(request, admin.id);
-    if (blocker) return { state: blocker, enabled: false, removalEnabled: false, configured: false, updatedAt: null };
+    const blocker = await prerequisites(request, admin.id, true);
+    if (blocker && blocker !== 'ADMIN_DEMO_IDENTITY_SETUP_REQUIRED') {
+      return { state: blocker, enabled: false, removalEnabled: false, configured: false, updatedAt: null };
+    }
     const status = await repository().getCredentialStatus(admin.id, scope.provider);
     const enabled = approved(scope.provider);
-    return { state: enabled ? 'READY' : 'APPROVAL_REQUIRED', enabled,
-      removalEnabled: enabled && process.env.SMARTEXIT_ADMIN_DEMO_CREDENTIALS_DELETE_APPROVED === 'true',
+    return { state: enabled ? (blocker ?? 'READY') : 'APPROVAL_REQUIRED', enabled,
+      removalEnabled: enabled && !blocker &&
+        process.env.SMARTEXIT_ADMIN_DEMO_CREDENTIALS_DELETE_APPROVED === 'true',
       configured: status.configured, updatedAt: status.updatedAt };
   });
 }
@@ -107,7 +104,10 @@ export async function POST(request: NextRequest, { params }: AdminDemoRouteConte
     if (requiresPassphrase !== Boolean(parsed.data.passphrase)) {
       throw new AdminDemoRequestValidationError('The passphrase must match the selected provider requirements.');
     }
-    if (await prerequisites(request, admin.id) || !approved(scope.provider)) throw new Error('Credential storage unavailable');
+    const blocker = await prerequisites(request, admin.id, true);
+    if ((blocker && blocker !== 'ADMIN_DEMO_IDENTITY_SETUP_REQUIRED') || !approved(scope.provider)) {
+      throw new Error('Credential storage unavailable');
+    }
     const { apiKey, apiSecret, passphrase, ownerConfirmed } = parsed.data;
     const saved = await repository().saveCredential(admin.id, scope.provider, { apiKey, apiSecret, passphrase, ownerConfirmed });
     return { configured: saved.configured, updatedAt: saved.updatedAt };

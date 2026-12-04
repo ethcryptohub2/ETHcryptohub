@@ -628,6 +628,19 @@ export function createAdminDemoProviderRepository(
             WHERE admin_user_id = $1 AND admin_scope = 'ADMIN' FOR UPDATE`,
           [adminUserId],
         );
+        if (!identity.rows.length) {
+          await tx(
+            `INSERT INTO public.admin_demo_identities (admin_user_id, admin_scope, is_active)
+             VALUES ($1, 'ADMIN', TRUE)
+             ON CONFLICT (admin_user_id) DO NOTHING`,
+            [adminUserId],
+          );
+          identity.rows = (await tx<{ is_active: boolean } & Record<string, unknown>>(
+            `SELECT is_active FROM public.admin_demo_identities
+              WHERE admin_user_id = $1 AND admin_scope = 'ADMIN' FOR UPDATE`,
+            [adminUserId],
+          )).rows;
+        }
         if (!identity.rows[0]?.is_active) {
           throw new Error('Admin Demo identity is unavailable or inactive.');
         }

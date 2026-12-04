@@ -57,6 +57,27 @@ export function isApprovedAdminDemoStagingTarget(env: AdminDemoEnvironment) {
   );
 }
 
+export function isApprovedAdminDemoDeployment(env: AdminDemoEnvironment, hostname: string) {
+  const approvedTarget = isApprovedAdminDemoStagingTarget(env);
+  if (!approvedTarget) return false;
+
+  const normalizedHostname = hostname.trim().toLowerCase();
+  const renderStaging =
+    env.RENDER === 'true' &&
+    env.RENDER_SERVICE_ID === 'srv-dc3ute6q1p3s73cdssl0' &&
+    env.RENDER_SERVICE_TYPE === 'web' &&
+    env.RENDER_GIT_BRANCH === 'functional-staging' &&
+    env.SMARTEXIT_DEPLOYMENT_ENV?.trim().toLowerCase() === 'staging' &&
+    env.RENDER_EXTERNAL_HOSTNAME?.trim().toLowerCase() === normalizedHostname;
+  if (renderStaging) return true;
+
+  if (env.RENDER === 'true') return false;
+
+  return env.VERCEL_ENV?.trim().toLowerCase() === 'preview' &&
+    env.VERCEL_GIT_COMMIT_REF?.trim() === 'functional-staging' &&
+    env.VERCEL_URL?.trim().toLowerCase() === normalizedHostname;
+}
+
 export function isAdminDemoExecutionRequestApproved(
   env: AdminDemoEnvironment,
   confirmation: string,

@@ -15,6 +15,7 @@ const reasons: Record<string, string> = {
   ENCRYPTION_REQUIRED: 'Staging encryption must be configured before credential entry.',
   SCHEMA_REQUIRED: 'The reviewed Staging credential schema is required.',
   ADMIN_DEMO_IDENTITY_REQUIRED: 'An active Admin Demo identity is required.',
+  ADMIN_DEMO_IDENTITY_SETUP_REQUIRED: 'On save, owner confirmation will create the Admin Demo identity. This does not enable exchange execution.',
   APPROVAL_REQUIRED: 'Credential storage awaits a provider-specific approval window.',
   READY: 'Encrypted storage is available. Signed provider tests require separate approval.',
 };
