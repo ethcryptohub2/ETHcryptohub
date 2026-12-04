@@ -24,7 +24,7 @@
 - Staging `ai_supervisor_settings`: emergency stop OFF, external calls enabled in DB, execution mode `SINGLE_PROVIDER`, daily request limit `100`, token limit `30,000`, daily spend `$0.0000`.
 - Only Groq is enabled (`qwen/qwen3.8-27b`, zero-cost eligibility verified). OpenAI, Gemini, OpenRouter, NaraRouter, DeepSeek, xAI, Anthropic, and Ollama are disabled. Render confirms paid calls unauthorized and runtime/test cost limits `0.0000`.
 - All **13/13** agents are enabled and have actual successful Groq run records. Each has reached its daily quota **7/7**; no further inference was attempted. Wait for quota reset and verified free quota before any new inference.
-- Scanner sync last succeeded at `2026-12-04 11:50:23Z`: 659 discovered, 14 updated, 151 inactive, status `OK`. Latest candidate snapshot is `12:01:47Z` with 9 distinct symbols at that timestamp. `scanner_v2_state` is absent; the earlier `521/521` coverage claim is not verified by current Staging tables.
+- A fresh Staging `/api/health` check returned HTTP 200 and reports scanner `WAITING_FOR_NEXT_CYCLE`, 521 eligible, 521 successful, 0 failed, 0 skipped, 100% coverage, and last successful scan `2026-12-04T12:34:51.388Z`. This live aggregate now confirms `521/521`; however, the earlier database snapshot query showed only 9 distinct symbols at `12:01:47Z`, and `scanner_v2_state` is absent. Reconcile symbol-level coverage against the live health aggregate before treating broad market coverage as independently verified.
 
 ## Admin Demo credentials and financial reconciliation — BLOCKED ON OWNER
 
