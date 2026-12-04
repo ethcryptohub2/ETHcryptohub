@@ -145,6 +145,7 @@ export async function POST(request: NextRequest, { params }: AdminDemoRouteConte
     const account = asRecord(await readJson(transport, signedBinanceUrl(base, '/fapi/v3/account', apiSecret), headers));
     const positionsRaw = await readJson(transport, signedBinanceUrl(base, '/fapi/v2/positionRisk', apiSecret), headers);
     const openOrdersRaw = await readJson(transport, signedBinanceUrl(base, '/fapi/v1/openOrders', apiSecret), headers);
+    const openAlgoRaw = await readJson(transport, signedBinanceUrl(base, '/fapi/v1/openAlgoOrders', apiSecret), headers).catch((e) => ({ __error: String(e instanceof Error ? e.message : e) }));
 
     const assets = Array.isArray(account.assets) ? account.assets as Record<string, unknown>[] : [];
     const balances = assets
@@ -159,7 +160,11 @@ export async function POST(request: NextRequest, { params }: AdminDemoRouteConte
 
     const openOrders = (Array.isArray(openOrdersRaw) ? openOrdersRaw as Record<string, unknown>[] : [])
       .slice(0, 100)
-      .map((o) => ({ orderId: o.orderId, clientOrderId: o.clientOrderId, symbol: o.symbol, side: o.side, type: o.type, status: o.status, reduceOnly: o.reduceOnly, closePosition: o.closePosition, stopPrice: o.stopPrice, price: o.price, origQty: o.origQty }));
+      .map((o) => ({ orderId: o.orderId, clientOrderId: o.clientOrderId, symbol: o.symbol, side: o.side, type: o.type, status: o.status, reduceOnly: o.reduceOnly, closePosition: o.closePosition, stopPrice: o.stopPrice, price: o.price, origQty: o.origQty, workingType: o.workingType ?? null, time: o.time ?? null, updateTime: o.updateTime ?? null }));
+
+    const openAlgoOrders = Array.isArray(openAlgoRaw)
+      ? (openAlgoRaw as Record<string, unknown>[]).slice(0, 100).map((o) => ({ algoId: o.algoId ?? o.orderId ?? null, clientAlgoId: o.clientAlgoId ?? o.clientOrderId ?? null, symbol: o.symbol, side: o.side, type: o.type ?? o.orderType ?? null, status: o.algoStatus ?? o.status ?? null, reduceOnly: o.reduceOnly ?? null, closePosition: o.closePosition ?? null, triggerPrice: o.triggerPrice ?? o.stopPrice ?? null, price: o.price ?? null, quantity: o.quantity ?? o.origQty ?? null, workingType: o.workingType ?? null, createTime: o.createTime ?? o.time ?? null, updateTime: o.updateTime ?? null }))
+      : { error: (openAlgoRaw as Record<string, unknown> | null)?.__error ?? 'unexpected_response' };
 
     const summary = {
       provider,
@@ -174,7 +179,8 @@ export async function POST(request: NextRequest, { params }: AdminDemoRouteConte
       balances,
       activePositions: positions,
       openOrders,
-      counts: { balances: balances.length, activePositions: positions.length, openOrders: openOrders.length },
+      openAlgoOrders,
+      counts: { balances: balances.length, activePositions: positions.length, openOrders: openOrders.length, openAlgoOrders: Array.isArray(openAlgoOrders) ? openAlgoOrders.length : null },
       note: 'Read-only signed evidence. No order execution performed.',
     };
 

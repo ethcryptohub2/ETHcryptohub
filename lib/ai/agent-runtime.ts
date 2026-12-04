@@ -1179,9 +1179,24 @@ export async function runAdvisoryAgents(options: {
       let enqueued = 0;
       let deduped = 0;
       let rejected = 0;
+      const marketEvidenceRoles = new Set(['MARKET_SENTIMENT', 'TECHNICAL_REVIEW', 'STRATEGY_ANALYST', 'STRATEGY_PERFORMANCE', 'RISK_ASSESSMENT', 'TRADE_GUARDIAN']);
       for (const agent of agents.filter((a) => a.enabled)) {
         const taskKey = taskKeyForAgent(agent, selectionNowMs);
-        const evidenceAt = agent.last_run_at ? new Date(agent.last_run_at).toISOString() : null;
+        // Trading-intelligence tasks require fresh evidence metadata; non-market monitoring
+        // tasks must not be discarded by market-evidence staleness.
+        const lastRunMs = agent.last_run_at ? new Date(agent.last_run_at).getTime() : NaN;
+        const maxAgeSec = Math.max(agent.schedule_interval_seconds * 2, 900);
+        const freshEnough = Number.isFinite(lastRunMs) && (selectionNowMs - lastRunMs) <= maxAgeSec * 1000;
+        // Market-intelligence tasks get evidence freshness metadata only when fresh.
+        // Stale/missing market evidence is not enqueued as a fresh-execution task.
+        const evidenceAt = marketEvidenceRoles.has(agent.agent_role)
+          ? (freshEnough ? new Date(lastRunMs).toISOString() : null)
+          : null;
+        if (marketEvidenceRoles.has(agent.agent_role) && !freshEnough) {
+          // Skip creating a "fresh analysis" task when market evidence is stale/missing.
+          // Deterministic monitoring still runs via runtime telemetry; stale analysis is never executed as fresh.
+          continue;
+        }
         const result = await enqueueAgentTask(dbQuery, {
           taskKey,
           agentId: agent.id,

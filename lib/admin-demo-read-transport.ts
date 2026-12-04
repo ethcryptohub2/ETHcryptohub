@@ -1,7 +1,7 @@
 import type { AdminDemoProvider } from './admin-demo-provider-contract';
 
 const readTargets = {
-  BINANCE: ['https://demo-fapi.binance.com', '/fapi/v3/account', '/fapi/v2/positionRisk', '/fapi/v1/openOrders', '/fapi/v1/userTrades', '/fapi/v1/income', '/fapi/v1/exchangeInfo'],
+  BINANCE: ['https://demo-fapi.binance.com', '/fapi/v3/account', '/fapi/v2/positionRisk', '/fapi/v1/openOrders', '/fapi/v1/openAlgoOrders', '/fapi/v1/allAlgoOrders', '/fapi/v1/allOrders', '/fapi/v1/userTrades', '/fapi/v1/income', '/fapi/v1/exchangeInfo'],
   BYBIT: ['https://api-demo.bybit.com', '/v5/account/wallet-balance', '/v5/market/instruments-info'],
   OKX: ['https://openapi.okx.com', '/api/v5/account/config', '/api/v5/account/balance', '/api/v5/public/instruments'],
   GATE: ['https://api-testnet.gateapi.io', '/api/v4/futures/usdt/accounts', '/api/v4/futures/usdt/contracts'],
@@ -29,7 +29,7 @@ export function createApprovedDemoReadTransport(
       throw new Error('OKX account reads require Demo simulation mode.');
     }
     deadline.throwIfAborted();
-    if (calls >= 8) throw new Error('Demo read request budget exhausted.');
+    if (calls >= 12) throw new Error('Demo read request budget exhausted.');
     calls++;
     const upstreamSignal = AbortSignal.any([deadline, AbortSignal.timeout(4_000), ...(init?.signal ? [init.signal] : [])]);
     try {
