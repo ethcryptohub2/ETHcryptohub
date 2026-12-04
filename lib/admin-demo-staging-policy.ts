@@ -39,7 +39,8 @@ function databaseProjectReference(env: AdminDemoEnvironment) {
   return /^postgres\.([a-z0-9-]+)$/i.exec(env.SUPABASE_DB_USER?.trim() ?? '')?.[1]?.toLowerCase() ?? null;
 }
 
-export function isApprovedAdminDemoStagingTarget(env: AdminDemoEnvironment) {
+function stagingTargetBlockers(env: AdminDemoEnvironment) {
+  const blockers: string[] = [];
   const stagingRef = env.SMARTEXIT_STAGING_SUPABASE_PROJECT_REF?.trim().toLowerCase() ?? '';
   const productionRef = env.SMARTEXIT_PRODUCTION_SUPABASE_PROJECT_REF?.trim().toLowerCase() ?? '';
   const vercelEnvironment = env.VERCEL_ENV?.trim().toLowerCase();
@@ -47,35 +48,46 @@ export function isApprovedAdminDemoStagingTarget(env: AdminDemoEnvironment) {
   const classifiedAsPreview =
     vercelEnvironment !== 'production' &&
     (vercelEnvironment === 'preview' || explicitlyStaging);
-  return Boolean(
-    classifiedAsPreview &&
-    /^[a-z0-9-]+$/.test(stagingRef) &&
-    /^[a-z0-9-]+$/.test(productionRef) &&
-    stagingRef !== productionRef &&
-    publicProjectReference(env.NEXT_PUBLIC_SUPABASE_URL) === stagingRef &&
-    databaseProjectReference(env) === stagingRef,
-  );
+  if (!classifiedAsPreview) blockers.push('STAGING_ENVIRONMENT_REQUIRED');
+  if (!/^[a-z0-9-]+$/.test(stagingRef)) blockers.push('STAGING_PROJECT_REF_INVALID');
+  if (!/^[a-z0-9-]+$/.test(productionRef)) blockers.push('PRODUCTION_PROJECT_REF_INVALID');
+  if (stagingRef && stagingRef === productionRef) blockers.push('STAGING_AND_PRODUCTION_PROJECTS_MUST_DIFFER');
+  if (publicProjectReference(env.NEXT_PUBLIC_SUPABASE_URL) !== stagingRef) blockers.push('PUBLIC_DATABASE_PROJECT_MISMATCH');
+  if (databaseProjectReference(env) !== stagingRef) blockers.push('SERVER_DATABASE_PROJECT_MISMATCH');
+  return blockers;
+}
+
+export function isApprovedAdminDemoStagingTarget(env: AdminDemoEnvironment) {
+  return stagingTargetBlockers(env).length === 0;
+}
+
+export function getAdminDemoDeploymentBlockers(env: AdminDemoEnvironment, hostname: string) {
+  const blockers = stagingTargetBlockers(env);
+  if (blockers.length > 0) return blockers;
+
+  const normalizedHostname = hostname.trim().toLowerCase();
+  if (env.RENDER === 'true') {
+    if (env.RENDER_SERVICE_ID !== 'srv-dc3ute6q1p3s73cdssl0') blockers.push('RENDER_SERVICE_ID_MISMATCH');
+    if (env.RENDER_SERVICE_TYPE !== 'web') blockers.push('RENDER_SERVICE_TYPE_MISMATCH');
+    if (env.RENDER_GIT_BRANCH !== 'functional-staging') blockers.push('RENDER_BRANCH_MISMATCH');
+    if (env.SMARTEXIT_DEPLOYMENT_ENV?.trim().toLowerCase() !== 'staging') blockers.push('DEPLOYMENT_ENVIRONMENT_MISMATCH');
+    if (env.RENDER_EXTERNAL_HOSTNAME?.trim().toLowerCase() !== normalizedHostname) blockers.push('RENDER_HOSTNAME_MISMATCH');
+    return blockers;
+  }
+
+  if (env.RENDER) {
+    blockers.push('RENDER_MARKER_INVALID');
+    return blockers;
+  }
+
+  if (env.VERCEL_ENV?.trim().toLowerCase() !== 'preview') blockers.push('VERCEL_PREVIEW_REQUIRED');
+  if (env.VERCEL_GIT_COMMIT_REF?.trim() !== 'functional-staging') blockers.push('VERCEL_BRANCH_MISMATCH');
+  if (env.VERCEL_URL?.trim().toLowerCase() !== normalizedHostname) blockers.push('VERCEL_HOSTNAME_MISMATCH');
+  return blockers;
 }
 
 export function isApprovedAdminDemoDeployment(env: AdminDemoEnvironment, hostname: string) {
-  const approvedTarget = isApprovedAdminDemoStagingTarget(env);
-  if (!approvedTarget) return false;
-
-  const normalizedHostname = hostname.trim().toLowerCase();
-  const renderStaging =
-    env.RENDER === 'true' &&
-    env.RENDER_SERVICE_ID === 'srv-dc3ute6q1p3s73cdssl0' &&
-    env.RENDER_SERVICE_TYPE === 'web' &&
-    env.RENDER_GIT_BRANCH === 'functional-staging' &&
-    env.SMARTEXIT_DEPLOYMENT_ENV?.trim().toLowerCase() === 'staging' &&
-    env.RENDER_EXTERNAL_HOSTNAME?.trim().toLowerCase() === normalizedHostname;
-  if (renderStaging) return true;
-
-  if (env.RENDER === 'true') return false;
-
-  return env.VERCEL_ENV?.trim().toLowerCase() === 'preview' &&
-    env.VERCEL_GIT_COMMIT_REF?.trim() === 'functional-staging' &&
-    env.VERCEL_URL?.trim().toLowerCase() === normalizedHostname;
+  return getAdminDemoDeploymentBlockers(env, hostname).length === 0;
 }
 
 export function isAdminDemoExecutionRequestApproved(

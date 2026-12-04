@@ -3,7 +3,9 @@ import { z } from 'zod';
 import {
   AdminDemoRequestValidationError, type AdminDemoRouteContext, resolveProvider, withAdmin, withMutation,
 } from '../../_shared';
-import { isApprovedAdminDemoDeployment } from '../../../../../../../lib/admin-demo-staging-policy';
+import {
+  getAdminDemoDeploymentBlockers, isApprovedAdminDemoDeployment,
+} from '../../../../../../../lib/admin-demo-staging-policy';
 import { createAdminDemoProviderRepository, type AdminDemoProviderQuery } from '../../../../../../../lib/admin-demo-provider-repository';
 import { isCredentialEncryptionConfigured } from '../../../../../../../lib/binance-credentials';
 import { pool, query } from '../../../../../../../lib/db';
@@ -84,7 +86,16 @@ export async function GET(request: NextRequest, { params }: AdminDemoRouteContex
     const scope = await resolveProvider(request, (await params).provider);
     const blocker = await prerequisites(request, admin.id, true);
     if (blocker && blocker !== 'ADMIN_DEMO_IDENTITY_SETUP_REQUIRED') {
-      return { state: blocker, enabled: false, removalEnabled: false, configured: false, updatedAt: null };
+      return {
+        state: blocker,
+        enabled: false,
+        removalEnabled: false,
+        configured: false,
+        updatedAt: null,
+        ...(blocker === 'OUTSIDE_STAGING'
+          ? { identityBlockers: getAdminDemoDeploymentBlockers(process.env, request.nextUrl.hostname) }
+          : {}),
+      };
     }
     const status = await repository().getCredentialStatus(admin.id, scope.provider);
     const enabled = approved(scope.provider);
