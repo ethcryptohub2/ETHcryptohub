@@ -86,6 +86,8 @@ export async function GET(request: NextRequest, { params }: AdminDemoRouteContex
     const scope = await resolveProvider(request, (await params).provider);
     const blocker = await prerequisites(request, admin.id, true);
     if (blocker && blocker !== 'ADMIN_DEMO_IDENTITY_SETUP_REQUIRED') {
+      const requestHostname = request.nextUrl.hostname.trim().toLowerCase();
+      const renderHostname = process.env.RENDER_EXTERNAL_HOSTNAME?.trim().toLowerCase() ?? null;
       return {
         state: blocker,
         enabled: false,
@@ -93,7 +95,14 @@ export async function GET(request: NextRequest, { params }: AdminDemoRouteContex
         configured: false,
         updatedAt: null,
         ...(blocker === 'OUTSIDE_STAGING'
-          ? { identityBlockers: getAdminDemoDeploymentBlockers(process.env, request.nextUrl.hostname) }
+          ? {
+            identityBlockers: getAdminDemoDeploymentBlockers(process.env, requestHostname),
+            identityHostname: {
+              request: requestHostname,
+              render: renderHostname,
+              matches: renderHostname === requestHostname,
+            },
+          }
           : {}),
       };
     }
