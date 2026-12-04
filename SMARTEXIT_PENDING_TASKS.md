@@ -2,21 +2,22 @@
 
 ## Verified baseline and safety boundary
 
-- Worktree: `C:\Users\91797\Ethcryptohub-signal-quality`, branch `codex/signal-quality-supervisor`; local `origin/functional-staging` was at `f2e6f239f57070ffcf5f43c9ff9b052b974f7f0a` at last inspection.
-- Render Staging: `smartexit-staging`, service `srv-dc3ute6q1p3s73cdssl0`, deploy `dep-dc99j4eq1p3s73cuc8f0`; Auto Deploy is OFF.
+- Worktree: `C:\Users\91797\Ethcryptohub-signal-quality`, branch `codex/signal-quality-supervisor`, pushed to `functional-staging`.
+- Render Staging: `smartexit-staging`, service `srv-dc3ute6q1p3s73cdssl0`, live commit `e52986f88b273e99d8d8e40d3377da2fc19c15ef`, deploy `dep-dc9b3hm7bikc73a9rvp0`; Auto Deploy is OFF.
 - Staging Supabase is `ghecpkpaxbrvehquhzkr`; Production is `kafsdnzzjawikoavkhvm` and has not been queried for writes or modified.
 - All work in this handover used Staging-only reads/tests. No exchange API request, financial reconciliation write, AI inference, order operation, or Production change was made.
 - Previously verified safety settings remain the release boundary: Square auto-posting OFF, Emergency Stop ON, signal shadow mode ON, customer enforcement OFF, new Demo entries OFF, real-money execution locked, and AI spend cap `$0.0000`.
 
-## Runtime heartbeat and dispatch lease — LOCAL, VALIDATED, NOT DEPLOYED
+## Runtime heartbeat and dispatch lease — DEPLOYED
 
 - Recovered and preserved the Antigravity runtime work in `lib/ai/agent-runtime.ts`, `lib/ai/agent-runtime.test.mjs`, and `workers/ai-agent-worker.ts`.
 - Heartbeat writes are fenced by worker-instance ownership. An unconfigured worker cannot publish `AI_CONNECTED`; a different worker instance cannot replace a live connected heartbeat, even if it executed work or was manually triggered. The same Staging service can still publish an offline/Emergency Stop transition after a process restart.
 - Per-host telemetry is retained for 24 hours; telemetry persistence failures are logged rather than silently discarded.
 - Added a database-backed, expiring dispatch lease in existing `app_settings` so concurrent hosts cannot dispatch the same scheduler batch. The lease is owner-checked on release and recovers after expiry. No migration is required.
 - Verification: focused runtime tests **10/10 PASS**; real Staging concurrent claim probe **1 winner / 1 fenced / lease released**; rollback-only Staging SQL probe **different worker fenced, restarted same-service Emergency Stop accepted, telemetry write succeeded, all probe changes rolled back**.
-- Current TypeScript, targeted ESLint, and production build all **PASS**. No commit, push, or deploy has yet been made for these local changes.
-- Live pre-release heartbeat still reports `OFFLINE_CONFIGURATION` with the secondary-host gate-disabled reason even though the authorized Render Staging environment has `SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED=true`; deploy and verify the fencing fix before claiming the live heartbeat is healthy.
+- Current TypeScript, targeted ESLint, production build, and all AI module tests (**31/31**) **PASS**.
+- Post-deploy `/api/health`: HTTP 200, `HEALTHY`, Staging environment, database OK (95 ms). The deployed heartbeat is `AI_CONNECTED` with the exact Render service/worker identity and fresh lease; latest observed tick `2026-12-04T12:32:58Z`. No advisory run occurred in the 15-minute verification window, consistent with all per-agent quotas being exhausted.
+- After 75 seconds, the aggregate heartbeat remained `AI_CONNECTED`; telemetry showed only the Render worker. No secondary overwrite was observed, but no non-Render host telemetry appeared either. The DB fencing is verified for code using this release; the state of any legacy external writer remains unverified. Do not modify Northflank/Vercel without separate authorization.
 
 ## AI routing, quota, and scanner freshness — READ-ONLY
 
@@ -30,7 +31,7 @@
 - The local credential route now requires Admin auth, CSRF, exact Render service/project identity, encryption readiness, commit-bound approval, and explicit owner confirmation. First credential save may initialize only that Admin's identity; stored credentials remain disabled and cannot authorize remote execution.
 - The authenticated Admin page is not available in this session: the browser is left open at the Staging login page. No credential was requested or entered. The owner must authenticate and provide any required short-lived approval through the approved server-side process.
 - The signed read route still returns `DURABLE_CLAIM_REQUIRED`; no Binance signed read is available. Remote order execution remains hard-locked. Do not reconcile #1405, #259, or the prior 798-execution backlog without owner-approved, account-isolated read evidence and separate reporting-write approval.
-- These Admin changes are local and uncommitted; authenticated UI acceptance, credential storage, signed reads, and live reconciliation remain pending owner action.
+- The Admin changes are included in deployed commit `e52986f`. Authenticated UI acceptance, credential storage, signed reads, and live reconciliation remain pending owner action.
 
 ## Strategy research and financial acceptance — FAIL / UNVERIFIED
 
@@ -41,7 +42,7 @@
 
 ## Remaining release and owner actions
 
-1. Finish final diff/secret review; commit only validated runtime changes and this checkpoint, push `functional-staging`, deploy only `srv-dc3ute6q1p3s73cdssl0`, then verify deployed commit, live health, heartbeat ownership, and no duplicate dispatch.
+1. Release `e52986f` is live and healthy. Continue monitoring the external-host heartbeat; no such host has been observed since deployment.
 2. Keep the Admin login page open for owner authentication. Owner must authorize the short-lived credential-storage/read workflow; never send API secrets in chat or logs.
 3. Resume signed read-only exchange verification and financial reconciliation only after account ownership is confirmed; preserve all existing orders/protection and historical records.
 4. Recover strategy batch artifacts and complete defensible out-of-sample testing. Current evidence fails acceptance; keep customer enforcement OFF, Square posting OFF, new Demo entries OFF, and real-money trading OFF.
