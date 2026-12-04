@@ -9,6 +9,7 @@ import {
 import { createAdminDemoProviderRepository, type AdminDemoProviderQuery } from '../../../../../../../lib/admin-demo-provider-repository';
 import { isCredentialEncryptionConfigured } from '../../../../../../../lib/binance-credentials';
 import { pool, query } from '../../../../../../../lib/db';
+import { resolveRequestHostname } from '../../../../../../../lib/http';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -22,7 +23,7 @@ const credential = z.object({
 }).strict();
 
 function staging(request: NextRequest) {
-  return isApprovedAdminDemoDeployment(process.env, request.nextUrl.hostname);
+  return isApprovedAdminDemoDeployment(process.env, resolveRequestHostname(request));
 }
 
 function approved(provider: string) {
@@ -86,7 +87,7 @@ export async function GET(request: NextRequest, { params }: AdminDemoRouteContex
     const scope = await resolveProvider(request, (await params).provider);
     const blocker = await prerequisites(request, admin.id, true);
     if (blocker && blocker !== 'ADMIN_DEMO_IDENTITY_SETUP_REQUIRED') {
-      const requestHostname = request.nextUrl.hostname.trim().toLowerCase();
+      const requestHostname = resolveRequestHostname(request);
       const renderHostname = process.env.RENDER_EXTERNAL_HOSTNAME?.trim().toLowerCase() ?? null;
       return {
         state: blocker,

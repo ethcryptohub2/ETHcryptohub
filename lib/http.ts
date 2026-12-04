@@ -47,6 +47,26 @@ function extractHostFromUrl(urlValue: string | undefined): string | null {
   }
 }
 
+export function resolveRequestHostname(request: NextRequest): string {
+  // Render's Node process binds to 0.0.0.0, so request.nextUrl can carry the
+  // internal bind host instead of the public authority. Use the HTTP Host
+  // header, but only when it is a single clean authority. Forwarded host
+  // headers are deliberately ignored here; callers must compare this value
+  // with the trusted runtime hostname from the deployment environment.
+  const rawHost = request.headers.get('host')?.trim().toLowerCase();
+  if (rawHost && !rawHost.includes(',') && !rawHost.includes('/') && !rawHost.includes('\\') && !rawHost.includes(' ')) {
+    try {
+      const parsed = new URL(`https://${rawHost}`);
+      if (!parsed.username && !parsed.password && parsed.pathname === '/' && !parsed.search && !parsed.hash) {
+        return parsed.hostname.toLowerCase();
+      }
+    } catch {
+      // Fall through to Next.js' parsed URL.
+    }
+  }
+  return request.nextUrl.hostname.trim().toLowerCase();
+}
+
 export function isTrustedDeploymentHost(candidateHost: string, env: Record<string, string | undefined> = process.env): boolean {
   const normalizedCandidate = candidateHost.trim().toLowerCase();
   if (!normalizedCandidate || normalizedCandidate.includes('/') || normalizedCandidate.includes(' ')) return false;

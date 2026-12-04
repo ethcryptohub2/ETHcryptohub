@@ -4,6 +4,7 @@ import { isApprovedAdminDemoDeployment } from '../../../../../../../lib/admin-de
 import { AdminDemoProviderSecurityError } from '../../../../../../../lib/admin-demo-provider-security';
 import { supportsApprovedDemoRead } from '../../../../../../../lib/admin-demo-read-transport';
 import { isCredentialEncryptionConfigured } from '../../../../../../../lib/binance-credentials';
+import { resolveRequestHostname } from '../../../../../../../lib/http';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -16,7 +17,7 @@ function approval(request: NextRequest, provider: string, adminId: number) {
   const remaining = Date.parse(until) - Date.now();
   const currentSha = env.RENDER_GIT_COMMIT || env.VERCEL_GIT_COMMIT_SHA;
 
-  return isApprovedAdminDemoDeployment(env, request.nextUrl.hostname) &&
+  return isApprovedAdminDemoDeployment(env, resolveRequestHostname(request)) &&
     sha && /^[a-f0-9]{40}$/.test(sha) && sha === currentSha &&
     provider === env.SMARTEXIT_ADMIN_DEMO_READ_APPROVED_PROVIDER &&
     String(adminId) === env.SMARTEXIT_ADMIN_DEMO_READ_APPROVED_ADMIN_ID &&
