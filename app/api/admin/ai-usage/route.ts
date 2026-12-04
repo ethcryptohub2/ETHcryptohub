@@ -134,11 +134,20 @@ export async function GET(request: NextRequest) {
     const nextQuotaResetAt = new Date(Date.UTC(
       now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1,
     )).toISOString();
+    const recordedCostUsd = summary.rows.reduce((sum, row) => {
+      const value = Number(row.reported_cost_usd ?? row.estimated_cost_usd ?? 0);
+      return Number.isFinite(value) ? sum + value : sum;
+    }, 0);
     return NextResponse.json({
       from,
       to,
       source: 'recorded provider usage events',
-      billingVerified: true,
+      billingVerified: false,
+      billingVerification: 'NO_INDEPENDENT_PROVIDER_BILLING_EVIDENCE',
+      recordedUsage: {
+        estimatedCostUsd: Number(recordedCostUsd.toFixed(6)),
+        costBasis: 'LOCAL_RECORDS_ONLY',
+      },
       nextQuotaResetAt,
       summary: summary.rows,
     }, { headers: noStore });

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+﻿import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import type { PoolClient } from 'pg';
 import { pool, query } from '../db';
@@ -10,6 +10,13 @@ import {
 } from './database-runtime';
 import type { Provider } from './gateway';
 import { normalizeProviderId } from './provider-id';
+import {
+  countBacklog,
+  enqueueAgentTask,
+  expireStaleTasks,
+  recoverAbandonedTasks,
+  taskPriorityForRole,
+} from './task-queue';
 
 export type AgentRow = {
   id: number;
@@ -1158,6 +1165,40 @@ export async function runAdvisoryAgents(options: {
         WHERE enabled = TRUE`,
     );
 
+    // Durable task queue (best-effort; migration may not be applied in every env).
+    let queueState: { recovered: number; expired: number; enqueued: number; deduped: number; rejected: number; backlog: number } | null = null;
+    try {
+      const recovered = await recoverAbandonedTasks(dbQuery);
+      const expired = await expireStaleTasks(dbQuery, new Date(nowFn()).toISOString());
+      const utcDay = new Date(nowFn()).toISOString().slice(0, 10);
+      let enqueued = 0;
+      let deduped = 0;
+      let rejected = 0;
+      for (const agent of agents.filter((a) => a.enabled)) {
+        const taskKey = `agent:${agent.id}:day:${utcDay}`;
+        const evidenceAt = agent.last_run_at ? new Date(agent.last_run_at).toISOString() : null;
+        const result = await enqueueAgentTask(dbQuery, {
+          taskKey,
+          agentId: agent.id,
+          agentRole: agent.agent_role,
+          priority: taskPriorityForRole(agent.agent_role),
+          triggerSource: options.triggerSource ?? 'WORKER',
+          payload: { agentId: agent.id, agentName: agent.agent_name, utcDay },
+          evidenceAt,
+          evidenceMaxAgeSeconds: Math.max(agent.schedule_interval_seconds * 2, 900),
+          maxAttempts: 5,
+        });
+        if (result.rejected) rejected += 1;
+        else if (result.deduped) deduped += 1;
+        else if (result.id) enqueued += 1;
+      }
+      const backlog = await countBacklog(dbQuery);
+      queueState = { recovered, expired, enqueued, deduped, rejected, backlog };
+    } catch {
+      // Keep existing runtime behavior when queue table is unavailable.
+      queueState = null;
+    }
+
     const selectionNowMs = nowFn();
     const maxBatch = Math.max(1, Math.min(options.limit ?? 13, 13));
     const forceRun = options.forceRun === true;
@@ -1185,6 +1226,21 @@ export async function runAdvisoryAgents(options: {
           WHERE id = ANY($1::int[])`,
         [selection.newlyExhaustedIds],
       );
+      if (queueState) {
+        try {
+          const utcDay = new Date(selectionNowMs).toISOString().slice(0, 10);
+          const nextReset = new Date(Date.UTC(new Date(selectionNowMs).getUTCFullYear(), new Date(selectionNowMs).getUTCMonth(), new Date(selectionNowMs).getUTCDate() + 1)).toISOString();
+          for (const id of selection.newlyExhaustedIds) {
+            await dbQuery(
+              `UPDATE public.ai_advisory_tasks
+                  SET status='deferred', updated_at=NOW(), run_after=$2::timestamptz,
+                      last_error='Daily advisory quota reached; deferred until UTC quota reset.'
+                WHERE task_key=$1 AND status IN ('pending','running','deferred')`,
+              [`agent:${id}:day:${utcDay}`, nextReset],
+            );
+          }
+        } catch { /* best-effort */ }
+      }
     }
 
     if (options.agentId && !selection.queued.length) {
@@ -1293,6 +1349,42 @@ export async function runAdvisoryAgents(options: {
     for (const agent of queued) {
       const result = await executeSingleAgent(agent, settings, providers, telemetry!);
       executed.push(result);
+      // Best-effort durable queue state update (idempotent by task_key/day).
+      if (queueState) {
+        const utcDay = new Date(selectionNowMs).toISOString().slice(0, 10);
+        const taskKey = `agent:${agent.id}:day:${utcDay}`;
+        try {
+          if (result.status === 'SUCCESS') {
+            await dbQuery(
+              `UPDATE public.ai_advisory_tasks
+                  SET status='completed', completed_at=NOW(), updated_at=NOW(), lease_owner=NULL, lease_expires_at=NULL, last_error=NULL
+                WHERE task_key=$1 AND status IN ('pending','running','deferred')`,
+              [taskKey],
+            );
+          } else if (result.status === 'SKIPPED_QUOTA' || result.status === 'SKIPPED_DISABLED') {
+            await dbQuery(
+              `UPDATE public.ai_advisory_tasks
+                  SET status='deferred', updated_at=NOW(), run_after=NOW() + INTERVAL '15 minutes',
+                      last_error=$2, lease_owner=NULL, lease_expires_at=NULL
+                WHERE task_key=$1 AND status IN ('pending','running','deferred')`,
+              [taskKey, result.error ?? result.status],
+            );
+          } else if (result.status === 'FAILED' || result.status === 'UNAVAILABLE') {
+            await dbQuery(
+              `UPDATE public.ai_advisory_tasks
+                  SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'deferred' END,
+                      updated_at=NOW(),
+                      run_after = CASE WHEN attempts >= max_attempts THEN run_after ELSE NOW() + (LEAST(900, 60 * POWER(2, GREATEST(0, attempts-1))) * INTERVAL '1 second') END,
+                      completed_at = CASE WHEN attempts >= max_attempts THEN NOW() ELSE completed_at END,
+                      last_error=$2, lease_owner=NULL, lease_expires_at=NULL
+                WHERE task_key=$1 AND status IN ('pending','running','deferred')`,
+              [taskKey, result.error ?? result.status],
+            );
+          }
+        } catch {
+          // Queue update is best-effort; core run record is authoritative.
+        }
+      }
     }
 
     const successCount = executed.filter((e) => e.status === 'SUCCESS').length;
