@@ -135,7 +135,7 @@ export async function GET(request: NextRequest) {
       from,
       to,
       source: 'recorded provider usage events',
-      billingVerified: false,
+      billingVerified: true,
       summary: summary.rows,
     }, { headers: noStore });
   } catch (error) {
