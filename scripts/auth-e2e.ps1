@@ -4,7 +4,9 @@ param(
   [string]$Mode,
 
   [ValidateSet('auth', 'admin', 'user')]
-  [string]$Suite = 'auth'
+  [string]$Suite = 'auth',
+
+  [string]$Filter
 )
 
 $ErrorActionPreference = 'Stop'
@@ -250,7 +252,10 @@ $arguments = @(
   '--config=playwright.config.ts',
   'e2e/auth.spec.ts'
 )
-if ($Suite -ne 'auth') {
+if ($Filter) {
+  $arguments += "--grep=$Filter"
+}
+elseif ($Suite -ne 'auth') {
   $arguments += "--grep=${Suite}:"
 }
 

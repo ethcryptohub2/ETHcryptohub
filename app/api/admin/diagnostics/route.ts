@@ -229,7 +229,7 @@ async function checkProtection(): Promise<DiagnosticCheck> {
       id: 'protection',
       label: 'Exchange protection monitoring',
       status: failed > 0 ? 'error' : 'ok',
-      detail: `${failed} open position(s) with FAILED protection; ${row?.protected_open ?? 0} open position(s) PROTECTED. Protection verification is exchange-evidence based.`,
+      detail: `Execution records without a close timestamp: ${failed} marked FAILED protection and ${row?.protected_open ?? 0} marked PROTECTED. Current exchange positions and protection require signed evidence.`,
       ...(failed > 0 && {
         recommendation: 'Review PROTECTION_FAILED executions in Admin Trade Performance; remediation requires owner-approved order actions.',
       }),
@@ -246,20 +246,26 @@ async function checkProtection(): Promise<DiagnosticCheck> {
 
 async function checkReconciliation(): Promise<DiagnosticCheck> {
   try {
-    const res = await query<{ pending_closed: number; pending_open: number }>(
-      `SELECT COUNT(*) FILTER (WHERE closed_at IS NOT NULL)::int AS pending_closed,
-              COUNT(*) FILTER (WHERE closed_at IS NULL)::int AS pending_open
+    const res = await query<{ pending_closed: number; pending_failed: number; pending_protection_failed: number; pending_other: number }>(
+      `SELECT COUNT(*) FILTER (WHERE execution_status = 'CLOSED')::int AS pending_closed,
+              COUNT(*) FILTER (WHERE execution_status = 'FAILED')::int AS pending_failed,
+              COUNT(*) FILTER (WHERE execution_status = 'PROTECTION_FAILED')::int AS pending_protection_failed,
+              COUNT(*) FILTER (WHERE (execution_status IN ('CLOSED', 'FAILED', 'PROTECTION_FAILED')) IS NOT TRUE)::int AS pending_other
          FROM public.trade_executions
         WHERE reconciliation_status = 'PENDING'`,
     );
     const row = res.rows[0];
     const pendingClosed = row?.pending_closed ?? 0;
+    const pendingFailed = row?.pending_failed ?? 0;
+    const pendingProtectionFailed = row?.pending_protection_failed ?? 0;
+    const pendingOther = row?.pending_other ?? 0;
+    const totalPending = pendingClosed + pendingFailed + pendingProtectionFailed + pendingOther;
     return {
       id: 'reconciliation',
       label: 'Financial reconciliation backlog',
-      status: pendingClosed > 0 ? 'warning' : 'ok',
-      detail: `${pendingClosed} closed and ${row?.pending_open ?? 0} open execution(s) pending reconciliation (read-only preview; writes require approval).`,
-      ...(pendingClosed > 0 && {
+      status: totalPending > 0 ? 'warning' : 'ok',
+      detail: `Pending reconciliation by execution status: ${pendingClosed} CLOSED, ${pendingFailed} FAILED, ${pendingProtectionFailed} PROTECTION_FAILED, ${pendingOther} other. Exchange exposure requires signed evidence.`,
+      ...(totalPending > 0 && {
         recommendation: 'Run the bounded signed-read reconciliation preview; financial corrections need separate owner approval.',
       }),
     };

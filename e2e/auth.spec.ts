@@ -177,25 +177,26 @@ async function assertForgedUserIdCannotReadAdminData(
 
   const adminBody = await adminResponse.json() as { data: unknown };
   const userBody = await userResponse.json() as { data: unknown };
-  if (!hasAdminOwnedEvidence(adminBody.data)) {
-    skipTest('No existing admin-owned record is available for this endpoint.');
-    return;
-  }
-
   const adminPayload = JSON.stringify(adminBody);
   const userPayload = JSON.stringify(userBody);
-  if (adminPayload === userPayload) {
-    skipTest('Existing account data does not distinguish the two accounts for this endpoint.');
-    return;
-  }
-
   const forgedResponse = await userPage.request.get(
     `${origin}${path}${path.includes('?') ? '&' : '?'}userId=${encodeURIComponent(String(adminUserId))}`,
   );
   expect(forgedResponse.status()).toBe(200);
   const forgedPayload = JSON.stringify(await forgedResponse.json());
   expect(forgedPayload === userPayload, 'forged userId must return only the signed-in user data').toBe(true);
+  if (!hasAdminOwnedEvidence(adminBody.data)) {
+    skipTest('No existing admin-owned record is available for this endpoint.');
+    return;
+  }
+
+  if (adminPayload === userPayload) {
+    skipTest('Existing account data does not distinguish the two accounts for this endpoint.');
+    return;
+  }
+
   expect(forgedPayload !== adminPayload, 'forged userId must not return the existing admin-owned data').toBe(true);
+  console.log(`Staging isolation verified ${path.split('?')[0]}`);
 }
 
 async function withAdminAndUser(
@@ -320,16 +321,16 @@ test('admin: explicit Render Demo reconciliation acceptance', async ({ page }) =
 
 test('admin: Staging advisory and operational readback', async ({ page }) => {
   test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
-  await withSignedInPage(page, 'admin', async (origin) => {
+  await withSignedInPage(page, 'admin', async (origin, identity) => {
     const agentsResponse = await page.request.get(`${origin}/api/admin/ai-agents`);
     expect(agentsResponse.status()).toBe(200);
     const runtime = await agentsResponse.json();
     expect(runtime.agents.length).toBeGreaterThanOrEqual(13);
     console.log('Staging advisory readback', JSON.stringify({
       connected: runtime.runtimeConnected,
-      agents: runtime.agents.map((agent: { agentName: string; lastStatus: string; runtimeStatus: string }) =>
-        [agent.agentName, agent.lastStatus, agent.runtimeStatus]),
-      queue: Object.fromEntries(Object.entries(runtime.taskQueue ?? {}).filter(([, value]) => typeof value === 'number')),
+      agents: runtime.agents.map((agent: { agentName: string; lastStatus: string; runtimeStatus: string; lastRunAt: string }) =>
+        [agent.agentName, agent.lastStatus, agent.runtimeStatus, agent.lastRunAt]),
+      queue: runtime.taskQueue?.byStatus ?? {},
     }));
     const diagnosticsResponse = await page.request.get(`${origin}/api/admin/diagnostics`);
     expect(diagnosticsResponse.status()).toBe(200);
@@ -339,6 +340,17 @@ test('admin: Staging advisory and operational readback', async ({ page }) => {
     expect(checks).toHaveLength(3);
     console.log('Staging diagnostics readback', JSON.stringify(checks.map((check: { id: string; status: string; detail: string }) =>
       [check.id, check.status, check.detail])));
+    const providersResponse = await page.request.get(`${origin}/api/admin/ai-providers`);
+    expect(providersResponse.status()).toBe(200);
+    const { providers } = await providersResponse.json();
+    console.log('Staging provider readback', JSON.stringify(providers.map((provider: {
+      providerType: string; effectiveStatus: string; usage?: { lastOkAt?: string; lastTestedAt?: string };
+    }) => [provider.providerType, provider.effectiveStatus, provider.usage?.lastOkAt, provider.usage?.lastTestedAt])));
+    const approvalResponse = await page.request.get(`${origin}/api/admin/demo/providers/BINANCE/approved-read`);
+    expect(approvalResponse.status()).toBe(200);
+    const approval = await approvalResponse.json();
+    console.log('Staging signed-read readiness', JSON.stringify({ adminId: identity.id, status: approvalResponse.status(),
+      state: approval.data?.state }));
   });
 });
 
@@ -379,6 +391,37 @@ test('user: Staging reporting and scanner acceptance', async ({ page }) => {
     const highRisk = page.getByRole('tab', { name: /High-Risk Scalping/i });
     await highRisk.click();
     await expect(highRisk).toHaveAttribute('aria-selected', 'true');
+
+    const readCoverage = async (pageNumber: number) => {
+      const result = await page.request.get(`${origin}/api/scanner?coverage=eligible&timeframe=15m&limit=100&page=${pageNumber}`);
+      expect(result.status()).toBe(200);
+      return await result.json();
+    };
+    const first = await readCoverage(1);
+    const cycle = first.v2State;
+    expect(cycle?.completedAt, 'audit requires a completed scanner cycle').toBeTruthy();
+    expect(cycle.completedBatches).toBe(cycle.totalBatches);
+    expect(cycle.successfulCount).toBe(first.data.eligibleCount);
+    expect(cycle.failedCount).toBe(0);
+    expect(cycle.skippedCount).toBe(0);
+    const rows: Array<{ symbol: string; eligible: boolean; savedScanAt: string | null }> = first.data.instruments;
+    for (let index = 2; index <= Math.ceil(first.data.matchingCount / 100); index++) {
+      const next = await readCoverage(index);
+      expect(next.diagnostics.cycleId).toBe(first.diagnostics.cycleId);
+      expect(next.data.updatedAt).toBe(first.data.updatedAt);
+      rows.push(...next.data.instruments);
+    }
+    const startedAt = Date.parse(cycle.startedAt);
+    const completedAt = Date.parse(cycle.completedAt);
+    const covered = rows.filter(row => row.eligible && row.savedScanAt &&
+      Date.parse(row.savedScanAt) >= startedAt && Date.parse(row.savedScanAt) <= completedAt);
+    expect(rows).toHaveLength(first.data.eligibleCount);
+    expect(new Set(covered.map(row => row.symbol)).size).toBe(first.data.eligibleCount);
+    expect(first.data.recentUntil).toHaveLength(covered.length);
+    console.log('Staging scanner readback', JSON.stringify({ cycleId: first.diagnostics.cycleId,
+      startedAt: cycle.startedAt, completedAt: cycle.completedAt, batches: cycle.completedBatches,
+      uniqueCovered: covered.length, freshCandles: first.data.recentUntil.length,
+      failures: cycle.failedCount, skipped: cycle.skippedCount }));
   });
 });
 
@@ -504,10 +547,11 @@ test('user: profile lookup is scoped and trading history rejects forged user IDs
   });
 });
 
-test('user: forged userId cannot read admin Bybit credentials', async ({ browser, page }) => {
-  await withAdminAndUser(browser, page, (adminPage, origin, adminUserId) =>
+test('user: forged userId cannot read another account’s credentials or subscriptions', async ({ browser, page }) => {
+  await withAdminAndUser(browser, page, async (adminPage, origin, adminUserId) => {
+    await test.step('Bybit credentials', step =>
     assertForgedUserIdCannotReadAdminData(
-      (description) => test.skip(true, description),
+      (description) => step.skip(true, description),
       adminPage,
       page,
       origin,
@@ -515,14 +559,10 @@ test('user: forged userId cannot read admin Bybit credentials', async ({ browser
       '/api/exchanges/credentials?exchange=BYBIT&environment=DEMO',
       (data) => typeof data === 'object' && data !== null &&
         'configured' in data && data.configured === true,
-    ),
-  );
-});
-
-test('user: forged userId cannot read admin Binance credentials', async ({ browser, page }) => {
-  await withAdminAndUser(browser, page, (adminPage, origin, adminUserId) =>
+    ));
+    await test.step('Binance credentials', step =>
     assertForgedUserIdCannotReadAdminData(
-      (description) => test.skip(true, description),
+      (description) => step.skip(true, description),
       adminPage,
       page,
       origin,
@@ -530,14 +570,10 @@ test('user: forged userId cannot read admin Binance credentials', async ({ brows
       '/api/binance?environment=DEMO',
       (data) => typeof data === 'object' && data !== null &&
         'configured' in data && data.configured === true,
-    ),
-  );
-});
-
-test('user: forged userId cannot read admin subscription history', async ({ browser, page }) => {
-  await withAdminAndUser(browser, page, (adminPage, origin, adminUserId) =>
+    ));
+    await test.step('Subscription history', step =>
     assertForgedUserIdCannotReadAdminData(
-      (description) => test.skip(true, description),
+      (description) => step.skip(true, description),
       adminPage,
       page,
       origin,
@@ -547,6 +583,6 @@ test('user: forged userId cannot read admin subscription history', async ({ brow
         ('transactions' in data && Array.isArray(data.transactions) && data.transactions.length > 0) ||
         ('events' in data && Array.isArray(data.events) && data.events.length > 0)
       ),
-    ),
-  );
+    ));
+  });
 });
