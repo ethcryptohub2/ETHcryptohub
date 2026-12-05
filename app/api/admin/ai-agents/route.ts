@@ -12,6 +12,7 @@ import {
   type AgentRow,
   type SupervisorControlRow,
 } from '../../../../lib/ai/agent-runtime';
+import { getTaskQueueMetrics } from '../../../../lib/ai/task-queue';
 import type { RuntimeProviderRow } from '../../../../lib/ai/provider-runtime-factory';
 
 export const runtime = 'nodejs';
@@ -28,7 +29,7 @@ export async function GET() {
   try {
     await requireAdmin();
 
-    const [result, controlsRes, providersRes, runsTodayRes, heartbeatRes] = await Promise.all([
+    const [result, controlsRes, providersRes, runsTodayRes, heartbeatRes, taskQueue] = await Promise.all([
       query<AgentRow & {
         providerName: string | null;
         providerEnabled: boolean;
@@ -89,6 +90,7 @@ export async function GET() {
       query<{ value_json: unknown }>(
         `SELECT value_json FROM public.app_settings WHERE key = 'ai_supervisor_heartbeat'`,
       ).catch(() => ({ rows: [] as Array<{ value_json: unknown }> })),
+      getTaskQueueMetrics(query).catch(() => null),
     ]);
 
     const runsTodayByAgent = new Map(runsTodayRes.rows.map(r => [r.agent_id, r.cnt]));
@@ -133,6 +135,7 @@ export async function GET() {
       runtimeConnected: overview.runtimeConnected,
       runtimeReason: overview.runtimeReason,
       supervisorHeartbeat: heartbeatRes.rows[0]?.value_json ?? null,
+      taskQueue,
       agents,
     });
   } catch (error) {

@@ -11,11 +11,17 @@ import {
 import type { Provider } from './gateway';
 import { normalizeProviderId } from './provider-id';
 import {
+  claimNextTask,
+  computeTaskBackoffMs,
   countBacklog,
   enqueueAgentTask,
   expireStaleTasks,
+  nextUtcMidnightIso,
   recoverAbandonedTasks,
+  releaseDueDeferredTasks,
+  settleAgentTasks,
   taskPriorityForRole,
+  type AiTaskRow,
 } from './task-queue';
 
 export type AgentRow = {
@@ -1167,7 +1173,7 @@ export async function runAdvisoryAgents(options: {
 
     const selectionNowMs = nowFn();
     // Durable task queue (best-effort; migration may not be applied in every env).
-    let queueState: { recovered: number; expired: number; enqueued: number; deduped: number; rejected: number; backlog: number } | null = null;
+    let queueState: { recovered: number; expired: number; released: number; enqueued: number; deduped: number; rejected: number; backlog: number } | null = null;
     const taskKeyForAgent = (agent: AgentRow, nowMsValue: number) => {
       const intervalSec = Math.max(60, agent.schedule_interval_seconds);
       const slotMs = Math.floor(nowMsValue / (intervalSec * 1000)) * intervalSec * 1000;
@@ -1176,6 +1182,7 @@ export async function runAdvisoryAgents(options: {
     try {
       const recovered = await recoverAbandonedTasks(dbQuery);
       const expired = await expireStaleTasks(dbQuery, new Date(nowFn()).toISOString());
+      const released = await releaseDueDeferredTasks(dbQuery);
       let enqueued = 0;
       let deduped = 0;
       let rejected = 0;
@@ -1213,7 +1220,7 @@ export async function runAdvisoryAgents(options: {
         else if (result.id) enqueued += 1;
       }
       const backlog = await countBacklog(dbQuery);
-      queueState = { recovered, expired, enqueued, deduped, rejected, backlog };
+      queueState = { recovered, expired, released, enqueued, deduped, rejected, backlog };
     } catch {
       // Keep existing runtime behavior when queue table is unavailable.
       queueState = null;
@@ -1252,8 +1259,9 @@ export async function runAdvisoryAgents(options: {
           await dbQuery(
             `UPDATE public.ai_advisory_tasks
                 SET status='deferred', updated_at=NOW(), run_after=$2::timestamptz,
+                    lease_owner=NULL, lease_expires_at=NULL,
                     last_error='Daily advisory quota reached; deferred until UTC quota reset.'
-              WHERE agent_id = ANY($1::int[]) AND status IN ('pending','running')`,
+              WHERE agent_id = ANY($1::int[]) AND status IN ('pending','running','deferred')`,
             [selection.newlyExhaustedIds, nextReset],
           );
         } catch { /* best-effort */ }
@@ -1360,14 +1368,59 @@ export async function runAdvisoryAgents(options: {
 
     const queued = selection.queued;
 
+    // Durable queue-driven execution: atomically claim pending tasks for eligible
+    // agents under this worker's lease. Agents without a claimable task still run
+    // via the legacy slot-key path so coverage is preserved.
+    const claimedByAgent = new Map<number, AiTaskRow[]>();
+    if (queueState && queued.length > 0) {
+      try {
+        const eligibleIds = queued.map((a) => a.id);
+        let guard = 0;
+        while (claimedByAgent.size < queued.length && guard < queued.length * 4) {
+          guard += 1;
+          const task = await claimNextTask(dbQuery, {
+            owner: identity.workerInstanceId,
+            agentIds: eligibleIds,
+          });
+          if (!task) break;
+          const list = claimedByAgent.get(task.agent_id) ?? [];
+          list.push(task);
+          claimedByAgent.set(task.agent_id, list);
+        }
+      } catch {
+        claimedByAgent.clear();
+      }
+    }
+
     const telemetry = queued.length > 0 ? await collectAdvisoryTelemetry() : null;
     const executed: AgentRunSummary[] = [];
 
     for (const agent of queued) {
       const result = await executeSingleAgent(agent, settings, providers, telemetry!);
       executed.push(result);
-      // Best-effort durable queue state update (idempotent by slot key).
-      if (queueState) {
+      const claimedTasks = claimedByAgent.get(agent.id) ?? [];
+      // Best-effort durable queue state update (idempotent by slot key / lease owner).
+      if (queueState && claimedTasks.length > 0) {
+        try {
+          const maxAttemptsSeen = claimedTasks.reduce((m, t) => Math.max(m, t.attempts), 1);
+          const outcome =
+            result.status === 'SUCCESS' ? 'success'
+            : result.status === 'SKIPPED_DISABLED' ? 'disabled'
+            : result.status === 'SKIPPED_QUOTA' ? 'quota'
+            : 'failure';
+          await settleAgentTasks(dbQuery, {
+            agentId: agent.id,
+            owner: identity.workerInstanceId,
+            claimedTasks,
+            outcome,
+            error: result.error,
+            backoffMs: computeTaskBackoffMs(maxAttemptsSeen),
+            nextResetIso: nextUtcMidnightIso(selectionNowMs),
+          });
+        } catch {
+          // Queue update is best-effort; core run record is authoritative.
+        }
+      } else if (queueState) {
         const taskKey = taskKeyForAgent(agent, selectionNowMs);
         try {
           if (result.status === 'SUCCESS') {
@@ -1381,7 +1434,8 @@ export async function runAdvisoryAgents(options: {
             await dbQuery(
               `UPDATE public.ai_advisory_tasks
                   SET status='deferred', updated_at=NOW(), run_after=NOW() + INTERVAL '15 minutes',
-                      last_error=$2, lease_owner=NULL, lease_expires_at=NULL
+                      lease_owner=NULL, lease_expires_at=NULL,
+                      last_error=$2
                 WHERE task_key=$1 AND status IN ('pending','running','deferred')`,
               [taskKey, result.error ?? result.status],
             );

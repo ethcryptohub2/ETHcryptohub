@@ -174,6 +174,215 @@ export async function completeTask(query: Q, input: { id: number; owner: string 
   );
 }
 
+export function nextUtcMidnightIso(fromMs: number = Date.now()): string {
+  const d = new Date(fromMs);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
+}
+
+export async function releaseDueDeferredTasks(query: Q): Promise<number> {
+  const res = await query(
+    `UPDATE public.ai_advisory_tasks
+        SET status = 'pending', updated_at = NOW(),
+            last_error = COALESCE(last_error, 'Deferred task released after run_after.')
+      WHERE status = 'deferred'
+        AND run_after <= NOW()
+        AND attempts < max_attempts
+      RETURNING id`,
+  );
+  return res.rowCount ?? res.rows.length;
+}
+
+export type AgentTaskSettleOutcome = 'success' | 'disabled' | 'quota' | 'failure';
+
+// Lease-fenced settlement of every open queue row for an agent after one execution.
+// Claimed rows are settled by (id, lease_owner); sibling rows are aligned so stale
+// pending work cannot bypass backoff or duplicate a completed run.
+export async function settleAgentTasks(query: Q, input: {
+  agentId: number;
+  owner: string;
+  claimedTasks: readonly Pick<AiTaskRow, 'id' | 'attempts' | 'max_attempts'>[];
+  outcome: AgentTaskSettleOutcome;
+  error?: string | null;
+  backoffMs?: number;
+  nextResetIso?: string;
+}): Promise<void> {
+  const { agentId, owner } = input;
+  const errorText = (input.error ?? 'Agent execution failed.').slice(0, 300);
+
+  if (input.outcome === 'success') {
+    for (const task of input.claimedTasks) {
+      await completeTask(query, { id: task.id, owner });
+    }
+    await query(
+      `UPDATE public.ai_advisory_tasks
+          SET status = 'expired', lease_owner = NULL, lease_expires_at = NULL,
+              completed_at = NOW(), updated_at = NOW(),
+              last_error = 'Superseded by completed advisory run.'
+        WHERE agent_id = $1 AND status IN ('pending', 'deferred')`,
+      [agentId],
+    );
+    return;
+  }
+
+  if (input.outcome === 'disabled') {
+    await query(
+      `UPDATE public.ai_advisory_tasks
+          SET status = 'expired', lease_owner = NULL, lease_expires_at = NULL,
+              completed_at = NOW(), updated_at = NOW(),
+              last_error = 'Agent disabled; open tasks expired.'
+        WHERE agent_id = $1
+          AND (status IN ('pending', 'deferred')
+               OR (status = 'running' AND lease_owner = $2))`,
+      [agentId, owner],
+    );
+    return;
+  }
+
+  if (input.outcome === 'quota') {
+    const resetIso = input.nextResetIso ?? nextUtcMidnightIso();
+    await query(
+      `UPDATE public.ai_advisory_tasks
+          SET status = 'deferred', lease_owner = NULL, lease_expires_at = NULL,
+              run_after = $2::timestamptz, updated_at = NOW(),
+              last_error = 'Daily advisory quota reached; deferred until UTC quota reset.'
+        WHERE agent_id = $1
+          AND (status IN ('pending', 'deferred')
+               OR (status = 'running' AND lease_owner = $2))`,
+      [agentId, owner, resetIso],
+    );
+    return;
+  }
+
+  const backoffMs = Math.max(0, input.backoffMs ?? computeTaskBackoffMs(1));
+  for (const task of input.claimedTasks) {
+    await deferOrFailTask(query, {
+      id: task.id,
+      owner,
+      error: errorText,
+      retryable: true,
+      attempts: task.attempts,
+      maxAttempts: task.max_attempts,
+    });
+  }
+  if (backoffMs > 0) {
+    await query(
+      `UPDATE public.ai_advisory_tasks
+          SET run_after = GREATEST(run_after, NOW() + ($2::int * INTERVAL '1 millisecond')),
+              updated_at = NOW()
+        WHERE agent_id = $1 AND status = 'pending'`,
+      [agentId, backoffMs],
+    );
+  }
+}
+
+export type AiTaskQueueMetrics = {
+  byStatus: Record<AiTaskStatus, number>;
+  backlog: number;
+  oldestPendingAt: string | null;
+  nextRetryAt: string | null;
+  perAgentOpen: Array<{
+    agentId: number;
+    agentName: string | null;
+    openCount: number;
+    failedCount: number;
+  }>;
+  recentFailures: Array<{
+    id: number;
+    agentId: number;
+    agentName: string | null;
+    attempts: number;
+    maxAttempts: number;
+    lastError: string | null;
+    updatedAt: string;
+  }>;
+};
+
+export async function getTaskQueueMetrics(query: Q): Promise<AiTaskQueueMetrics> {
+  const empty: AiTaskQueueMetrics = {
+    byStatus: { pending: 0, running: 0, deferred: 0, completed: 0, failed: 0, expired: 0 },
+    backlog: 0,
+    oldestPendingAt: null,
+    nextRetryAt: null,
+    perAgentOpen: [],
+    recentFailures: [],
+  };
+  try {
+    const [statusRes, timingRes, perAgentRes, failuresRes] = await Promise.all([
+      query<{ status: AiTaskStatus; c: number }>(
+        `SELECT status, COUNT(*)::int AS c FROM public.ai_advisory_tasks GROUP BY status`,
+      ),
+      query<{ oldest_pending_at: string | null; next_retry_at: string | null }>(
+        `SELECT
+           (SELECT created_at::text FROM public.ai_advisory_tasks
+             WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1) AS oldest_pending_at,
+           (SELECT run_after::text FROM public.ai_advisory_tasks
+             WHERE status = 'deferred' AND run_after > NOW()
+             ORDER BY run_after ASC LIMIT 1) AS next_retry_at`,
+      ),
+      query<{
+        agent_id: number;
+        agent_name: string | null;
+        open_count: number;
+        failed_count: number;
+      }>(
+        `SELECT t.agent_id, a.agent_name,
+                COUNT(*) FILTER (WHERE t.status IN ('pending','running','deferred'))::int AS open_count,
+                COUNT(*) FILTER (WHERE t.status = 'failed')::int AS failed_count
+           FROM public.ai_advisory_tasks t
+           LEFT JOIN public.ai_advisory_agents a ON a.id = t.agent_id
+          GROUP BY t.agent_id, a.agent_name
+          ORDER BY open_count DESC, t.agent_id ASC
+          LIMIT 20`,
+      ),
+      query<{
+        id: number;
+        agent_id: number;
+        agent_name: string | null;
+        attempts: number;
+        max_attempts: number;
+        last_error: string | null;
+        updated_at: string;
+      }>(
+        `SELECT t.id, t.agent_id, a.agent_name, t.attempts, t.max_attempts,
+                t.last_error, t.updated_at::text AS updated_at
+           FROM public.ai_advisory_tasks t
+           LEFT JOIN public.ai_advisory_agents a ON a.id = t.agent_id
+          WHERE t.status IN ('failed', 'deferred') AND t.last_error IS NOT NULL
+          ORDER BY t.updated_at DESC
+          LIMIT 10`,
+      ),
+    ]);
+
+    const byStatus = { ...empty.byStatus };
+    for (const row of statusRes.rows) {
+      if (row.status in byStatus) byStatus[row.status] = row.c;
+    }
+    return {
+      byStatus,
+      backlog: byStatus.pending + byStatus.running + byStatus.deferred,
+      oldestPendingAt: timingRes.rows[0]?.oldest_pending_at ?? null,
+      nextRetryAt: timingRes.rows[0]?.next_retry_at ?? null,
+      perAgentOpen: perAgentRes.rows.map((r) => ({
+        agentId: r.agent_id,
+        agentName: r.agent_name,
+        openCount: r.open_count,
+        failedCount: r.failed_count,
+      })),
+      recentFailures: failuresRes.rows.map((r) => ({
+        id: r.id,
+        agentId: r.agent_id,
+        agentName: r.agent_name,
+        attempts: r.attempts,
+        maxAttempts: r.max_attempts,
+        lastError: r.last_error,
+        updatedAt: r.updated_at,
+      })),
+    };
+  } catch {
+    return empty;
+  }
+}
+
 export async function deferOrFailTask(query: Q, input: {
   id: number; owner: string; error: string; retryable: boolean; attempts: number; maxAttempts: number;
 }): Promise<'deferred' | 'failed'> {

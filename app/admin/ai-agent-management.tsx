@@ -39,6 +39,28 @@ type SupervisorHeartbeat = {
   reason?: string;
 } | null;
 
+type TaskQueueMetrics = {
+  byStatus?: Record<string, number>;
+  backlog?: number;
+  oldestPendingAt?: string | null;
+  nextRetryAt?: string | null;
+  perAgentOpen?: Array<{
+    agentId: number;
+    agentName: string | null;
+    openCount: number;
+    failedCount: number;
+  }>;
+  recentFailures?: Array<{
+    id: number;
+    agentId: number;
+    agentName: string | null;
+    attempts: number;
+    maxAttempts: number;
+    lastError: string | null;
+    updatedAt: string;
+  }>;
+} | null;
+
 const defaults: Agent = {
   id: 0,
   agentName: '',
@@ -58,6 +80,7 @@ export function AiAgentManagement({ providers }: {
   const [runtimeConnected, setRuntimeConnected] = useState<boolean>(false);
   const [runtimeReason, setRuntimeReason] = useState<string>('');
   const [heartbeat, setHeartbeat] = useState<SupervisorHeartbeat>(null);
+  const [taskQueue, setTaskQueue] = useState<TaskQueueMetrics>(null);
   const [form, setForm] = useState<Agent>(defaults);
   const [message, setMessage] = useState('');
   const [available, setAvailable] = useState(false);
@@ -81,6 +104,7 @@ export function AiAgentManagement({ providers }: {
       setRuntimeConnected(Boolean(body.runtimeConnected));
       setRuntimeReason(body.runtimeReason ?? '');
       setHeartbeat(body.supervisorHeartbeat ?? null);
+      setTaskQueue(body.taskQueue ?? null);
       setAvailable(true);
     } catch {
       setAvailable(false);
@@ -254,6 +278,43 @@ export function AiAgentManagement({ providers }: {
         <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
           Scheduler heartbeat: {new Date(heartbeat.lastTickAt).toLocaleString()} ({heartbeat.triggerSource ?? 'WORKER'} · {heartbeat.mode ?? 'UNKNOWN'})
         </p>
+      )}
+      {taskQueue && (
+        <div style={{
+          padding: 10,
+          marginBottom: 12,
+          border: '1px solid var(--surface-border)',
+          borderRadius: 8,
+          fontSize: 13,
+        }}>
+          <strong>Durable Task Queue</strong>
+          <p style={{ margin: '6px 0' }}>
+            Backlog: {taskQueue.backlog ?? 0} · Pending: {taskQueue.byStatus?.pending ?? 0} · Running: {taskQueue.byStatus?.running ?? 0} · Deferred: {taskQueue.byStatus?.deferred ?? 0} · Completed: {taskQueue.byStatus?.completed ?? 0} · Failed: {taskQueue.byStatus?.failed ?? 0} · Expired: {taskQueue.byStatus?.expired ?? 0}
+          </p>
+          <p style={{ margin: '6px 0', color: 'var(--text-muted)' }}>
+            Oldest pending: {taskQueue.oldestPendingAt ? new Date(taskQueue.oldestPendingAt).toLocaleString() : 'none'}
+            {' · '}Next retry/defer release: {taskQueue.nextRetryAt ? new Date(taskQueue.nextRetryAt).toLocaleString() : 'none'}
+          </p>
+          {taskQueue.perAgentOpen && taskQueue.perAgentOpen.length > 0 && (
+            <p style={{ margin: '6px 0' }}>
+              Open tasks — {taskQueue.perAgentOpen.map(a => `${a.agentName ?? `Agent ${a.agentId}`}: ${a.openCount}${a.failedCount ? ` (${a.failedCount} failed)` : ''}`).join(' · ')}
+            </p>
+          )}
+          {taskQueue.recentFailures && taskQueue.recentFailures.length > 0 && (
+            <details style={{ marginTop: 6 }}>
+              <summary>Recent task failures ({taskQueue.recentFailures.length})</summary>
+              <ul style={{ margin: '6px 0', paddingLeft: 18 }}>
+                {taskQueue.recentFailures.map(f => (
+                  <li key={f.id} style={{ marginBottom: 4 }}>
+                    {f.agentName ?? `Agent ${f.agentId}`} — attempt {f.attempts}/{f.maxAttempts}
+                    {f.lastError ? `: ${f.lastError}` : ''}
+                    <span style={{ color: 'var(--text-muted)' }}> ({new Date(f.updatedAt).toLocaleString()})</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
       )}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
         <button type="button" disabled={!runtimeConnected || sweeping} onClick={() => void runBatch(false)}>
