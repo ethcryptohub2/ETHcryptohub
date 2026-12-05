@@ -318,6 +318,30 @@ test('admin: explicit Render Demo reconciliation acceptance', async ({ page }) =
   });
 });
 
+test('admin: Staging advisory and operational readback', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  await withSignedInPage(page, 'admin', async (origin) => {
+    const agentsResponse = await page.request.get(`${origin}/api/admin/ai-agents`);
+    expect(agentsResponse.status()).toBe(200);
+    const runtime = await agentsResponse.json();
+    expect(runtime.agents.length).toBeGreaterThanOrEqual(13);
+    console.log('Staging advisory readback', JSON.stringify({
+      connected: runtime.runtimeConnected,
+      agents: runtime.agents.map((agent: { agentName: string; lastStatus: string; runtimeStatus: string }) =>
+        [agent.agentName, agent.lastStatus, agent.runtimeStatus]),
+      queue: Object.fromEntries(Object.entries(runtime.taskQueue ?? {}).filter(([, value]) => typeof value === 'number')),
+    }));
+    const diagnosticsResponse = await page.request.get(`${origin}/api/admin/diagnostics`);
+    expect(diagnosticsResponse.status()).toBe(200);
+    const { data } = await diagnosticsResponse.json();
+    const checks = data.checks.filter((check: { id: string }) =>
+      ['ai-task-queue', 'reconciliation', 'protection'].includes(check.id));
+    expect(checks).toHaveLength(3);
+    console.log('Staging diagnostics readback', JSON.stringify(checks.map((check: { id: string; status: string; detail: string }) =>
+      [check.id, check.status, check.detail])));
+  });
+});
+
 test('admin: Staging reporting and maintenance acceptance', async ({ page }) => {
   test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
   test.setTimeout(100_000);
