@@ -1,5 +1,12 @@
 # SmartExit Staging Handover (2026-12-04)
 
+## 2026-12-05 recovery checkpoint
+
+- Functional commit `ddd86163f0aa234d327565e814103b7a32b067be` adds provider error and retry handling, Gemini discovery fallback, exclusive one-time signed-read claims, verified-only financial aggregation, and conservative same-bar backtest ordering.
+- At recovery, Render reported `dep-dc9pn8tg1s2s73a726g0` live at `b9bd3a92143e1ef5091020fd648716a250ce85d4`. The public environment endpoint confirmed Staging project `ghecpkpaxbrvehquhzkr` and live trading disabled. Public health reported database OK and 521/521 scanner coverage.
+- The new signed-read concurrency check is a fixture. It does not refresh Binance order evidence, confirm a live database concurrency result, or reconcile any financial records. The infrastructure approval gate remains in place.
+- No live provider eligibility or failover was established by the fixtures. Historical market performance remains unverified.
+
 ## Verified baseline and safety boundary
 
 - Worktree: `C:\Users\91797\Ethcryptohub-signal-quality`, branch `codex/signal-quality-supervisor`, pushed to `functional-staging`.
