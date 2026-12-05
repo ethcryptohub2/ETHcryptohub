@@ -321,6 +321,8 @@ test('admin: explicit Render Demo reconciliation acceptance', async ({ page }) =
 
 test('admin: Staging advisory and operational readback', async ({ page }) => {
   test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  test.setTimeout(90_000);
+  if (process.env.SMARTEXIT_TEST_MOBILE === 'true') await page.setViewportSize({ width: 390, height: 844 });
   await withSignedInPage(page, 'admin', async (origin, identity) => {
     const agentsResponse = await page.request.get(`${origin}/api/admin/ai-agents`);
     expect(agentsResponse.status()).toBe(200);
@@ -346,6 +348,22 @@ test('admin: Staging advisory and operational readback', async ({ page }) => {
     console.log('Staging provider readback', JSON.stringify(providers.map((provider: {
       providerType: string; effectiveStatus: string; usage?: { lastOkAt?: string; lastTestedAt?: string };
     }) => [provider.providerType, provider.effectiveStatus, provider.usage?.lastOkAt, provider.usage?.lastTestedAt])));
+    if (process.env.SMARTEXIT_REFRESH_MODEL_CATALOGS === 'true') {
+      for (const provider of providers) {
+        if (!['OPENAI', 'GEMINI'].includes(provider.providerType) || !provider.hasApiKey) continue;
+        const response = await page.request.get(`${origin}/api/admin/ai-providers/${encodeURIComponent(provider.id)}/models?refresh=1`);
+        const result = await response.json();
+        const reason = String(result.catalog?.manualReason ?? result.status ?? '');
+        const reasonCategory = /\[credential\] not valid|invalid \[credential\]|API_KEY_INVALID/i.test(reason) ? 'INVALID_CREDENTIAL' :
+          /country|region|location/i.test(reason) ? 'REGIONAL_RESTRICTION' :
+          /quota|billing/i.test(reason) ? 'QUOTA_OR_BILLING' :
+          /version|unsupported|not found/i.test(reason) ? 'ENDPOINT_OR_VERSION' : null;
+        console.log('Staging model catalog readback', JSON.stringify({ provider: provider.providerType,
+          httpStatus: response.status(), source: result.catalog?.source, models: result.catalog?.models.length,
+          separatelyVerifiedFree: provider.isFreeTier === true,
+          reasonCategory, reasonCode: reason.match(/\b(?:[A-Z]+_)*(?:[A-Z]+_\d{3}|REQUEST_TIMEOUT|KEY_DECRYPT_FAILED)\b/)?.[0] }));
+      }
+    }
     const approvalResponse = await page.request.get(`${origin}/api/admin/demo/providers/BINANCE/approved-read`);
     expect(approvalResponse.status()).toBe(200);
     const approval = await approvalResponse.json();
@@ -382,6 +400,7 @@ test('admin: Staging reporting and maintenance acceptance', async ({ page }) => 
 
 test('user: Staging reporting and scanner acceptance', async ({ page }) => {
   test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  if (process.env.SMARTEXIT_TEST_MOBILE === 'true') await page.setViewportSize({ width: 390, height: 844 });
   await withSignedInPage(page, 'user', async (origin) => {
     expect(origin).toBe('https://smartexit-staging.onrender.com');
     expect((await page.request.get(`${origin}/api/admin/trade-performance/export?reportType=daily`)).status()).toBe(403);
