@@ -105,6 +105,7 @@ export interface PerformanceAnalyticsResult {
   charts: {
     dailyPnl: Array<{ date: string; netPnl: number; grossProfit: number; grossLoss: number; count: number }>;
     weeklyPnl: Array<{ week: string; netPnl: number; count: number }>;
+    monthlyPnl: Array<{ month: string; netPnl: number; count: number }>;
     cumulativePnl: Array<{ time: string; cumulativePnl: number; tradeIndex: number }>;
     winLoss: { winning: number; losing: number; breakeven: number };
     milestones: { tp1: number; tp2: number; tp3: number; sl: number; trailingStop: number; manual: number };
@@ -504,9 +505,6 @@ export async function getTradePerformanceAnalytics(
     if (exec.exit_reason === 'TRAILING_STOP') trailingStopHitCount++;
     if (exec.exit_reason === 'MANUAL_CLOSE') manualCloseCount++;
 
-    totalCommissions += comm;
-    netFundingFees += fund;
-
     // Open position handling
     if (isOpen) {
       currentlyOpenTrades++;
@@ -540,6 +538,10 @@ export async function getTradePerformanceAnalytics(
     if (isClosed) {
       closedTrades++;
       if (!verifiedNet) unverifiedClosedTrades++;
+      if (verifiedNet) {
+        totalCommissions += comm;
+        netFundingFees += fund;
+      }
       netRealizedPnl += netPnl;
 
       if (verifiedNet && netPnl > 0) {
@@ -596,8 +598,10 @@ export async function getTradePerformanceAnalytics(
       if (exec.exit_reason === 'TRAILING_STOP') bdEntry.trailingStopHits++;
       if (verifiedNet && netPnl > 0) bdEntry.grossRealizedProfit += netPnl;
       else if (verifiedNet && netPnl < 0) bdEntry.grossRealizedLoss += Math.abs(netPnl);
-      bdEntry.commissions += comm;
-      bdEntry.fundingFees += fund;
+      if (verifiedNet) {
+        bdEntry.commissions += comm;
+        bdEntry.fundingFees += fund;
+      }
       bdEntry.netRealizedPnl += netPnl;
       dailyBreakdownMap.set(eventDateIst, bdEntry);
 
@@ -734,13 +738,22 @@ export async function getTradePerformanceAnalytics(
 
   // Weekly PnL (aggregated by Monday-start IST week)
   const weeklyPnlMap = new Map<string, { netPnl: number; count: number }>();
-  for (const d of dailyPnl) {
-    const weekStart = istDateToWeekStartString(d.date);
+  const monthlyPnlMap = new Map<string, { netPnl: number; count: number }>();
+  for (const [date, d] of dailyPnlMap) {
+    const weekStart = istDateToWeekStartString(date);
     const existing = weeklyPnlMap.get(weekStart) ?? { netPnl: 0, count: 0 };
     existing.netPnl += d.netPnl;
     existing.count += d.count;
     weeklyPnlMap.set(weekStart, existing);
+    const month = date.slice(0, 7);
+    const monthEntry = monthlyPnlMap.get(month) ?? { netPnl: 0, count: 0 };
+    monthEntry.netPnl += d.netPnl;
+    monthEntry.count += d.count;
+    monthlyPnlMap.set(month, monthEntry);
   }
+  const monthlyPnl = Array.from(monthlyPnlMap.entries())
+    .map(([month, value]) => ({ month, netPnl: Number(value.netPnl.toFixed(4)), count: value.count }))
+    .sort((a, b) => a.month.localeCompare(b.month));
   const weeklyPnl = Array.from(weeklyPnlMap.entries())
     .map(([week, w]) => ({
       week,
@@ -887,6 +900,7 @@ export async function getTradePerformanceAnalytics(
     charts: {
       dailyPnl,
       weeklyPnl,
+      monthlyPnl,
       cumulativePnl,
       winLoss: { winning: winningTrades, losing: losingTrades, breakeven: breakevenTrades },
       milestones: {

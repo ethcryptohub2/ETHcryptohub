@@ -50,7 +50,8 @@ async function getClaim(key: string): Promise<ClaimRow | null> {
 async function consumeClaim(input: { key: string; provider: string; adminId: number; sha: string; until: string }) {
   const res = await query<ClaimRow>(
     `INSERT INTO public.admin_demo_read_claims (provider, admin_user_id, approval_sha, approval_until, claim_key)
-     VALUES ($1,$2,$3,$4::timestamptz,$5)
+     SELECT $1,$2,$3,$4::timestamptz,$5
+     WHERE $4::timestamptz > clock_timestamp()
      ON CONFLICT (claim_key) DO NOTHING
      RETURNING id, consumed_at, result_status`,
     [input.provider, input.adminId, input.sha, input.until, input.key],
@@ -81,7 +82,7 @@ export async function GET(request: NextRequest, { params }: AdminDemoRouteContex
     if (!window || !isCredentialEncryptionConfigured()) return { state: 'APPROVAL_REQUIRED', enabled: false };
     const key = claimKey({ sha: window.sha, provider, adminId: admin.id, until: window.until });
     const claim = await getClaim(key);
-    if (claim?.consumed_at) return { state: 'CLAIM_ALREADY_CONSUMED', enabled: false, consumedAt: claim.consumed_at };
+    if (claim) return { state: 'CLAIM_ALREADY_CONSUMED', enabled: false, consumedAt: claim.consumed_at };
     return { state: 'READY', enabled: true, claimRequired: true, expiresAt: window.until };
   });
 }
@@ -112,15 +113,8 @@ export async function POST(request: NextRequest, { params }: AdminDemoRouteConte
     }
     if (!claim) {
       const existing = await getClaim(key);
-      if (existing?.consumed_at) {
-        throw new AdminDemoProviderSecurityError('This approval claim was already consumed.', 409);
-      }
-      // Allow a single retry when the same approval-window claim exists but was not consumed (e.g. previous attempt failed before completion).
-      if (existing && !existing.consumed_at) {
-        claim = existing;
-      } else {
-        throw new AdminDemoProviderSecurityError('A durable one-time approval claim could not be acquired.', 503);
-      }
+      if (existing) throw new AdminDemoProviderSecurityError('This approval claim was already consumed.', 409);
+      throw new AdminDemoProviderSecurityError('A durable one-time approval claim could not be acquired.', 503);
     }
 
     const credRes = await query<CredRow>(

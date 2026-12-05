@@ -204,7 +204,7 @@ export async function discoverProviderModels(input: {
     }
 
     let response = await fetchJson(url, headers, input.timeoutMs, input.fetcher);
-    if (!response.ok && input.providerType === 'GEMINI') {
+    if (input.providerType === 'GEMINI' && [400, 404].includes(response.status)) {
       for (const fallbackUrl of fallbackUrls) {
         if (fallbackUrl === url) continue;
         const fallback = await fetchJson(fallbackUrl, headers, input.timeoutMs, input.fetcher);
@@ -253,7 +253,7 @@ export async function discoverProviderModels(input: {
         seen.add(id);
         const methods = (item as { supportedGenerationMethods?: unknown }).supportedGenerationMethods;
         const capabilities = Array.isArray(methods) &&
-          methods.some((method) => typeof method === 'string' && method.toLowerCase().includes('generate'))
+          methods.includes('generateContent')
           ? ['text', 'chat']
           : ['text'];
         const model = inferenceModel({

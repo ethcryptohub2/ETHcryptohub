@@ -48,7 +48,10 @@ function sanitizeErrorDetail(raw: string): string | undefined {
   return cleaned || undefined;
 }
 
-async function readSanitizedErrorDetail(response: Response): Promise<string | undefined> {
+async function readSanitizedErrorDetail(
+  response: Response,
+  failure: { insufficientQuota?: boolean },
+): Promise<string | undefined> {
   try {
     const reader = response.body?.getReader();
     if (!reader) return undefined;
@@ -71,9 +74,12 @@ async function readSanitizedErrorDetail(response: Response): Promise<string | un
     if (!trimmed) return undefined;
     try {
       const parsed = JSON.parse(trimmed) as {
-        error?: { message?: unknown } | string;
+        error?: { message?: unknown; code?: unknown; type?: unknown } | string;
         message?: unknown;
       };
+      if (parsed.error && typeof parsed.error === 'object') {
+        failure.insufficientQuota = [parsed.error.code, parsed.error.type].includes('insufficient_quota');
+      }
       const msg = typeof parsed.error === 'string'
         ? parsed.error
         : typeof parsed.error?.message === 'string'
@@ -236,7 +242,8 @@ export function createProviderTransport(
     }
 
     if (!response.ok) {
-      const detail = await readSanitizedErrorDetail(response);
+      const failure: { insufficientQuota?: boolean } = {};
+      const detail = await readSanitizedErrorDetail(response, failure);
 
       if (response.status === 402) {
         throw new ProviderFailure(
@@ -295,18 +302,16 @@ export function createProviderTransport(
       }
 
       if (response.status === 429) {
-        const seconds = Number(
-          response.headers.get('retry-after') ?? '0',
-        );
-        const retryMs = Number.isFinite(seconds)
-          ? Math.min(3600000, Math.max(0, seconds * 1000))
-          : 0;
+        const retryAfter = response.headers.get('retry-after') ?? '0';
+        const seconds = Number(retryAfter);
+        const delayMs = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+        const retryMs = Number.isFinite(delayMs) ? Math.min(3600000, Math.max(0, delayMs)) : 0;
         const detailText = (detail ?? '').toLowerCase();
         const looksLikeRateLimit =
           /rate.?limit|too many requests|requests per|tokens per|per_?min(ute)?\b|\brpm\b/.test(detailText);
         const looksLikeQuota =
           /insufficient_quota|insufficient (credit|balance|funds)|quota exceeded|exceeded your current quota|billing|credit balance|payment required/.test(detailText);
-        if (!looksLikeRateLimit && looksLikeQuota) {
+        if (failure.insufficientQuota || (!looksLikeRateLimit && looksLikeQuota)) {
           throw new ProviderFailure(
             'QUOTA_EXCEEDED',
             Math.max(retryMs, 60 * 60 * 1000),

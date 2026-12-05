@@ -137,14 +137,10 @@ export function evaluateHistoricalSignal(
       reached++;
       if (type === finalTarget) return finish(type, 'The final target closed the simulated position after an opening gap.', price);
     }
-    const unrecordedTarget = targetPrices.slice(reached).some(target => targetTouched(candle, target));
-    if (stop && unrecordedTarget && !stopGap) {
-      return finish('AMBIGUOUS', 'Both stop and an unrecorded target were touched in one OHLC candle.');
-    }
     if (stop) {
       const exit = stopGap ? candle.open : signal.stop;
       events.push({ type: 'STOP_LOSS_HIT', price: exit, observedAt: candle.closeTime });
-      return finish('STOP_LOSS_HIT', 'The simulated position closed at the stop or a worse opening gap.', exit);
+      return finish('STOP_LOSS_HIT', 'The simulated position closed at the stop or a worse opening gap. The stop takes precedence over targets of unknown intrabar order.', exit);
     }
     while (reached < targetPrices.length && targetTouched(candle, targetPrices[reached]!)) {
       const target = targetPrices[reached]!;
