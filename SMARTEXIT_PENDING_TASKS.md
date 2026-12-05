@@ -175,7 +175,14 @@
   - Test individual providers: Gemini, OpenAI, Groq, OpenRouter, NaraRouter
   - Only zero-cost eligible testing authorized; no paid inference
 - **INFRASTRUCTURE**: Provider error classification implemented (`QUOTA_EXCEEDED`, `REGIONAL_RESTRICTION`, `MODEL_ACCESS`, `AUTHENTICATION`, `UNKNOWN`) in `lib/ai/gateway.ts` and `lib/ai/provider-transport.ts`.
-- **BLOCKER**: Cannot access encrypted provider keys without Admin session; `AI_PROVIDER_ENCRYPTION_KEY` is Render-only.
+- **PROVIDER STATUS** (from `/api/admin/ai-providers` via authenticated browser session):
+  - **OpenAI** (id 1): DISABLED, lastError RATE_LIMIT_429, consecutiveFailures 1, estimatedCost $0.01
+  - **Gemini** (id 2): DISABLED, lastError PROVIDER_404, consecutiveFailures 8, estimatedCost $0.04
+  - **Groq** (id 4): ENABLED, CONNECTED, 178/180 requests ok, lastOk 2026-12-05 06:05:40Z, estimatedCost $0
+  - **OpenRouter** (id 5): DISABLED, lastError RATE_LIMIT_429, consecutiveFailures 9, estimatedCost $0
+  - **NaraRouter** (id 10): DISABLED, lastError ACCESS_DENIED_403, consecutiveFailures 15, estimatedCost $0.15
+  - **DeepSeek/xAI/Anthropic/Ollama**: Not configured
+- **BLOCKER**: Browser eval cannot POST to `/api/admin/ai-providers/test` due to CSRF protection; requires Admin UI interaction.
 
 ### Task 2 — Financial Auditor Signed-Read (OWNER AUTHORIZED)
 - **STATUS**: Awaiting environment variable configuration
