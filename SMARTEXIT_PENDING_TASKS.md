@@ -157,6 +157,79 @@
 - 798 closed + 177 open reconciliation preview-to-write: read-only preview authorized but requires a new signed read approval window (`SMARTEXIT_ADMIN_DEMO_READ_APPROVED_*`) and bounded exchange-history pagination; financial writes need separate approval.
 - Secondary AI provider failover: still no eligible zero-cost secondary (OpenAI/Gemini/OpenRouter/NaraRouter/DeepSeek/xAI/Anthropic/Ollama all disabled; Groq only verified). No paid inference without budget approval.
 - Genuine backtesting: still blocked on permission-cleared historical data; synthetic results remain invalid.
-- Post-deploy verification pending: confirm live commit `5739d9a`, observe next scheduler tick (~agent due 06:00 UTC) claim pending queue rows, expire stale-slot siblings, and confirm queue metrics in Admin UI.
+
+### Post-deploy verification (2026-12-05 ~06:30 UTC)
+- **PASS**: Live commit verified as `b9bd3a92143e1ef5091020fd648716a250ce85d4` (deploy `dep-dc9pn8tg1s2s73a726g0` on `srv-dc3ute6q1p3s73cdssl0`). This commit includes queue metrics and provider error classification on top of `5739d9a`.
+- **PASS**: All 13/13 agents executed successfully post-quota-reset at ~06:01-06:05 UTC, all SUCCESS on Groq `qwen/qwen3.8-27b`.
+- **PASS**: Queue state: 33 completed, 24 expired, 0 pending. The 13 stale pending tasks were successfully claimed and expired as superseded siblings by the new settle logic.
+- **PASS**: Heartbeat `AI_CONNECTED` on Render worker, fresh lease.
+- **BLOCKED**: Provider testing requires Admin session with encrypted keys; `AI_PROVIDER_ENCRYPTION_KEY` not available locally.
+
+## 2026-12-05 — Owner-Authorized Workstreams
+
+### Task 1 — Multi-Provider Testing (OWNER AUTHORIZED)
+- **STATUS**: Awaiting Admin session access
+- **REQUIREMENTS**:
+  - Login to Staging Admin at: `https://smartexit-staging.onrender.com/login`
+  - Navigate to AI Control Center → Provider Management
+  - Test individual providers: Gemini, OpenAI, Groq, OpenRouter, NaraRouter
+  - Only zero-cost eligible testing authorized; no paid inference
+- **INFRASTRUCTURE**: Provider error classification implemented (`QUOTA_EXCEEDED`, `REGIONAL_RESTRICTION`, `MODEL_ACCESS`, `AUTHENTICATION`, `UNKNOWN`) in `lib/ai/gateway.ts` and `lib/ai/provider-transport.ts`.
+- **BLOCKER**: Cannot access encrypted provider keys without Admin session; `AI_PROVIDER_ENCRYPTION_KEY` is Render-only.
+
+### Task 2 — Financial Auditor Signed-Read (OWNER AUTHORIZED)
+- **STATUS**: Awaiting environment variable configuration
+- **REQUIREMENTS**: Owner must set temporary Render environment variables for staging deployment:
+  - `SMARTEXIT_ADMIN_DEMO_READ_APPROVED_SHA` = current live commit SHA (`b9bd3a92143e1ef5091020fd648716a250ce85d4`)
+  - `SMARTEXIT_ADMIN_DEMO_READ_APPROVED_UNTIL` = timestamp 15 minutes from approval (ISO 8601)
+  - `SMARTEXIT_ADMIN_DEMO_READ_APPROVED_PROVIDER` = `BINANCE`
+  - `SMARTEXIT_ADMIN_DEMO_READ_APPROVED_ADMIN_ID` = admin user ID (from database)
+- **ENDPOINT**: `POST /api/admin/demo/providers/binance/approved-read` returns signed-only evidence
+- **INFRASTRUCTURE**: Backend exists with bounded pagination (`fetchBoundedHistory`, 24h windows, 200 request budget) and resumable batches.
+- **BLOCKER**: Cannot set Render environment variables without owner dashboard access.
+- **NOTE**: The existing `reconcileBinanceDemoReporting` function has `isReportingMigrationLocked()` hardcoded to `true`. Financial writes require separate approval beyond signed-read.
+
+### Task 3 — Risk Guardian #1405 Evidence Refresh (OWNER AUTHORIZED)
+- **STATUS**: Awaiting Admin session for fresh exchange evidence
+- **CURRENT STATE** (from last signed read 2026-12-04):
+  - #1405 BULLAUSDT: OPEN SHORT 1930 @ 0.05179, PROTECTION_FAILED
+  - DB records: SL 0.05485, TP3 0.04339
+  - Exchange showed: only TP3 TAKE_PROFIT_MARKET algo (trigger 0.04339, NEW), no SL/trailing algo
+- **REQUIREMENTS**: Use Admin session to POST `/api/admin/demo/providers/binance/approved-read` for fresh `openAlgoOrders` evidence.
+- **REMEDIATION PROPOSAL** (awaiting owner approval):
+  - Place single Demo `STOP_MARKET` close-position algo for 1930 BULLAUSDT SHORT at trigger 0.05485
+  - `workingType=MARK_PRICE` consistent with existing protection
+  - Re-verify via signed read before marking PROTECTED
+  - Do NOT place TP1/TP2 (TP3 exists), do NOT modify #259, do NOT activate trailing without TP1 evidence
+- **BLOCKER**: Cannot access Admin session without owner credentials.
+
+### Task 4 — Genuine Backtesting Data Investigation
+- **STATUS**: Research completed, licensing BLOCKED
+- **FINDINGS**:
+  - Binance Vision Dataset Terms v1.0 (2026-08-26) require enterprise license for commercial use
+  - Delivering derived metrics to paying subscribers constitutes commercial use (GitHub issue #508)
+  - Personal backtesting for own capital eligibility remains unclear (GitHub issue #545, #502)
+  - No confirmed license permitting SmartExit commercial strategy research
+- **INFRASTRUCTURE**: Backtesting engine exists (`lib/backtesting-engine.ts`, `lib/backtesting-accounting.ts`, `lib/backtesting-qualification.ts`) with:
+  - Conservative intrabar handling (OHLC ambiguity detection)
+  - Fee/slippage/funding accounting
+  - MFE/MAE, profit factor, expectancy, max drawdown
+  - Equity curve and regime breakdown capability
+- **RECOMMENDATION**: Obtain written commercial data license from `data.license@binance.com` and `legal@binance.com` before any genuine backtesting.
+- **BLOCKER**: No permission-cleared data source; synthetic results invalid as evidence.
+
+### Task 5 — Final Testing & Deployment
+- **STATUS**: Partially complete
+- **COMPLETED**:
+  - 176/176 AI tests PASS
+  - TypeScript clean
+  - ESLint clean on touched files
+  - Production build success
+  - Live deployment verified (`b9bd3a9`)
+  - Queue execution verified (all 13 agents SUCCESS)
+- **PENDING**:
+  - Authenticated Playwright desktop/mobile testing (requires `SMARTEXIT_ADMIN_TEST_PASSWORD` and `SMARTEXIT_TEST_BASE_URL`)
+  - Full regression test suite (blocked by volume/time)
+- **BLOCKER**: Test environment credentials not available locally.
 
 **Safety**: Production untouched. Real-money trading OFF. Automatic Demo entries OFF. Remote execution locked. Square posting OFF. Trading Emergency Stop remains ON per release boundary (the `emergency_stop=false` observed in `ai_supervisor_settings` is the AI supervisor control only, not the trading kill switch). Customer enforcement OFF. Shadow mode ON. Paid AI OFF ($0.0000 cap). Zero new charges. No credential exposure. No unauthorized financial writes. No unauthorized order modifications. Advisory agents remain advisory-only.
