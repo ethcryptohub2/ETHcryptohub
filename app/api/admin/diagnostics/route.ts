@@ -4,6 +4,8 @@ import { isDatabaseConfigured, query } from '../../../../lib/db';
 import { getScannerSyncState } from '../../../../lib/scanner-coins';
 import { scannerSyncIsRecent } from '../../../../lib/scanner-snapshot';
 import { createAdminReadLimiter } from '../../../../lib/admin-read-rate-limit';
+import { getTaskQueueMetrics } from '../../../../lib/ai/task-queue';
+import { getWorkerHealthStatus } from '../../../../lib/worker-lease';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -122,6 +124,204 @@ async function checkScanner(): Promise<DiagnosticCheck> {
   }
 }
 
+async function checkAiSupervisor(): Promise<DiagnosticCheck> {
+  try {
+    const res = await query<{ value_json: Record<string, unknown> | null }>(
+      `SELECT value_json FROM public.app_settings WHERE key = 'ai_supervisor_heartbeat'`,
+    );
+    const hb = res.rows[0]?.value_json;
+    if (!hb || typeof hb !== 'object') {
+      return {
+        id: 'ai-supervisor',
+        label: 'AI supervisor heartbeat',
+        status: 'warning',
+        detail: 'No supervisor heartbeat recorded yet.',
+        recommendation: 'Verify the AI agent worker is running and external calls are enabled.',
+      };
+    }
+    const tickMs = Date.parse(String(hb.lastTickAt ?? ''));
+    const ageSeconds = Number.isFinite(tickMs) ? Math.floor((Date.now() - tickMs) / 1000) : Number.POSITIVE_INFINITY;
+    const mode = String(hb.mode ?? 'UNKNOWN');
+    const status: DiagnosticStatus = mode === 'AI_CONNECTED' && ageSeconds <= 600 ? 'ok' : ageSeconds <= 1800 ? 'warning' : 'error';
+    return {
+      id: 'ai-supervisor',
+      label: 'AI supervisor heartbeat',
+      status,
+      detail: `Mode ${mode}, last tick ${Number.isFinite(ageSeconds) ? `${ageSeconds}s ago` : 'unknown'}, ${hb.executedCount ?? 0} executed / ${hb.successCount ?? 0} succeeded, ${hb.providerCount ?? 0} provider(s) on ${hb.hostId ?? 'unknown host'}.`,
+      ...(status !== 'ok' && {
+        recommendation: 'Check workers/ai-agent-worker.ts scheduling, provider eligibility, and quota state.',
+      }),
+    };
+  } catch {
+    return {
+      id: 'ai-supervisor',
+      label: 'AI supervisor heartbeat',
+      status: 'warning',
+      detail: 'Supervisor heartbeat could not be read.',
+    };
+  }
+}
+
+async function checkAiTaskQueue(): Promise<DiagnosticCheck> {
+  try {
+    const metrics = await getTaskQueueMetrics(query);
+    const oldestMs = metrics.oldestPendingAt ? Date.parse(metrics.oldestPendingAt) : NaN;
+    const oldestAgeMinutes = Number.isFinite(oldestMs)
+      ? Math.floor((Date.now() - oldestMs) / 60000)
+      : null;
+    const status: DiagnosticStatus = metrics.backlog > 400 ? 'error' : metrics.backlog > 100 || (oldestAgeMinutes ?? 0) > 360 ? 'warning' : 'ok';
+    return {
+      id: 'ai-task-queue',
+      label: 'AI advisory task queue',
+      status,
+      detail: `Backlog ${metrics.backlog} (pending ${metrics.byStatus.pending}, running ${metrics.byStatus.running}, deferred ${metrics.byStatus.deferred}, failed ${metrics.byStatus.failed}); oldest pending ${oldestAgeMinutes === null ? 'none' : `${oldestAgeMinutes}m ago`}; next retry ${metrics.nextRetryAt ?? 'none'}.`,
+      ...(status !== 'ok' && {
+        recommendation: 'Review failed/deferred tasks and provider quota state; stale pending slots are expired automatically on agent runs.',
+      }),
+    };
+  } catch {
+    return {
+      id: 'ai-task-queue',
+      label: 'AI advisory task queue',
+      status: 'warning',
+      detail: 'Task queue metrics could not be read (migration may be pending).',
+    };
+  }
+}
+
+async function checkWorker(): Promise<DiagnosticCheck> {
+  try {
+    const health = await getWorkerHealthStatus();
+    const status: DiagnosticStatus =
+      health.status === 'ONLINE' ? 'ok'
+      : health.status === 'DEGRADED' ? 'warning'
+      : health.status === 'DORMANT' ? 'warning'
+      : 'error';
+    return {
+      id: 'worker',
+      label: 'Demo trading worker',
+      status,
+      detail: `${health.status} (${health.source}): ${health.message}`,
+      ...(status !== 'ok' && {
+        recommendation: 'Confirm scripts/demo-trading-worker.mjs is running where Demo automation is expected.',
+      }),
+    };
+  } catch {
+    return {
+      id: 'worker',
+      label: 'Demo trading worker',
+      status: 'warning',
+      detail: 'Worker health could not be determined.',
+    };
+  }
+}
+
+async function checkProtection(): Promise<DiagnosticCheck> {
+  try {
+    const res = await query<{ failed: number; protected_open: number }>(
+      `SELECT COUNT(*) FILTER (WHERE protection_status = 'FAILED' AND closed_at IS NULL)::int AS failed,
+              COUNT(*) FILTER (WHERE protection_status = 'PROTECTED' AND closed_at IS NULL)::int AS protected_open
+         FROM public.trade_executions`,
+    );
+    const row = res.rows[0];
+    const failed = row?.failed ?? 0;
+    return {
+      id: 'protection',
+      label: 'Exchange protection monitoring',
+      status: failed > 0 ? 'error' : 'ok',
+      detail: `${failed} open position(s) with FAILED protection; ${row?.protected_open ?? 0} open position(s) PROTECTED. Protection verification is exchange-evidence based.`,
+      ...(failed > 0 && {
+        recommendation: 'Review PROTECTION_FAILED executions in Admin Trade Performance; remediation requires owner-approved order actions.',
+      }),
+    };
+  } catch {
+    return {
+      id: 'protection',
+      label: 'Exchange protection monitoring',
+      status: 'warning',
+      detail: 'Protection status could not be read.',
+    };
+  }
+}
+
+async function checkReconciliation(): Promise<DiagnosticCheck> {
+  try {
+    const res = await query<{ pending_closed: number; pending_open: number }>(
+      `SELECT COUNT(*) FILTER (WHERE closed_at IS NOT NULL)::int AS pending_closed,
+              COUNT(*) FILTER (WHERE closed_at IS NULL)::int AS pending_open
+         FROM public.trade_executions
+        WHERE reconciliation_status = 'PENDING'`,
+    );
+    const row = res.rows[0];
+    const pendingClosed = row?.pending_closed ?? 0;
+    return {
+      id: 'reconciliation',
+      label: 'Financial reconciliation backlog',
+      status: pendingClosed > 0 ? 'warning' : 'ok',
+      detail: `${pendingClosed} closed and ${row?.pending_open ?? 0} open execution(s) pending reconciliation (read-only preview; writes require approval).`,
+      ...(pendingClosed > 0 && {
+        recommendation: 'Run the bounded signed-read reconciliation preview; financial corrections need separate owner approval.',
+      }),
+    };
+  } catch {
+    return {
+      id: 'reconciliation',
+      label: 'Financial reconciliation backlog',
+      status: 'warning',
+      detail: 'Reconciliation status could not be read.',
+    };
+  }
+}
+
+function checkDeployment(): DiagnosticCheck {
+  const commit =
+    process.env.RENDER_GIT_COMMIT?.trim() ||
+    process.env.VERCEL_GIT_COMMIT_SHA?.trim() ||
+    '';
+  return {
+    id: 'deployment',
+    label: 'Deployment version',
+    status: commit ? 'ok' : 'warning',
+    detail: commit
+      ? `Running commit ${commit.slice(0, 12)} on ${process.env.RENDER_SERVICE_NAME ?? process.env.VERCEL_ENV ?? 'this host'}.`
+      : 'No deployment commit identifier is exposed to the runtime.',
+    ...(!commit && {
+      recommendation: 'Verify the deployed commit matches the intended functional-staging SHA.',
+    }),
+  };
+}
+
+async function checkPushDelivery(): Promise<DiagnosticCheck> {
+  try {
+    const res = await query<{ failed_24h: number; subscriptions: number }>(
+      `SELECT (SELECT COUNT(*)::int FROM public.push_delivery_attempts
+                WHERE updated_at > NOW() - INTERVAL '24 hours' AND status <> 'DELIVERED') AS failed_24h,
+              (SELECT COUNT(*)::int FROM public.push_subscriptions) AS subscriptions`,
+    ).catch(() => ({ rows: [] as Array<{ failed_24h: number; subscriptions: number }> }));
+    if (!res.rows[0]) {
+      return { id: 'push', label: 'Push notification delivery', status: 'warning', detail: 'Push delivery tables unavailable.' };
+    }
+    const row = res.rows[0];
+    const failed = row.failed_24h ?? 0;
+    return {
+      id: 'push',
+      label: 'Push notification delivery',
+      status: failed > 10 ? 'warning' : 'ok',
+      detail: `${failed} non-delivered push attempt(s) in 24h across ${row.subscriptions ?? 0} subscription(s).`,
+      ...(failed > 10 && {
+        recommendation: 'Review push_delivery_attempts errors and provider credentials.',
+      }),
+    };
+  } catch {
+    return {
+      id: 'push',
+      label: 'Push notification delivery',
+      status: 'warning',
+      detail: 'Push delivery status could not be read.',
+    };
+  }
+}
+
 export async function GET() {
   try {
     const admin = await requireAdmin();
@@ -130,7 +330,20 @@ export async function GET() {
         status: 429, headers: { 'Cache-Control': 'no-store' },
       });
     }
-    const checks = await Promise.all([checkDatabase(), checkAuthSecret(), checkEmail(), marketConnectivityStatus(), checkScanner()]);
+    const checks = await Promise.all([
+      checkDatabase(),
+      checkAuthSecret(),
+      checkEmail(),
+      marketConnectivityStatus(),
+      checkScanner(),
+      checkAiSupervisor(),
+      checkAiTaskQueue(),
+      checkWorker(),
+      checkProtection(),
+      checkReconciliation(),
+      checkDeployment(),
+      checkPushDelivery(),
+    ]);
     return NextResponse.json({ data: { checks, checkedAt: new Date().toISOString() } }, {
       headers: { 'Cache-Control': 'no-store' },
     });

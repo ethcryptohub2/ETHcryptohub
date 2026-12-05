@@ -257,6 +257,23 @@ export function createProviderTransport(
       }
 
       if (response.status === 403) {
+        const detailText = (detail ?? '').toLowerCase();
+        if (/location|region|country|geograph|not supported|unavailable in/.test(detailText)) {
+          throw new ProviderFailure(
+            'REGIONAL_RESTRICTION',
+            6 * 60 * 60 * 1000,
+            403,
+            detail,
+          );
+        }
+        if (/model|permission|access|entitlement/.test(detailText)) {
+          throw new ProviderFailure(
+            'MODEL_ACCESS',
+            15 * 60 * 1000,
+            403,
+            detail,
+          );
+        }
         throw new ProviderFailure(
           'ACCESS_DENIED',
           15 * 60 * 1000,
@@ -265,15 +282,41 @@ export function createProviderTransport(
         );
       }
 
+      if (response.status === 404) {
+        const detailText = (detail ?? '').toLowerCase();
+        if (/model/.test(detailText)) {
+          throw new ProviderFailure(
+            'MODEL_ACCESS',
+            15 * 60 * 1000,
+            404,
+            detail,
+          );
+        }
+      }
+
       if (response.status === 429) {
         const seconds = Number(
           response.headers.get('retry-after') ?? '0',
         );
+        const retryMs = Number.isFinite(seconds)
+          ? Math.min(3600000, Math.max(0, seconds * 1000))
+          : 0;
+        const detailText = (detail ?? '').toLowerCase();
+        const looksLikeRateLimit =
+          /rate.?limit|too many requests|requests per|tokens per|per_?min(ute)?\b|\brpm\b/.test(detailText);
+        const looksLikeQuota =
+          /insufficient_quota|insufficient (credit|balance|funds)|quota exceeded|exceeded your current quota|billing|credit balance|payment required/.test(detailText);
+        if (!looksLikeRateLimit && looksLikeQuota) {
+          throw new ProviderFailure(
+            'QUOTA_EXCEEDED',
+            Math.max(retryMs, 60 * 60 * 1000),
+            429,
+            detail,
+          );
+        }
         throw new ProviderFailure(
           'RATE_LIMIT',
-          Number.isFinite(seconds)
-            ? Math.min(3600000, Math.max(0, seconds * 1000))
-            : 0,
+          retryMs,
           429,
           detail,
         );

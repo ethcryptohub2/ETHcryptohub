@@ -59,6 +59,15 @@ function formatProviderFailureMessage(kind: string, httpStatus?: number, detail?
   if (kind === 'CREDITS_EXHAUSTED' || httpStatus === 402) {
     return `Provider credits are exhausted (HTTP 402). The provider is paused for cooldown; check its available balance before retrying.${suffix}`;
   }
+  if (kind === 'QUOTA_EXCEEDED') {
+    return `Provider quota or billing limit reached. The provider is paused for cooldown; check plan quota and billing before retrying.${suffix}`;
+  }
+  if (kind === 'REGIONAL_RESTRICTION') {
+    return `Provider rejected requests from this server region. A different egress region or provider is required; the restriction is not bypassed.${suffix}`;
+  }
+  if (kind === 'MODEL_ACCESS') {
+    return `Provider denied access to the configured model. Check model name, permissions, or plan eligibility.${suffix}`;
+  }
   if (kind === 'AUTHENTICATION' || httpStatus === 401) {
     return `Provider authentication failed (HTTP 401 Unauthorized). Check API key.${suffix}`;
   }

@@ -12,9 +12,12 @@ export type ProviderId =
 export type Failure =
   | 'TIMEOUT'
   | 'RATE_LIMIT'
+  | 'QUOTA_EXCEEDED'
   | 'CREDITS_EXHAUSTED'
   | 'AUTHENTICATION'
   | 'ACCESS_DENIED'
+  | 'REGIONAL_RESTRICTION'
+  | 'MODEL_ACCESS'
   | 'NETWORK'
   | 'INVALID_OUTPUT'
   | 'PROVIDER';
@@ -204,8 +207,11 @@ export function createAiGateway(
             failedAt + Math.max(delay, provider.cooldownMs),
           );
         } else if (failure.kind === 'CREDITS_EXHAUSTED' ||
+                   failure.kind === 'QUOTA_EXCEEDED' ||
                    failure.kind === 'AUTHENTICATION' ||
-                   failure.kind === 'ACCESS_DENIED') {
+                   failure.kind === 'ACCESS_DENIED' ||
+                   failure.kind === 'REGIONAL_RESTRICTION' ||
+                   failure.kind === 'MODEL_ACCESS') {
           state.blockedUntil = Math.min(
             Number.MAX_SAFE_INTEGER,
             failedAt + Math.max(delay, provider.cooldownMs),

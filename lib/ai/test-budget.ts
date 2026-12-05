@@ -8,11 +8,16 @@ export type BudgetReservationResult =
 export function providerFailureCooldownMs(errorCode: string | null): number {
   if (!errorCode) return 0;
   if (errorCode.startsWith('CREDITS_EXHAUSTED') ||
+      errorCode.startsWith('QUOTA_EXCEEDED') ||
       errorCode.startsWith('RATE_LIMIT')) {
     return 60 * 60 * 1000;
   }
+  if (errorCode.startsWith('REGIONAL_RESTRICTION')) {
+    return 6 * 60 * 60 * 1000;
+  }
   if (errorCode.startsWith('AUTHENTICATION') ||
-      errorCode.startsWith('ACCESS_DENIED')) {
+      errorCode.startsWith('ACCESS_DENIED') ||
+      errorCode.startsWith('MODEL_ACCESS')) {
     return 15 * 60 * 1000;
   }
   if (errorCode.startsWith('NETWORK') ||
