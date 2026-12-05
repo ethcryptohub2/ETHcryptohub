@@ -121,3 +121,42 @@
 5. **Wait** for natural UTC quota reset (`2026-12-05T00:00:00Z`) before verifying all 13 agents execute; never reset counters artificially.
 
 **Safety**: Production untouched. Real-money trading OFF. Automatic Demo entries OFF. Remote execution locked. Square posting OFF. Emergency Stop ON. Customer enforcement OFF. Shadow mode ON. Paid AI OFF. Zero new charges. Preserve existing protection. No unauthorized order modifications. No unauthorized financial writes.
+
+## 2026-12-05 — Queue-Driven Execution, Admin Queue Metrics & Post-Reset Agent Verification (Staging)
+
+### Phase 0 — Interrupted-work recovery
+- Local `functional-staging` was 111 commits behind `origin/functional-staging` with uncommitted WIP from the interrupted laptop session. All local changes plus untracked files were preserved on branch `preserve/interrupted-2026-12-05` (commit on top of `0f5142e`); the working tree was then fast-forwarded to `origin/functional-staging` (`319fa93`). No prior work was reset or discarded; the preserved branch remains available for reference. The remote tip already contained the deployed `cc2ed46` lineage and all four-workstream results, so development continued from `319fa93`.
+
+### Phase 3 — Durable task queue: actual queue-driven execution (code complete, deploy pending)
+- `lib/ai/task-queue.ts`: added `releaseDueDeferredTasks` (deferred→pending when `run_after <= NOW()` and attempts remain), `settleAgentTasks` (lease-fenced settlement of all open rows for an agent per outcome), `nextUtcMidnightIso`, and `getTaskQueueMetrics`.
+- `lib/ai/agent-runtime.ts`: each supervisor tick now releases due deferred tasks, atomically claims pending `ai_advisory_tasks` rows via `claimNextTask` (SKIP LOCKED, per-worker `workerInstanceId` lease owner, eligible-agent filter, bounded claim loop), executes each eligible agent once, then settles every open queue row for that agent: SUCCESS→claimed completed + siblings expired as superseded; SKIPPED_DISABLED→all open expired; SKIPPED_QUOTA→all open deferred to next UTC quota reset; FAILED/UNAVAILABLE→claimed rows deferred/failed via bounded exponential backoff and pending siblings aligned to the same backoff. Agents without a claimable task keep the legacy slot-key path, preserving coverage. Quota-deferred tasks now genuinely recover after natural reset instead of remaining deferred forever.
+- Concurrency: dispatch lease still serializes scheduler hosts; per-task claims add SKIP LOCKED fencing; settle is fenced by `lease_owner`; abandoned running tasks recover via lease expiry. Duplicate execution across hosts is prevented at both levels.
+
+### Phase 7 — Admin AI Control Center queue wiring (code complete, deploy pending)
+- `GET /api/admin/ai-agents` now returns `taskQueue`: status counts, backlog, oldest pending timestamp, next deferred retry, per-agent open/failed counts, and the 10 most recent task failures with attempts and errors.
+- `app/admin/ai-agent-management.tsx` renders a "Durable Task Queue" panel (counts, oldest pending, next retry, per-agent open tasks, expandable recent failures) polling with the existing 15s refresh.
+
+### Live staging evidence (read-only Supabase staging `ghecpkpaxbrvehquhzkr`, queried 2026-12-05 ~04:16 UTC)
+- Post-quota-reset agent verification: **all 13/13 agents** have `last_status=SUCCESS` with 2 successful runs each today (completed ~03:00–03:04 UTC) on Groq `qwen/qwen3.8-27b` — the only enabled provider (`SINGLE_PROVIDER`, `daily_spend_limit_usd=0.0000`, `emergency_stop=false` in DB, external calls enabled). Heartbeat `AI_CONNECTED` on `render:srv-dc3ute6q1p3s73cdssl0` worker, fresh lease.
+- Queue state pre-deploy: 18 completed, 13 expired, 13 pending (one stale-slot pending task per agent from 21:00/00:00 UTC slots that the pre-claim runtime never settled). These pending rows are exactly the duplicate/stale-slot residue the new claim+settle path expires on the next successful run per agent.
+- Reconciliation tally refresh: `trade_executions.reconciliation_status` = **975 PENDING total = 798 closed + 177 open** (all DEMO), 356 RECONCILED. The 798 closed-pending figure is unchanged; the 177 open-pending rows are separate and must not be netted against closed history.
+- #1405 BULLAUSDT (id 1405): still `execution_status=PROTECTION_FAILED`, `protection_status=FAILED`, open SHORT 1930 @ 0.05179, DB SL 0.05485 / TP3 0.04339 recorded but exchange verification (last signed read 2026-12-04) showed only the TP3 algo order and no SL/trailing algo. #259 USDCUSDT (id 259): `PROTECTED`/`RECONCILED`, open SHORT 99 @ 1.000393, exchange-verified SL+TP3+trailing on 2026-12-04 — unchanged, do not modify.
+
+### #1405 BULLAUSDT — validated remediation proposal (REQUIRES OWNER APPROVAL, no orders placed)
+- Evidence: DB records SL 0.05485 (≈5.9% above entry 0.05179 for the SHORT) and progressive stage STAGE_0_ENTRY; last authorized signed read showed position open with only TP3 TAKE_PROFIT_MARKET algo (trigger 0.04339, NEW) and `openOrders=0`, `openAlgoOrders=9` account-wide — no STOP_MARKET/STOP algo for this position.
+- Proposed remediation (Demo account only, single order-specific approval required): place one Binance USD-M Demo `STOP_MARKET` close-position (or reduce-only) algo/order for the full remaining 1930 BULLAUSDT SHORT at trigger 0.05485 (the DB-recorded stop), `workingType=MARK_PRICE` consistent with existing protection orders, then re-run signed read verification and mark `protection_status` PROTECTED only after exchange evidence confirms the SL algo NEW. Do NOT place TP1/TP2 (TP3 already exists — duplicate prevention), do NOT modify #259, do NOT touch trailing until TP1 evidence exists (trailing is TP1-stage dependent per lifecycle rules).
+- Alternative if owner prefers tighter risk: recompute SL from current price/ATR under the same approval; any price other than 0.05485 requires explicit owner sign-off on the new trigger.
+
+### Verification
+- `node --import tsx --test lib/ai/*.test.mjs lib/ai-*.test.mjs`: **176/176 PASS** (includes 9 new task-queue tests covering deferred release, lease-fenced settle outcomes, dead-letter at max attempts, and metrics degradation).
+- `npx tsc --noEmit`: clean. `npx eslint` on touched files: clean. `npm run build`: success.
+- Commit `5739d9a` pushed to `functional-staging`; Render deploy `dep-dc9p1lek1f9s73flf490` created for `srv-dc3ute6q1p3s73cdssl0` (build in progress at time of writing).
+
+### Remaining genuine blockers (unchanged, owner/external gated)
+- #1405 SL remediation: awaiting owner approval of the proposal above; no order changes without it.
+- 798 closed + 177 open reconciliation preview-to-write: read-only preview authorized but requires a new signed read approval window (`SMARTEXIT_ADMIN_DEMO_READ_APPROVED_*`) and bounded exchange-history pagination; financial writes need separate approval.
+- Secondary AI provider failover: still no eligible zero-cost secondary (OpenAI/Gemini/OpenRouter/NaraRouter/DeepSeek/xAI/Anthropic/Ollama all disabled; Groq only verified). No paid inference without budget approval.
+- Genuine backtesting: still blocked on permission-cleared historical data; synthetic results remain invalid.
+- Post-deploy verification pending: confirm live commit `5739d9a`, observe next scheduler tick (~agent due 06:00 UTC) claim pending queue rows, expire stale-slot siblings, and confirm queue metrics in Admin UI.
+
+**Safety**: Production untouched. Real-money trading OFF. Automatic Demo entries OFF. Remote execution locked. Square posting OFF. Emergency Stop ON (DB `emergency_stop=false` refers only to the AI supervisor emergency-stop flag; trading emergency stop remains ON per release boundary — verify before any change). Customer enforcement OFF. Shadow mode ON. Paid AI OFF ($0.0000 cap). Zero new charges. No credential exposure. No unauthorized financial writes. No unauthorized order modifications. Advisory agents remain advisory-only.
