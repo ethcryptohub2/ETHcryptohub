@@ -1,4 +1,4 @@
-import type { Provider } from './gateway';
+import type { GatewayProviderState, Provider } from './gateway';
 import type { Finding } from './supervisor';
 import { query } from '../db';
 import {
@@ -46,9 +46,10 @@ export function createDatabaseAdvisorySupervisor(
         external_calls_enabled: boolean;
         execution_mode: ExecutionMode;
         primary_provider_id: number | null;
+        daily_spend_limit_usd: string;
       }>(`
         SELECT emergency_stop, external_calls_enabled, execution_mode,
-               primary_provider_id
+               primary_provider_id, daily_spend_limit_usd
           FROM public.ai_supervisor_settings
          WHERE singleton_id = TRUE
       `);
@@ -77,6 +78,7 @@ export function createDatabaseAdvisorySupervisor(
         ...new Set(baseline.findings.map(finding => finding.role)),
       ];
 
+      const sharedStates = new Map<string, GatewayProviderState>();
       if (settings.execution_mode === 'MULTI_AI_CONSENSUS') {
         const explanations: string[] = [];
         for (const role of activeRoles) {
@@ -126,7 +128,12 @@ export function createDatabaseAdvisorySupervisor(
               const startedAt = Date.now();
               const runtime = createDatabaseBackedAdvisoryRuntime(
                 [provider],
-                { agentRole: role, executionMode: 'MULTI_AI_CONSENSUS' },
+                {
+                  agentRole: role,
+                  executionMode: 'MULTI_AI_CONSENSUS',
+                  dailySpendLimitUsd: settings.daily_spend_limit_usd,
+                  sharedStates,
+                },
               );
               const analysis = await runtime.analyze(
                 prompt,
@@ -217,6 +224,8 @@ export function createDatabaseAdvisorySupervisor(
             createDatabaseBackedAdvisoryRuntime(selected, {
               agentRole: role,
               executionMode: settings.execution_mode,
+              dailySpendLimitUsd: settings.daily_spend_limit_usd,
+              sharedStates,
             }),
           );
         }

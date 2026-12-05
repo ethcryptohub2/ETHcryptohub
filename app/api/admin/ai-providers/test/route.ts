@@ -48,13 +48,21 @@ type SettingsRow = {
   request_timeout_ms: number;
 };
 
-function formatProviderFailureMessage(kind: string, httpStatus?: number, detail?: string): string {
+function formatProviderFailureMessage(
+  kind: string,
+  httpStatus?: number,
+  detail?: string,
+  retryAfterMs?: number,
+): string {
   const suffix = detail ? ` (${detail})` : '';
   if (kind === 'TIMEOUT') {
     return 'Request timed out waiting for provider response.';
   }
   if (kind === 'RATE_LIMIT' || httpStatus === 429) {
-    return `Provider rate limit exceeded (HTTP 429). Retry after cooldown.${suffix}`;
+    const retryNote = retryAfterMs && retryAfterMs > 0
+      ? `Retry after ~${Math.ceil(retryAfterMs / 1000)}s.`
+      : 'Retry after cooldown.';
+    return `Provider rate limit exceeded (HTTP 429). ${retryNote}${suffix}`;
   }
   if (kind === 'CREDITS_EXHAUSTED' || httpStatus === 402) {
     return `Provider credits are exhausted (HTTP 402). The provider is paused for cooldown; check its available balance before retrying.${suffix}`;
@@ -226,9 +234,12 @@ export async function POST(request: NextRequest) {
         }, { status: 403, headers: noStore });
       }
 
-      const testMaxOutputTokens = provider.provider_type === 'OPENAI' || provider.provider_type === 'XAI'
-        ? Math.max(16, Math.min(provider.max_output_tokens, 128))
-        : Math.min(provider.max_output_tokens, 32);
+      const testMaxOutputTokens =
+        provider.provider_type === 'OPENAI' ||
+        provider.provider_type === 'XAI' ||
+        provider.provider_type === 'GEMINI'
+          ? Math.max(16, Math.min(provider.max_output_tokens, 128))
+          : Math.min(provider.max_output_tokens, 32);
 
       const requestProvider = createProviderTransport({
         type: provider.provider_type,
@@ -320,6 +331,7 @@ export async function POST(request: NextRequest) {
         : 'CONNECTION_FAILED';
       const httpStatus = error instanceof ProviderFailure ? error.httpStatus : undefined;
       const detail = error instanceof ProviderFailure ? error.detail : undefined;
+      const retryAfterMs = error instanceof ProviderFailure ? error.retryAfterMs : undefined;
       if (reservedHour) {
         try {
           await recordAiUsageAttempt({
@@ -349,7 +361,7 @@ export async function POST(request: NextRequest) {
           status,
           ...(httpStatus ? { httpStatus } : {}),
           ...(detail ? { detail } : {}),
-          message: formatProviderFailureMessage(status, httpStatus, detail),
+          message: formatProviderFailureMessage(status, httpStatus, detail, retryAfterMs),
           latencyMs,
           testedAt,
         },

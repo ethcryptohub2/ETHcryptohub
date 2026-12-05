@@ -57,12 +57,26 @@ export async function ensureWorkerDirectory(storageDir) {
   await fs.mkdir(storageDir, { recursive: true });
 }
 
+function isPidAlive(targetPid) {
+  if (!Number.isInteger(targetPid) || targetPid <= 0) return false;
+  try {
+    process.kill(targetPid, 0);
+    return true;
+  } catch (error) {
+    return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'EPERM');
+  }
+}
+
 export async function acquireWorkerLock(storageDir, pid = process.pid) {
   const lockPath = path.join(storageDir, 'worker.lock');
-  try {
+  const currentHost = os.hostname();
+  const tryAcquire = async () => {
     const handle = await fs.open(lockPath, 'wx');
-    await handle.writeFile(JSON.stringify({ pid, acquiredAt: new Date().toISOString() }));
-    await handle.close();
+    try {
+      await handle.writeFile(JSON.stringify({ pid, hostname: currentHost, acquiredAt: new Date().toISOString() }));
+    } finally {
+      await handle.close();
+    }
     return {
       release: async () => {
         try {
@@ -72,8 +86,25 @@ export async function acquireWorkerLock(storageDir, pid = process.pid) {
         }
       },
     };
+  };
+
+  try {
+    return await tryAcquire();
   } catch (error) {
     if (error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST') {
+      try {
+        const existingRaw = await fs.readFile(lockPath, 'utf8');
+        const existing = JSON.parse(existingRaw);
+        const sameHost = !existing?.hostname || existing.hostname === currentHost;
+        if (sameHost && Number.isInteger(existing?.pid) && !isPidAlive(existing.pid)) {
+          await fs.unlink(lockPath).catch(() => {});
+          return await tryAcquire();
+        }
+      } catch (retryError) {
+        if (retryError && typeof retryError === 'object' && 'code' in retryError && retryError.code !== 'EEXIST') {
+          // Fall through to duplicate lock error unless another process grabbed it cleanly
+        }
+      }
       throw new Error(`Another demo trading worker instance is already running (lock: ${lockPath}).`);
     }
     throw error;
@@ -257,8 +288,16 @@ export async function executeBusinessTick(environment, options = {}) {
       options.dependencies?.tradingExecution ??
       (await import('../lib/trading-execution.ts'));
 
+    let protectionCircuitBroken = false;
+    if (!safeMode && typeof executionMod.inspectDemoProtectionStatus === 'function') {
+      const preStatus = await executionMod.inspectDemoProtectionStatus();
+      if ((preStatus?.protectionFailures ?? 0) > 0) {
+        protectionCircuitBroken = true;
+      }
+    }
+
     const scanResult = await scanRunner(undefined, {
-      executeAutomaticTrades: !safeMode,
+      executeAutomaticTrades: !safeMode && !protectionCircuitBroken,
       deliverNotifications: !safeMode,
     });
 
@@ -376,6 +415,8 @@ export async function runWorkerLoop(options = {}) {
   };
 
   let shutdownPromise = null;
+  let inFlightTick = false;
+  let shutdownRequestedReason = null;
   const shutdown = (reason) => {
     if (shutdownPromise) return shutdownPromise;
     isRunning = false;
@@ -402,12 +443,20 @@ export async function runWorkerLoop(options = {}) {
   };
 
   const handleSignal = (sig) => {
+    const reason = `Signal ${sig}`;
     console.info(`\n[Worker] Received ${sig}, initiating graceful shutdown...`);
-    void shutdown(`Signal ${sig}`);
+    isRunning = false;
+    shutdownRequestedReason = reason;
+    sleepAbort.abort();
+    if (!inFlightTick) {
+      void shutdown(reason);
+    }
   };
 
-  process.once('SIGINT', () => handleSignal('SIGINT'));
-  process.once('SIGTERM', () => handleSignal('SIGTERM'));
+  const onSigint = () => handleSignal('SIGINT');
+  const onSigterm = () => handleSignal('SIGTERM');
+  process.once('SIGINT', onSigint);
+  process.once('SIGTERM', onSigterm);
 
   console.info(`[Worker] SmartExit 24x7 Demo Trading Worker v${WORKER_VERSION} started.`);
   console.info(`[Worker] Environment: ${environment} | SafeMode: ${safeMode} | PID: ${process.pid} | Directory: ${storageDir}`);
@@ -465,7 +514,13 @@ export async function runWorkerLoop(options = {}) {
       const memMb = Math.round((mem.rss / 1024 / 1024) * 100) / 100;
       const heapMb = Math.round((mem.heapUsed / 1024 / 1024) * 100) / 100;
 
-      const businessExecution = await executeBusinessTick(environment, { ...options, safeMode });
+      inFlightTick = true;
+      let businessExecution;
+      try {
+        businessExecution = await executeBusinessTick(environment, { ...options, safeMode });
+      } finally {
+        inFlightTick = false;
+      }
 
       if (businessExecution.status === 'OK') {
         consecutiveFailures = 0;
@@ -530,12 +585,17 @@ export async function runWorkerLoop(options = {}) {
           },
           leaseDeps,
         );
-        if (!renewed && requireDbLease) {
+        if (!renewed && requireDbLease && !shutdownRequestedReason) {
           const lossMsg = 'Distributed DB worker lease renewal failed; stopping immediately.';
           console.error(`[Worker] ${lossMsg}`);
           await shutdown(lossMsg);
           throw new Error(lossMsg);
         }
+      }
+
+      if (shutdownRequestedReason) {
+        await shutdown(shutdownRequestedReason);
+        break;
       }
 
       if (once) {
@@ -579,6 +639,9 @@ export async function runWorkerLoop(options = {}) {
     }).catch(() => {});
     await shutdown(`Fatal error: ${error instanceof Error ? error.message : String(error)}`).catch(() => {});
     throw error;
+  } finally {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
   }
 }
 

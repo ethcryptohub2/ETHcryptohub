@@ -1,16 +1,15 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { query } from './db';
-import {
-  BinanceFuturesError,
-  createBinanceEnvironmentAdapter,
-} from './binance-futures';
+import { createBinanceEnvironmentAdapter } from './binance-futures';
 import {
   buildCloseAllAlgoOrderParameters,
   cancelBinanceAlgoOrder,
   listOpenBinanceAlgoOrders,
   submitAndVerifyBinanceAlgoOrder,
+  type BinanceAlgoOrder,
 } from './binance-algo-orders';
+import { hasReachedTarget } from './binance-protection-lifecycle';
 import {
   type ProgressiveEvaluationResult,
   type ProgressiveStage,
@@ -105,6 +104,124 @@ export async function getBinanceDemoPosition(
   }
 }
 
+const TRAILING_OR_POST_TP1_STAGES = new Set<ProgressiveStage>([
+  'STAGE_5_TRAILING_ACTIVE',
+  'STAGE_6_TP2_HOLD',
+  'STAGE_7_TP3_EXIT',
+]);
+
+export type ProgressiveSlTransitionCheck = {
+  allowed: boolean;
+  skipReason: string | null;
+  duplicateExistingOrderId: string | null;
+  staleStopOrderIds: string[];
+};
+
+/**
+ * Pure deterministic validator for progressive SL updates:
+ * - Validates finite positive prices, strict ratchet rule, and defensive mark side
+ * - Blocks trailing-stage transitions before TP1 milestone verification
+ * - Prevents duplicate STOP_MARKET algo orders when an identical active stop exists
+ */
+export function validateProgressiveSlTransition(
+  execution: Pick<
+    ProtectedExecutionRecord,
+    'symbol' | 'side' | 'stop_loss' | 'tp1_price' | 'tp1_reached_at' | 'sl_order_id' | 'progressive_sl_order_id'
+  >,
+  evalResult: ProgressiveEvaluationResult,
+  currentMarkPrice: number,
+  openAlgoOrders: readonly BinanceAlgoOrder[] = [],
+): ProgressiveSlTransitionCheck {
+  if (!evalResult.shouldUpdateStop) {
+    return {
+      allowed: false,
+      skipReason: evalResult.skipReason || 'Evaluation concluded no update needed.',
+      duplicateExistingOrderId: null,
+      staleStopOrderIds: [],
+    };
+  }
+
+  const candidateStopNum = Number(evalResult.quantizedStopPrice);
+  const currentStopNum = Number(execution.stop_loss);
+  if (!Number.isFinite(candidateStopNum) || candidateStopNum <= 0 || !Number.isFinite(currentStopNum) || currentStopNum <= 0) {
+    throw new Error(`CRITICAL INVALID STOP: current=${execution.stop_loss}, candidate=${evalResult.quantizedStopPrice}.`);
+  }
+  if (!Number.isFinite(currentMarkPrice) || currentMarkPrice <= 0) {
+    throw new Error(`CRITICAL INVALID MARK PRICE: ${currentMarkPrice}.`);
+  }
+
+  // Strict Ratchet Protection Assertion
+  if (execution.side === 'LONG') {
+    if (candidateStopNum < currentStopNum) {
+      throw new Error(`CRITICAL RATCHET VIOLATION: LONG stop ${candidateStopNum} is lower than current stop ${currentStopNum}.`);
+    }
+    if (candidateStopNum >= currentMarkPrice) {
+      throw new Error(`CRITICAL TRIGGER VIOLATION: LONG stop ${candidateStopNum} >= current mark price ${currentMarkPrice}.`);
+    }
+  } else {
+    if (candidateStopNum > currentStopNum) {
+      throw new Error(`CRITICAL RATCHET VIOLATION: SHORT stop ${candidateStopNum} is higher than current stop ${currentStopNum}.`);
+    }
+    if (candidateStopNum <= currentMarkPrice) {
+      throw new Error(`CRITICAL TRIGGER VIOLATION: SHORT stop ${candidateStopNum} <= current mark price ${currentMarkPrice}.`);
+    }
+  }
+
+  // Never advance into trailing/post-TP1 stages before TP1 milestone is verified
+  if (TRAILING_OR_POST_TP1_STAGES.has(evalResult.stage)) {
+    const tp1PriceStr = String(execution.tp1_price ?? '');
+    const tp1Verified =
+      Boolean(execution.tp1_reached_at) ||
+      (Number(tp1PriceStr) > 0 && hasReachedTarget(execution.side, String(currentMarkPrice), tp1PriceStr));
+    if (!tp1Verified) {
+      return {
+        allowed: false,
+        skipReason: `Stage ${evalResult.stage} blocked: TP1 milestone (${tp1PriceStr}) is not yet verified.`,
+        duplicateExistingOrderId: null,
+        staleStopOrderIds: [],
+      };
+    }
+  }
+
+  const exitSide = execution.side === 'LONG' ? 'SELL' : 'BUY';
+  const activeStops = openAlgoOrders.filter(
+    (o) =>
+      o.symbol === execution.symbol &&
+      o.orderType === 'STOP_MARKET' &&
+      o.side === exitSide &&
+      (o.algoStatus === 'NEW' || o.algoStatus === 'WORKING'),
+  );
+
+  const matchingExisting = activeStops.find(
+    (o) => o.triggerPrice !== undefined && Number(o.triggerPrice) === candidateStopNum,
+  );
+  if (matchingExisting) {
+    return {
+      allowed: false,
+      skipReason: `Duplicate progressive SL skipped: active STOP_MARKET ${matchingExisting.algoId} already sits at ${evalResult.quantizedStopPrice}.`,
+      duplicateExistingOrderId: String(matchingExisting.algoId),
+      staleStopOrderIds: [],
+    };
+  }
+
+  const staleStopOrderIds = Array.from(
+    new Set(
+      [
+        ...activeStops.map((o) => String(o.algoId)),
+        ...(execution.progressive_sl_order_id ? [String(execution.progressive_sl_order_id)] : []),
+        ...(execution.sl_order_id ? [String(execution.sl_order_id)] : []),
+      ].filter(Boolean),
+    ),
+  );
+
+  return {
+    allowed: true,
+    skipReason: null,
+    duplicateExistingOrderId: null,
+    staleStopOrderIds,
+  };
+}
+
 /**
  * Safely replaces the exchange Stop Loss order with a tighter Progressive Stop Loss.
  *
@@ -113,9 +230,10 @@ export async function getBinanceDemoPosition(
  * 2. Verifies user & strategy whitelist.
  * 3. Asserts ratchet rule: LONG stop never decreases, SHORT stop never increases.
  * 4. Asserts candidate stop remains strictly on defensive side of current mark price.
- * 5. Reconciles open position quantity on Binance before modifying orders.
- * 6. Places and verifies NEW Stop Loss order on Binance BEFORE cancelling old stop.
- * 7. Records execution update and lifecycle event.
+ * 5. Enforces TP1 milestone gate before trailing stages & deduplicates active STOP_MARKET orders.
+ * 6. Reconciles open position quantity on Binance before modifying orders.
+ * 7. Places and verifies NEW Stop Loss order on Binance BEFORE cancelling old stops.
+ * 8. Records execution update and lifecycle event.
  */
 export async function executeProgressiveSlUpdate(
   execution: ProtectedExecutionRecord,
@@ -154,32 +272,13 @@ export async function executeProgressiveSlUpdate(
     };
   }
 
-  // 4. Validate evaluation result
-  if (!evalResult.shouldUpdateStop) {
+  // 4 & 5. Validate evaluation, ratchet invariants, and milestone gates
+  const preCheck = validateProgressiveSlTransition(execution, evalResult, currentMarkPrice);
+  if (!preCheck.allowed) {
     return {
       status: 'SKIPPED',
-      action: evalResult.skipReason || 'Evaluation concluded no update needed.',
+      action: preCheck.skipReason || 'Evaluation concluded no update needed.',
     };
-  }
-
-  const candidateStopNum = Number(evalResult.quantizedStopPrice);
-  const currentStopNum = Number(execution.stop_loss);
-
-  // 5. Strict Ratchet Protection Assertion
-  if (execution.side === 'LONG') {
-    if (candidateStopNum < currentStopNum) {
-      throw new Error(`CRITICAL RATCHET VIOLATION: LONG stop ${candidateStopNum} is lower than current stop ${currentStopNum}.`);
-    }
-    if (candidateStopNum >= currentMarkPrice) {
-      throw new Error(`CRITICAL TRIGGER VIOLATION: LONG stop ${candidateStopNum} >= current mark price ${currentMarkPrice}.`);
-    }
-  } else {
-    if (candidateStopNum > currentStopNum) {
-      throw new Error(`CRITICAL RATCHET VIOLATION: SHORT stop ${candidateStopNum} is higher than current stop ${currentStopNum}.`);
-    }
-    if (candidateStopNum <= currentMarkPrice) {
-      throw new Error(`CRITICAL TRIGGER VIOLATION: SHORT stop ${candidateStopNum} <= current mark price ${currentMarkPrice}.`);
-    }
   }
 
   // 6. Handle SHADOW MODE (Zero Exchange Mutations)
@@ -256,6 +355,16 @@ export async function executeProgressiveSlUpdate(
     };
   }
 
+  // Check open algo orders BEFORE submitting to prevent duplicate STOP_MARKET orders
+  const openAlgoOrders = await listOpenBinanceAlgoOrders(adapter, execution.symbol);
+  const exchangeCheck = validateProgressiveSlTransition(execution, evalResult, currentMarkPrice, openAlgoOrders);
+  if (!exchangeCheck.allowed) {
+    return {
+      status: 'SKIPPED',
+      action: exchangeCheck.skipReason || 'Duplicate or ineligible progressive SL skipped.',
+    };
+  }
+
   // Generate idempotent client algo ID for new progressive SL
   const newClientAlgoId = `psl${crypto.randomBytes(6).toString('hex')}`;
   const orderSide = execution.side === 'LONG' ? 'SELL' : 'BUY';
@@ -285,15 +394,16 @@ export async function executeProgressiveSlUpdate(
     };
   }
 
-  // B. Cancel old Stop Loss order ONLY after new one is verified
+  // B. Cancel old/stale Stop Loss orders ONLY after new one is verified
   const oldAlgoId = execution.progressive_sl_order_id || execution.sl_order_id;
-  if (oldAlgoId && String(oldAlgoId) !== String(newAlgoId)) {
-    try {
-      await cancelBinanceAlgoOrder(adapter, execution.symbol, String(oldAlgoId));
-      console.log(`[ProgressiveSL] Successfully canceled previous SL order ${oldAlgoId} for ${execution.symbol}.`);
-    } catch (cancelErr) {
-      console.warn(`[ProgressiveSL] Notice: old SL order ${oldAlgoId} cancellation returned:`, cancelErr);
-      // Even if old order was already canceled or filled, position is protected by new tighter stop
+  for (const staleId of exchangeCheck.staleStopOrderIds) {
+    if (staleId !== String(newAlgoId)) {
+      try {
+        await cancelBinanceAlgoOrder(adapter, execution.symbol, staleId);
+        console.log(`[ProgressiveSL] Successfully canceled previous SL order ${staleId} for ${execution.symbol}.`);
+      } catch (cancelErr) {
+        console.warn(`[ProgressiveSL] Notice: old SL order ${staleId} cancellation returned:`, cancelErr);
+      }
     }
   }
 

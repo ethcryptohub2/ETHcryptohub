@@ -229,7 +229,7 @@ async function checkProtection(): Promise<DiagnosticCheck> {
       id: 'protection',
       label: 'Exchange protection monitoring',
       status: failed > 0 ? 'error' : 'ok',
-      detail: `Execution records without a close timestamp: ${failed} marked FAILED protection and ${row?.protected_open ?? 0} marked PROTECTED. Current exchange positions and protection require signed evidence.`,
+      detail: `Execution records without a close timestamp: ${failed} marked FAILED protection and ${row?.protected_open ?? 0} marked PROTECTED.${failed > 0 ? ' Automatic Demo new entries are blocked until unresolved protection failures are remediated.' : ''} Current exchange positions and protection require signed evidence.`,
       ...(failed > 0 && {
         recommendation: 'Review PROTECTION_FAILED executions in Admin Trade Performance; remediation requires owner-approved order actions.',
       }),

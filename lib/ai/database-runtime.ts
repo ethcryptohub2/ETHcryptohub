@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { runtimeCostMicros } from './runtime-cost';
-import { ProviderFailure, type Provider } from './gateway';
+import {
+  ProviderFailure,
+  type GatewayProviderState,
+  type Provider,
+} from './gateway';
 import { createBudgetedAdvisoryRuntime } from './runtime-admission';
 import { isAiDispatchAllowed } from './dispatch-policy';
 import { reserveProviderRuntime } from './test-budget';
@@ -86,14 +90,25 @@ export async function recordAiUsageAttempt(input: {
   );
   if (input.status !== 'CACHE_HIT') {
     await query(
-      `UPDATE public.ai_provider_usage
-          SET requests_ok = requests_ok + $2,
-              requests_failed = requests_failed + $3,
-              last_ok_at = CASE WHEN $2 = 1 THEN NOW() ELSE last_ok_at END,
-              last_error = CASE WHEN $3 = 1 THEN $4 ELSE last_error END,
-              last_error_at = CASE WHEN $3 = 1 THEN NOW() ELSE last_error_at END
-        WHERE provider_id = $1
-          AND period_hour = date_trunc('hour', NOW(), 'UTC')`,
+      `INSERT INTO public.ai_provider_usage
+         (provider_id, period_hour, requests_total, requests_ok, requests_failed,
+          last_ok_at, last_error, last_error_at)
+       VALUES (
+         $1,
+         date_trunc('hour', NOW(), 'UTC'),
+         0,
+         $2,
+         $3,
+         CASE WHEN $2 = 1 THEN NOW() ELSE NULL END,
+         CASE WHEN $3 = 1 THEN $4 ELSE NULL END,
+         CASE WHEN $3 = 1 THEN NOW() ELSE NULL END
+       )
+       ON CONFLICT (provider_id, period_hour) DO UPDATE SET
+         requests_ok = ai_provider_usage.requests_ok + $2,
+         requests_failed = ai_provider_usage.requests_failed + $3,
+         last_ok_at = CASE WHEN $2 = 1 THEN NOW() ELSE ai_provider_usage.last_ok_at END,
+         last_error = CASE WHEN $3 = 1 THEN $4 ELSE ai_provider_usage.last_error END,
+         last_error_at = CASE WHEN $3 = 1 THEN NOW() ELSE ai_provider_usage.last_error_at END`,
       [
         input.providerId,
         input.status === 'SUCCESS' ? 1 : 0,
@@ -109,9 +124,13 @@ export function createDatabaseBackedAdvisoryRuntime(
   context: {
     agentRole?: string;
     executionMode?: ExecutionMode;
+    dailySpendLimitUsd?: number | string | null;
+    sharedStates?: Map<string, GatewayProviderState>;
   } = {},
 ) {
-  const rawCost = resolveRuntimeMaxCostRaw();
+  const rawCost = resolveRuntimeMaxCostRaw({
+    dailySpendLimitUsd: context.dailySpendLimitUsd,
+  });
   const freeAuthorized = process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true';
   const paidAuthorized = process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true';
   const expectedPaidCost = paidAuthorized && rawCost !== '0.0000'
@@ -289,9 +308,12 @@ export function createDatabaseBackedAdvisoryRuntime(
 
   return createBudgetedAdvisoryRuntime(instrumented, {
     enabled: externalAiEnabled,
+    sharedStates: context.sharedStates,
     reserve: async (configurationId, input) => {
       if (!externalAiEnabled() ||
-          resolveRuntimeMaxCostRaw() !== rawCost) {
+          resolveRuntimeMaxCostRaw({
+            dailySpendLimitUsd: context.dailySpendLimitUsd,
+          }) !== rawCost) {
         return false;
       }
 

@@ -8,6 +8,8 @@ export type SignalQualityInput = {
   entryPrice: number | null;
   stopLoss: number | null;
   tp3: number | null;
+  tp1?: number | null;
+  tp2?: number | null;
   setupScore: number | null;
   quoteVolume24h: number | null;
   relativeVolume: number | null;
@@ -17,6 +19,19 @@ export type SignalQualityInput = {
   btcRegime: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE';
   structureAligned: boolean | null;
   structureReversalConfirmed?: boolean | null;
+  rsi?: number | null;
+  macdLine?: number | null;
+  macdSignal?: number | null;
+  macdHistogram?: number | null;
+  adx?: number | null;
+  vwap?: number | null;
+  ema9?: number | null;
+  ema20?: number | null;
+  ema50?: number | null;
+  ema200?: number | null;
+  support?: number | null;
+  resistance?: number | null;
+  priceChangePercent24h?: number | null;
   duplicate: boolean;
   approvedToday: number;
   consecutiveLosses: number;
@@ -106,8 +121,53 @@ export const DEFAULT_SIGNAL_QUALITY_POLICY: SignalQualityPolicy = {
   minimumRiskReward: 2,
   maximumApprovedDaily: 5,
   maximumConsecutiveLosses: 2,
-  minimumQuoteVolume: 5_000_000,
+  minimumQuoteVolume: 10_000_000,
 };
+
+export type SignalExecutionCostModel = {
+  spreadBps: number;
+  halfSpreadBps: number;
+  feeBpsPerLeg: number;
+  slippageBpsPerSide: number;
+  fundingAllowanceBps: number;
+  winCostBps: number;
+  lossCostBps: number;
+};
+
+/**
+ * Returns tiered bid-ask full spread (bps) based on 24h USDT quote volume.
+ */
+export function tieredSpreadBps(quoteVolume24h: number | null | undefined): number {
+  if (quoteVolume24h === null || quoteVolume24h === undefined || !Number.isFinite(quoteVolume24h)) return 6;
+  if (quoteVolume24h >= 500_000_000) return 2;
+  if (quoteVolume24h >= 50_000_000) return 4;
+  return 6;
+}
+
+/**
+ * Computes conservative Binance USD-M Futures execution cost allowances in basis points.
+ */
+export function computeSignalExecutionCosts(
+  scannerType: 'STANDARD' | 'HIGH_RISK',
+  quoteVolume24h: number | null | undefined,
+): SignalExecutionCostModel {
+  const spreadBps = tieredSpreadBps(quoteVolume24h);
+  const halfSpreadBps = spreadBps / 2;
+  const feeBpsPerLeg = 5;
+  const slippageBpsPerSide = scannerType === 'HIGH_RISK' ? 5 : 2;
+  const fundingAllowanceBps = scannerType === 'STANDARD' ? 2 : 1;
+  const winCostBps = 2 * feeBpsPerLeg + halfSpreadBps + slippageBpsPerSide + fundingAllowanceBps;
+  const lossCostBps = 2 * feeBpsPerLeg + 2 * halfSpreadBps + 2 * slippageBpsPerSide + fundingAllowanceBps;
+  return {
+    spreadBps,
+    halfSpreadBps,
+    feeBpsPerLeg,
+    slippageBpsPerSide,
+    fundingAllowanceBps,
+    winCostBps,
+    lossCostBps,
+  };
+}
 
 function directionForSide(side: 'LONG' | 'SHORT') {
   return side === 'LONG' ? 'BULLISH' : 'BEARISH';
@@ -119,41 +179,151 @@ function timeframeMs(timeframe: string) {
   return Number(match[1]) * (match[2] === 'h' ? 3_600_000 : 60_000);
 }
 
+function isFinitePositive(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function isFiniteNumber(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function validateIndicatorConfirmation(input: SignalQualityInput): boolean {
+  const isLong = input.side === 'LONG';
+  const entry = input.entryPrice;
+  if (!isFinitePositive(entry)) return false;
+
+  if (isFinitePositive(input.ema9) && isFinitePositive(input.ema20)) {
+    if (isLong ? !(input.ema9 > input.ema20 && entry > input.ema20) : !(input.ema9 < input.ema20 && entry < input.ema20)) {
+      return false;
+    }
+  }
+  if (input.scannerType === 'STANDARD') {
+    if (isFinitePositive(input.ema200) && (isLong ? entry <= input.ema200 : entry >= input.ema200)) {
+      return false;
+    }
+    if (isFinitePositive(input.ema20) && isFinitePositive(input.ema50)) {
+      if (isLong ? input.ema20 <= input.ema50 : input.ema20 >= input.ema50) return false;
+    }
+    if (isFiniteNumber(input.priceChangePercent24h)) {
+      if (isLong ? input.priceChangePercent24h < 0 : input.priceChangePercent24h > 0) return false;
+    }
+  }
+  if (input.rsi !== undefined && input.rsi !== null) {
+    if (!Number.isFinite(input.rsi) || input.rsi < 0 || input.rsi > 100) return false;
+    if (input.scannerType === 'HIGH_RISK') {
+      if (isLong ? (input.rsi < 50 || input.rsi > 75) : (input.rsi > 50 || input.rsi < 25)) return false;
+    } else {
+      if (isLong ? (input.rsi < 45 || input.rsi > 72) : (input.rsi > 55 || input.rsi < 28)) return false;
+    }
+  }
+  if (input.macdHistogram !== undefined && input.macdHistogram !== null) {
+    if (!Number.isFinite(input.macdHistogram)) return false;
+    if (isLong ? input.macdHistogram <= 0 : input.macdHistogram >= 0) return false;
+  }
+  if (isFiniteNumber(input.macdLine) && isFiniteNumber(input.macdSignal)) {
+    if (isLong ? input.macdLine <= input.macdSignal : input.macdLine >= input.macdSignal) return false;
+  }
+  if (input.adx !== undefined && input.adx !== null) {
+    const minAdx = input.scannerType === 'HIGH_RISK' ? 18 : 20;
+    if (!Number.isFinite(input.adx) || input.adx < minAdx) return false;
+  }
+  if (input.vwap !== undefined && input.vwap !== null) {
+    if (!isFinitePositive(input.vwap)) return false;
+    if (isLong ? entry <= input.vwap : entry >= input.vwap) return false;
+  }
+  return true;
+}
+
 export function evaluateSignalQuality(
   input: SignalQualityInput,
   policy: SignalQualityPolicy = DEFAULT_SIGNAL_QUALITY_POLICY,
 ): SignalQualityDecision {
   const expectedDirection = directionForSide(input.side);
+  const isLong = input.side === 'LONG';
+  const costs = computeSignalExecutionCosts(input.scannerType, input.quoteVolume24h);
+  let risk = 0;
   let riskReward: number | null = null;
   let riskPercent = Number.POSITIVE_INFINITY;
+  let targetsOrdered = true;
+
   if (
-    typeof input.entryPrice === 'number' && Number.isFinite(input.entryPrice) &&
-    typeof input.stopLoss === 'number' && Number.isFinite(input.stopLoss) &&
-    typeof input.tp3 === 'number' && Number.isFinite(input.tp3)
+    isFinitePositive(input.entryPrice) &&
+    isFinitePositive(input.stopLoss) &&
+    isFinitePositive(input.tp3)
   ) {
-    const risk = input.side === 'LONG'
-      ? input.entryPrice - input.stopLoss
-      : input.stopLoss - input.entryPrice;
-    const reward = input.side === 'LONG'
-      ? input.tp3 - input.entryPrice
-      : input.entryPrice - input.tp3;
-    riskReward = risk > 0 && reward > 0 ? reward / risk : null;
-    riskPercent = input.entryPrice > 0 ? risk / input.entryPrice * 100 : Number.POSITIVE_INFINITY;
+    risk = isLong ? input.entryPrice - input.stopLoss : input.stopLoss - input.entryPrice;
+    const reward = isLong ? input.tp3 - input.entryPrice : input.entryPrice - input.tp3;
+
+    if (isFinitePositive(input.tp1)) {
+      const tp1Dist = isLong ? input.tp1 - input.entryPrice : input.entryPrice - input.tp1;
+      if (tp1Dist <= 0 || tp1Dist < risk * 0.8 - 1e-9 || (isLong ? input.tp1 > input.tp3 : input.tp1 < input.tp3)) {
+        targetsOrdered = false;
+      }
+      if (isFinitePositive(input.tp2)) {
+        if (isLong ? (input.tp2 < input.tp1 || input.tp2 > input.tp3) : (input.tp2 > input.tp1 || input.tp2 < input.tp3)) {
+          targetsOrdered = false;
+        }
+      }
+    } else if (isFinitePositive(input.tp2)) {
+      if (isLong ? (input.tp2 <= input.entryPrice || input.tp2 > input.tp3) : (input.tp2 >= input.entryPrice || input.tp2 < input.tp3)) {
+        targetsOrdered = false;
+      }
+    }
+
+    if (risk > 0 && reward > 0 && targetsOrdered) {
+      const grossRiskPct = (risk / input.entryPrice) * 100;
+      const grossRewardPct = (reward / input.entryPrice) * 100;
+      const netRewardPct = grossRewardPct - costs.winCostBps / 100;
+      const netRiskPct = grossRiskPct + costs.lossCostBps / 100;
+      riskReward = netRiskPct > 0 && netRewardPct > 0 ? netRewardPct / netRiskPct : null;
+      riskPercent = grossRiskPct;
+    } else if (risk > 0) {
+      riskPercent = (risk / input.entryPrice) * 100;
+    }
   }
+
   const interval = timeframeMs(input.timeframe);
   const age = input.evaluatedAtMs - input.generatedAtMs;
   const fresh = interval !== null && Number.isFinite(age) && age >= 0 &&
     age <= Math.max(interval * 1.5, 5 * 60_000);
-  const trendAligned = input.supertrend === expectedDirection && input.emaDirection === expectedDirection;
+  const indicatorConfirmed = validateIndicatorConfirmation(input);
+  const trendAligned = input.supertrend === expectedDirection &&
+    input.emaDirection === expectedDirection &&
+    indicatorConfirmed;
   const btcAligned = input.btcRegime === 'NEUTRAL' || input.btcRegime === expectedDirection;
-  const volumeAligned = input.quoteVolume24h !== null && Number.isFinite(input.quoteVolume24h) &&
-    input.quoteVolume24h >= policy.minimumQuoteVolume && input.relativeVolume !== null &&
-    Number.isFinite(input.relativeVolume) && input.relativeVolume >= 1.2;
-  const volatilityValid = input.atr !== null && Number.isFinite(input.atr) &&
-    input.atr > 0 && riskPercent >= 0.75 - 1e-9 && riskPercent <= 4 + 1e-9;
+  const minRelativeVolume = input.scannerType === 'HIGH_RISK' ? 1.5 : 1.2;
+  const volumeAligned = isFinitePositive(input.quoteVolume24h) &&
+    input.quoteVolume24h >= policy.minimumQuoteVolume &&
+    isFiniteNumber(input.relativeVolume) &&
+    input.relativeVolume >= minRelativeVolume;
+
+  const maxRiskPercent = input.scannerType === 'HIGH_RISK' ? 3 : 4;
+  const atrPercent = isFinitePositive(input.atr) && isFinitePositive(input.entryPrice)
+    ? (input.atr / input.entryPrice) * 100
+    : Number.NaN;
+  const stopToAtr = isFinitePositive(input.atr) && risk > 0 ? risk / input.atr : Number.NaN;
+  const volatilityValid = isFinitePositive(input.atr) &&
+    Number.isFinite(atrPercent) && atrPercent >= 0.1 - 1e-9 && atrPercent <= 5 + 1e-9 &&
+    Number.isFinite(stopToAtr) && stopToAtr >= 1 - 1e-9 &&
+    riskPercent >= 0.75 - 1e-9 && riskPercent <= maxRiskPercent + 1e-9;
+
+  let structureRoomOk = true;
+  if (isFinitePositive(input.entryPrice) && risk > 0) {
+    const firstTarget = isFinitePositive(input.tp1)
+      ? input.tp1
+      : isLong ? input.entryPrice + risk : input.entryPrice - risk;
+    if (isLong && isFinitePositive(input.resistance) && input.resistance > input.entryPrice) {
+      if (input.resistance < firstTarget - 1e-9) structureRoomOk = false;
+    }
+    if (!isLong && isFinitePositive(input.support) && input.support < input.entryPrice) {
+      if (input.support > firstTarget + 1e-9) structureRoomOk = false;
+    }
+  }
+  const structureValid = input.structureAligned === true && structureRoomOk;
+
   const components = {
     trend: trendAligned ? 20 : 0,
-    structure: input.structureAligned === true ? 15 : 0,
+    structure: structureValid ? 15 : 0,
     volume: volumeAligned ? 15 : 0,
     volatility: volatilityValid ? 10 : 0,
     btcRegime: btcAligned ? 10 : 0,
@@ -165,12 +335,17 @@ export function evaluateSignalQuality(
   const reasons: string[] = [];
   if (input.duplicate) reasons.push('DUPLICATE_SIGNAL');
   if (!fresh) reasons.push('STALE_ENTRY');
-  if (!trendAligned) reasons.push('MULTI_TIMEFRAME_TREND_UNVERIFIED');
-  if (input.structureAligned !== true) reasons.push('MARKET_STRUCTURE_UNVERIFIED');
+  if (input.supertrend !== expectedDirection || input.emaDirection !== expectedDirection) {
+    reasons.push('MULTI_TIMEFRAME_TREND_UNVERIFIED');
+  }
+  if (!indicatorConfirmed) reasons.push('INDICATOR_CONFIRMATION_FAILED');
+  if (!structureValid) reasons.push('MARKET_STRUCTURE_UNVERIFIED');
   if (!volumeAligned) reasons.push('VOLUME_OR_LIQUIDITY_WEAK');
   if (!volatilityValid) reasons.push('VOLATILITY_OR_STOP_DISTANCE_UNSAFE');
   if (!btcAligned) reasons.push('BTC_REGIME_CONFLICT');
-  if (riskReward === null || riskReward < policy.minimumRiskReward) reasons.push('NET_RISK_REWARD_BELOW_MINIMUM');
+  if (!targetsOrdered || riskReward === null || riskReward < policy.minimumRiskReward) {
+    reasons.push('NET_RISK_REWARD_BELOW_MINIMUM');
+  }
   if (input.approvedToday >= policy.maximumApprovedDaily) reasons.push('DAILY_SIGNAL_CAP_REACHED');
   if (input.consecutiveLosses >= policy.maximumConsecutiveLosses) reasons.push('CONSECUTIVE_LOSS_CIRCUIT_BREAKER');
   if (score < policy.minimumScore) reasons.push('QUALITY_SCORE_BELOW_MINIMUM');

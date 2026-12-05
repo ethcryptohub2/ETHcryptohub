@@ -8,7 +8,7 @@ import {
   createDatabaseBackedAdvisoryRuntime,
   resolveRuntimeMaxCostRaw,
 } from './database-runtime';
-import type { Provider } from './gateway';
+import type { GatewayProviderState, Provider } from './gateway';
 import { normalizeProviderId } from './provider-id';
 import {
   claimNextTask,
@@ -718,6 +718,7 @@ async function executeSingleAgent(
   settings: SupervisorControlRow,
   providers: readonly Provider[],
   telemetry: Awaited<ReturnType<typeof collectAdvisoryTelemetry>>,
+  sharedStates?: Map<string, GatewayProviderState>,
 ): Promise<AgentRunSummary> {
   const startedAtMs = Date.now();
   if (!agent.enabled) {
@@ -812,6 +813,8 @@ async function executeSingleAgent(
   const runtime = createDatabaseBackedAdvisoryRuntime(candidateProviders, {
     agentRole: agent.agent_role,
     executionMode: settings.execution_mode,
+    dailySpendLimitUsd: settings.daily_spend_limit_usd,
+    sharedStates,
   });
 
   let selectedProviderId: number | null = null;
@@ -946,10 +949,10 @@ export function selectDueAdvisoryAgents(input: {
       ? a.last_run_at.getTime()
       : Date.parse(String(a.last_run_at));
     if (!Number.isFinite(lastMs)) return true;
-    // Bounded exponential backoff for failed agents: repeated failures defer
-    // dispatch without a new queue or unbounded retries. Manual forceRun
+    // Bounded exponential backoff for failed/unavailable agents: repeated failures
+    // defer dispatch without a new queue or unbounded retries. Manual forceRun
     // bypasses this filter above.
-    if (a.last_status === 'FAILED') {
+    if (a.last_status === 'FAILED' || a.last_status === 'UNAVAILABLE') {
       const backoffMs = input.failureBackoffByAgent?.get(a.id) ?? 0;
       if (backoffMs > 0 && input.nowMs - lastMs < backoffMs) return false;
     }
@@ -1125,6 +1128,7 @@ export async function runAdvisoryAgents(options: {
         const built = buildRuntimeProvider(row, apiKey, rawCost, {
           enabled: () => env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true',
           allowPaid: gate.paidAllowed,
+          freeUseAuthorized: env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true',
           maxOutputTokens: settings.max_output_tokens,
           timeoutMs: settings.request_timeout_ms,
         });
@@ -1393,10 +1397,11 @@ export async function runAdvisoryAgents(options: {
     }
 
     const telemetry = queued.length > 0 ? await collectAdvisoryTelemetry() : null;
+    const sharedStates = new Map<string, GatewayProviderState>();
     const executed: AgentRunSummary[] = [];
 
     for (const agent of queued) {
-      const result = await executeSingleAgent(agent, settings, providers, telemetry!);
+      const result = await executeSingleAgent(agent, settings, providers, telemetry!, sharedStates);
       executed.push(result);
       const claimedTasks = claimedByAgent.get(agent.id) ?? [];
       // Best-effort durable queue state update (idempotent by slot key / lease owner).

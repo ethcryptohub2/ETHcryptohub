@@ -261,3 +261,214 @@ export async function cancelProtectionAfterFlat(
     throw new BinanceProtectionError('Binance still reports an obsolete protective order after cancellation.');
   }
 }
+
+export type ProtectionMilestoneStage = 'NONE' | 'TP1' | 'TP2' | 'TP3';
+
+export type TakeProfitMilestoneEvaluation = {
+  tp1Reached: boolean;
+  tp2Reached: boolean;
+  tp3Reached: boolean;
+  verifiedMilestone: ProtectionMilestoneStage;
+  trailingEligible: boolean;
+  reason: string;
+};
+
+/**
+ * Verifies TP1, TP2, and TP3 milestones deterministically and enforces that
+ * trailing activation is ONLY eligible once TP1 has been reached/verified.
+ */
+export function evaluateTakeProfitMilestones(input: {
+  side: 'LONG' | 'SHORT';
+  markPrice: string;
+  tp1: string;
+  tp2: string;
+  tp3: string;
+  tp1VerifiedAt?: string | Date | null;
+  tp2VerifiedAt?: string | Date | null;
+  tp3VerifiedAt?: string | Date | null;
+}): TakeProfitMilestoneEvaluation {
+  const tp1Num = Number(input.tp1);
+  const tp2Num = Number(input.tp2);
+  const tp3Num = Number(input.tp3);
+  if (
+    !Number.isFinite(tp1Num) || tp1Num <= 0 ||
+    !Number.isFinite(tp2Num) || tp2Num <= 0 ||
+    !Number.isFinite(tp3Num) || tp3Num <= 0
+  ) {
+    throw new BinanceProtectionError('TP1, TP2, and TP3 must all be positive finite prices.');
+  }
+  if (input.side === 'LONG' && !(tp1Num < tp2Num && tp2Num < tp3Num)) {
+    throw new BinanceProtectionError('LONG take-profit milestones must satisfy tp1 < tp2 < tp3.');
+  }
+  if (input.side === 'SHORT' && !(tp1Num > tp2Num && tp2Num > tp3Num)) {
+    throw new BinanceProtectionError('SHORT take-profit milestones must satisfy tp1 > tp2 > tp3.');
+  }
+
+  const tp3Reached = Boolean(input.tp3VerifiedAt) || hasReachedTarget(input.side, input.markPrice, input.tp3);
+  const tp2Reached = tp3Reached || Boolean(input.tp2VerifiedAt) || hasReachedTarget(input.side, input.markPrice, input.tp2);
+  const tp1Reached = tp2Reached || Boolean(input.tp1VerifiedAt) || hasReachedTarget(input.side, input.markPrice, input.tp1);
+
+  const verifiedMilestone: ProtectionMilestoneStage = tp3Reached
+    ? 'TP3'
+    : tp2Reached
+      ? 'TP2'
+      : tp1Reached
+        ? 'TP1'
+        : 'NONE';
+
+  return {
+    tp1Reached,
+    tp2Reached,
+    tp3Reached,
+    verifiedMilestone,
+    trailingEligible: tp1Reached,
+    reason: tp1Reached
+      ? `Verified ${verifiedMilestone} milestone reached; trailing protection is eligible.`
+      : 'TP1 milestone has not been reached or verified; trailing activation must remain inactive.',
+  };
+}
+
+/**
+ * Hard gate preventing trailing activation before the TP1 milestone is verified.
+ */
+export function assertTrailingStageAllowed(input: {
+  side: 'LONG' | 'SHORT';
+  markPrice: string;
+  tp1: string;
+  tp1VerifiedAt?: string | Date | null;
+}) {
+  const reached = Boolean(input.tp1VerifiedAt) || hasReachedTarget(input.side, input.markPrice, input.tp1);
+  if (!reached) {
+    throw new BinanceProtectionError(
+      `Trailing stop cannot activate before verified TP1 milestone (${input.tp1}) for ${input.side} position (mark=${input.markPrice}).`,
+    );
+  }
+}
+
+export type PartialFillQuantityPlan = {
+  isFlat: boolean;
+  isPartialEntry: boolean;
+  isPartialExit: boolean;
+  expectedRemainingQty: string;
+  exchangeRemainingQty: string;
+  correctedProtectionQty: string;
+  needsQuantitySync: boolean;
+};
+
+/**
+ * Computes exact remaining quantity across partial entry/exit fills and compares
+ * against exchange positionAmt + currently protected order quantity.
+ */
+export function computeRemainingProtectionQuantity(input: {
+  plannedEntryQty: string;
+  filledEntryQty?: string | null;
+  filledExitQty?: string | null;
+  exchangePositionAmt: string;
+  currentProtectionQty?: string | null;
+  stepSize?: string;
+}): PartialFillQuantityPlan {
+  const stepSize = input.stepSize ?? '0.00000001';
+  const plannedScale = Math.max(
+    decimalParts(input.plannedEntryQty).fraction.length,
+    decimalParts(stepSize).fraction.length,
+  );
+  const normalizeAbs = (raw: string): bigint => {
+    const clean = raw.trim().startsWith('-') ? raw.trim().slice(1) : raw.trim();
+    const parts = decimalParts(clean);
+    const useScale = Math.max(plannedScale, parts.fraction.length);
+    return scaledInteger(clean, useScale);
+  };
+
+  const scale = Math.max(
+    plannedScale,
+    decimalParts(input.exchangePositionAmt.trim().replace(/^-/, '')).fraction.length,
+    input.filledEntryQty ? decimalParts(input.filledEntryQty).fraction.length : 0,
+    input.filledExitQty ? decimalParts(input.filledExitQty).fraction.length : 0,
+  );
+  const toScaled = (v: string) => scaledInteger(v.trim().replace(/^-/, ''), scale);
+
+  const planned = toScaled(input.plannedEntryQty);
+  const filledEntry = input.filledEntryQty != null ? toScaled(input.filledEntryQty) : planned;
+  const filledExit = input.filledExitQty != null ? toScaled(input.filledExitQty) : 0n;
+  const expectedRemaining = filledEntry > filledExit ? filledEntry - filledExit : 0n;
+  const exchangeRemaining = toScaled(input.exchangePositionAmt);
+  const step = toScaled(stepSize);
+  if (step <= 0n) throw new BinanceProtectionError('Step size must be positive.');
+
+  // Authoritative live protection quantity is exchange remaining position floored to stepSize.
+  const floored = exchangeRemaining === 0n ? 0n : (exchangeRemaining / step) * step;
+  const isFlat = exchangeRemaining === 0n || floored === 0n;
+  const isPartialEntry = filledEntry > 0n && filledEntry < planned;
+  const isPartialExit = filledExit > 0n && exchangeRemaining > 0n;
+
+  const currentProt = input.currentProtectionQty ? normalizeAbs(input.currentProtectionQty) : null;
+  const currentProtScaled = input.currentProtectionQty ? toScaled(input.currentProtectionQty) : null;
+  const needsQuantitySync = !isFlat && currentProt !== null && currentProtScaled !== floored;
+
+  return {
+    isFlat,
+    isPartialEntry,
+    isPartialExit,
+    expectedRemainingQty: formatScaled(expectedRemaining, scale),
+    exchangeRemainingQty: formatScaled(exchangeRemaining, scale),
+    correctedProtectionQty: formatScaled(floored, scale),
+    needsQuantitySync,
+  };
+}
+
+export type ProtectionOrderCandidate = {
+  symbol: string;
+  type: 'STOP_MARKET' | 'TAKE_PROFIT_MARKET' | 'TRAILING_STOP_MARKET';
+  side: 'BUY' | 'SELL';
+  clientAlgoId?: string;
+};
+
+export type OpenOrderRecord = {
+  symbol?: string;
+  type?: string;
+  orderType?: string;
+  side?: string;
+  status?: string;
+  algoStatus?: string;
+  clientAlgoId?: string;
+  clientOrderId?: string;
+  algoId?: string | number;
+  orderId?: string | number;
+};
+
+const ACTIVE_STATUSES = new Set(['NEW', 'PENDING', 'ACTIVE', 'WORKING', 'PARTIALLY_FILLED']);
+
+/**
+ * Finds active duplicate or conflicting protection orders across openOrders + openAlgoOrders.
+ */
+export function findDuplicateProtectionOrders<T extends OpenOrderRecord>(
+  openOrders: readonly T[],
+  candidate: ProtectionOrderCandidate,
+): T[] {
+  const targetSymbol = candidate.symbol.toUpperCase();
+  return openOrders.filter((order) => {
+    const status = String(order.status ?? order.algoStatus ?? 'NEW').toUpperCase();
+    if (!ACTIVE_STATUSES.has(status)) return false;
+    const symbol = String(order.symbol ?? targetSymbol).toUpperCase();
+    if (symbol !== targetSymbol) return false;
+    const orderClientId = order.clientAlgoId ?? order.clientOrderId;
+    if (candidate.clientAlgoId && orderClientId && orderClientId === candidate.clientAlgoId) {
+      return true;
+    }
+    const orderType = String(order.type ?? order.orderType ?? '').toUpperCase();
+    const orderSide = String(order.side ?? '').toUpperCase();
+    return orderType === candidate.type && (!orderSide || orderSide === candidate.side);
+  });
+}
+
+export function assertNoDuplicateProtectionOrder<T extends OpenOrderRecord>(
+  openOrders: readonly T[],
+  candidate: ProtectionOrderCandidate,
+) {
+  const duplicates = findDuplicateProtectionOrders(openOrders, candidate);
+  if (duplicates.length > 0) {
+    throw new BinanceProtectionError(
+      `Duplicate ${candidate.type} protection order prevented for ${candidate.symbol} (${candidate.side}); ${duplicates.length} active order(s) already exist.`,
+    );
+  }
+}

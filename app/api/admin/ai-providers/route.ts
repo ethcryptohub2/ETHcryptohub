@@ -141,9 +141,12 @@ function computeEffectiveStatus(
     return { effectiveStatus: 'NOT_CONFIGURED', cooldownRemainingMs: 0 };
   }
   const requestsToday = u?.requests_today ?? 0;
-  const freeVerified = row.provider_type === 'OLLAMA'
-    || (row.is_free_tier && row.free_eligibility_verified);
   const monthlyCap = Number(row.monthly_cost_limit_usd ?? 0);
+  const freeVerified =
+    process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true' &&
+    (row.provider_type === 'OLLAMA'
+      ? row.is_free_tier
+      : row.is_free_tier && row.free_eligibility_verified && monthlyCap === 0);
   const monthCost = u ? parseFloat(u.estimated_cost_usd) : 0;
   if (
     row.daily_token_limit === 0
@@ -160,11 +163,16 @@ function computeEffectiveStatus(
   if (lastErrMs > 0 && lastErrMs > lastOkMs) {
     const consecutive = ev?.consecutive_failures ?? 0;
     const isRateLimited = ev?.last_status === 'RATE_LIMITED';
+    const errorCode = ev?.last_error_code ?? u?.last_error ?? null;
+    const immediateCooldown = Boolean(
+      errorCode &&
+      /^(CREDITS_EXHAUSTED|QUOTA_EXCEEDED|REGIONAL_RESTRICTION|AUTHENTICATION|ACCESS_DENIED|MODEL_ACCESS|RATE_LIMIT)/.test(errorCode),
+    );
     const effectiveCooldownMs = Math.max(
       row.cooldown_ms,
-      providerFailureCooldownMs(ev?.last_error_code ?? u?.last_error ?? null),
+      providerFailureCooldownMs(errorCode),
     );
-    if ((consecutive >= row.failures_before_open || isRateLimited) && lastErrMs + effectiveCooldownMs > Date.now()) {
+    if ((consecutive >= row.failures_before_open || isRateLimited || immediateCooldown) && lastErrMs + effectiveCooldownMs > Date.now()) {
       return {
         effectiveStatus: 'COOLDOWN',
         cooldownRemainingMs: Math.max(0, lastErrMs + effectiveCooldownMs - Date.now()),
@@ -738,7 +746,7 @@ export async function POST(request: NextRequest) {
       [data.providerName, data.providerType, data.apiBaseUrl, encKey, last4,
        data.modelName, data.apiVersion ?? '', data.priority, data.enabled, data.isFreeTier,
        data.dailyRequestLimit, data.dailyTokenLimit, data.maxOutputTokens,
-       data.isFreeTier, data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
+       data.isFreeTier && (data.providerType === 'OLLAMA' || data.monthlyCostLimitUsd === 0), data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
        data.failuresBeforeOpen, admin.id],
     );
     const newId = normalizeProviderId(result.rows[0]!.id);
@@ -949,7 +957,7 @@ export async function PATCH(request: NextRequest) {
       [data.providerName, data.providerType, data.apiBaseUrl, encKey, last4,
        data.modelName, data.apiVersion ?? '', data.priority, data.enabled, data.isFreeTier,
        data.dailyRequestLimit, data.dailyTokenLimit, data.maxOutputTokens,
-       data.isFreeTier, data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
+       data.isFreeTier && (data.providerType === 'OLLAMA' || data.monthlyCostLimitUsd === 0), data.monthlyCostLimitUsd, data.timeoutMs, data.cooldownMs,
        data.failuresBeforeOpen, admin.id, data.id],
     );
     let refreshedApiKey = data.apiKey ?? '';

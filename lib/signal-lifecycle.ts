@@ -61,6 +61,12 @@ function parseCandle(row: unknown, symbol: string, timeframe: string): TriggerCa
   return { openTime, closeTime, open, high, low, close };
 }
 
+function lifecycleTimeframeMs(timeframe: TrackedSignal['timeframe']): number {
+  const unit = timeframe.slice(-1);
+  const count = Number(timeframe.slice(0, -1));
+  return count * (unit === 'h' ? 3_600_000 : 60_000);
+}
+
 async function fetchLifecycleCandles(
   signal: TrackedSignal,
   now: number,
@@ -70,7 +76,10 @@ async function fetchLifecycleCandles(
   const endTime = Math.min(now, Date.parse(signal.expires_at));
   if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime) return [];
 
-  const cacheKey = `lifecycle:${signal.symbol}:${signal.timeframe}:${Math.floor(startTime / 60_000)}:${Math.floor(endTime / 60_000)}`;
+  // Floor Binance query startTime to bar boundary so a mid-bar lifecycle_checked_at never skips a closing candle.
+  const tfMs = lifecycleTimeframeMs(signal.timeframe);
+  const queryStartTime = Math.floor(startTime / tfMs) * tfMs;
+  const cacheKey = `lifecycle:${signal.symbol}:${signal.timeframe}:${Math.floor(queryStartTime / 60_000)}:${Math.floor(endTime / 60_000)}`;
   const cached = binanceRateLimiter.getCached<TriggerCandle[]>(cacheKey, now);
   if (cached) return cached;
 
@@ -78,7 +87,7 @@ async function fetchLifecycleCandles(
     const url = new URL('https://fapi.binance.com/fapi/v1/klines');
     url.searchParams.set('symbol', signal.symbol);
     url.searchParams.set('interval', signal.timeframe);
-    url.searchParams.set('startTime', String(startTime));
+    url.searchParams.set('startTime', String(queryStartTime));
     url.searchParams.set('endTime', String(endTime));
     // Weight 1 for limit <= 99 (vs weight 5 for 1000)
     url.searchParams.set('limit', '99');
@@ -256,6 +265,21 @@ async function persistCandleTransitions(
             break;
           }
           continue;
+        }
+        const openInsideEntry = candle.open >= entryLow && candle.open <= entryHigh;
+        const barStop = crossedStop(signal.side, candle, Number(signal.initial_stop));
+        const barTargets = [signal.tp1, signal.tp2, signal.tp3]
+          .map((value) => (value === null ? null : Number(value)))
+          .filter((price): price is number => price !== null && Number.isFinite(price))
+          .some((price) => crossed(signal.side, candle, price));
+        if (!openInsideEntry && (barStop || barTargets)) {
+          await record('AMBIGUOUS_PRICE_PATH', 'AMBIGUOUS', null, Math.min(candle.closeTime, now), {
+            candleOpenAt: new Date(candle.openTime).toISOString(),
+            open: candle.open, high: candle.high, low: candle.low, close: candle.close,
+            entryZoneLow: entryLow, entryZoneHigh: entryHigh,
+            reason: 'Entry zone and stop/target were both touched in one bar with unknown sequence.',
+          });
+          break;
         }
         await record('ENTRY_REACHED', status, null, candle.closeTime, {
           candleOpenAt: new Date(candle.openTime).toISOString(),

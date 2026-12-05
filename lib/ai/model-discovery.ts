@@ -184,15 +184,25 @@ export async function discoverProviderModels(input: {
     const headers: Record<string, string> = { Accept: 'application/json' };
     let fallbackUrls: string[] = [];
     if (input.providerType === 'GEMINI') {
-      url = `${base}/models`;
+      const geminiBase = /\/v1(?:beta)?$/i.test(base) ? base : `${base}/v1beta`;
+      url = `${geminiBase}/models`;
       headers['x-goog-api-key'] = input.apiKey;
-      fallbackUrls = base.endsWith('/v1beta')
-        ? [`${base.replace(/\/v1beta$/, '/v1')}/models`]
-        : base.endsWith('/v1')
-          ? [`${base.replace(/\/v1$/, '/v1beta')}/models`]
+      fallbackUrls = geminiBase.endsWith('/v1beta')
+        ? [`${geminiBase.replace(/\/v1beta$/, '/v1')}/models`]
+        : geminiBase.endsWith('/v1')
+          ? [`${geminiBase.replace(/\/v1$/, '/v1beta')}/models`]
           : [];
-    } else if (input.providerType === 'XAI') {
-      url = `${base}/models`;
+    } else if (input.providerType === 'XAI' || input.providerType === 'OPENAI') {
+      let apiBase = base;
+      try {
+        const parsed = new URL(base);
+        if (parsed.pathname === '/' || parsed.pathname === '') {
+          apiBase = `${base}/v1`;
+        }
+      } catch {
+        // Keep base as provided
+      }
+      url = `${apiBase}/models`;
       headers.Authorization = `Bearer ${input.apiKey}`;
     } else if (input.providerType === 'ANTHROPIC') {
       url = `${base}/models`;
@@ -205,6 +215,13 @@ export async function discoverProviderModels(input: {
 
     let response = await fetchJson(url, headers, input.timeoutMs, input.fetcher);
     if (input.providerType === 'GEMINI' && [400, 404].includes(response.status)) {
+      const initialError = await providerResponseError(response);
+      if (response.status === 400 && /location|region|country|geograph|not supported for the api|unavailable in/i.test(initialError)) {
+        throw new Error(`REGIONAL_RESTRICTION:${initialError}`);
+      }
+      if (response.status === 400 && /\[credential\]\s*(?:not valid|invalid)|api key not valid|invalid api key|api_key_invalid/i.test(initialError)) {
+        throw new Error(`AUTH_400:${initialError}`);
+      }
       for (const fallbackUrl of fallbackUrls) {
         if (fallbackUrl === url) continue;
         const fallback = await fetchJson(fallbackUrl, headers, input.timeoutMs, input.fetcher);
@@ -373,9 +390,15 @@ export async function discoverProviderModels(input: {
         const pricing = pricingObj && typeof pricingObj === 'object' ? pricingObj as Record<string, unknown> : null;
         const promptNum = pricing?.prompt !== undefined ? Number(pricing.prompt) : NaN;
         const completionNum = pricing?.completion !== undefined ? Number(pricing.completion) : NaN;
+        const extraPrices = [pricing?.request, pricing?.image, pricing?.internal_reasoning]
+          .map((value) => (value !== undefined && value !== null ? Number(value) : NaN));
         const hasPrices = Number.isFinite(promptNum) && Number.isFinite(completionNum);
-        const isZeroFree = hasPrices && promptNum === 0 && completionNum === 0;
-        const hasPaidPrice = (Number.isFinite(promptNum) && promptNum > 0) || (Number.isFinite(completionNum) && completionNum > 0);
+        const hasPaidExtra = extraPrices.some((value) => Number.isFinite(value) && value > 0);
+        const isZeroFree = hasPrices && promptNum === 0 && completionNum === 0 && !hasPaidExtra;
+        const hasPaidPrice =
+          hasPaidExtra ||
+          (Number.isFinite(promptNum) && promptNum > 0) ||
+          (Number.isFinite(completionNum) && completionNum > 0);
         const model = inferenceModel({ id, name: text((item as { name?: unknown }).name) ?? id, capabilities: ['text', 'chat'], contextLimit, pricing });
         model.costStatus = model.deprecated
           ? 'DEPRECATED'
@@ -395,7 +418,13 @@ export async function discoverProviderModels(input: {
       const rank = (model: DiscoveredModel) => model.costStatus === 'FREE' ? 0 : model.costStatus === 'UNKNOWN' ? 1 : 2;
       return rank(a) - rank(b) || a.name.localeCompare(b.name);
     });
-    return { providerType: input.providerType, models, discoveredAt, source: 'API', manualReason: null, warning: null };
+    const warning =
+      input.providerType === 'OPENROUTER' &&
+      !input.freeCompatible &&
+      models.some((m) => m.costStatus === 'FREE' || m.id.endsWith(':free'))
+        ? 'Zero-cost catalog entries still require owner-verified free eligibility, $0 monthly cap, and server free-use authorization before dispatch.'
+        : null;
+    return { providerType: input.providerType, models, discoveredAt, source: 'API', manualReason: null, warning };
   } catch (error) {
     return {
       providerType: input.providerType,

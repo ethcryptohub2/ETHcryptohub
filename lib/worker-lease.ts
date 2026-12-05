@@ -210,7 +210,7 @@ export async function acquireWorkerLease(info: {
   environment?: 'DEMO' | 'TESTNET';
   ttlSeconds?: number;
   safeMode?: boolean;
-}): Promise<{ ok: boolean; lease?: WorkerLeaseInfo; error?: string }> {
+}, deps?: { query?: typeof import('./db').query }): Promise<{ ok: boolean; lease?: WorkerLeaseInfo; error?: string }> {
   const ttl = info.ttlSeconds || DEFAULT_TTL_SECONDS;
   const now = new Date();
   const expiresAt = new Date(now.getTime() + ttl * 1000).toISOString();
@@ -230,15 +230,24 @@ export async function acquireWorkerLease(info: {
   };
 
   try {
-    const { query } = await import('./db');
+    const query = deps?.query ?? (await import('./db')).query;
     const claimed = await query<{ value_json: WorkerLeaseInfo }>(
       `INSERT INTO public.app_settings (key, value_json, updated_at)
        VALUES ($1, $2::jsonb, NOW())
        ON CONFLICT (key) DO UPDATE
-         SET value_json = EXCLUDED.value_json, updated_at = NOW()
+         SET value_json = CASE
+               WHEN public.app_settings.value_json->>'workerId' = $3
+                AND public.app_settings.value_json->>'status' IN ('ACTIVE', 'DEGRADED')
+                AND COALESCE(public.app_settings.value_json->>'expiresAt', '') ~ '^\\d{4}-\\d{2}-\\d{2}T'
+                AND (public.app_settings.value_json->>'expiresAt')::timestamptz > NOW()
+                AND public.app_settings.value_json ? 'acquiredAt'
+               THEN jsonb_set(EXCLUDED.value_json, '{acquiredAt}', public.app_settings.value_json->'acquiredAt')
+               ELSE EXCLUDED.value_json
+             END,
+             updated_at = NOW()
        WHERE public.app_settings.value_json->>'workerId' = $3
           OR public.app_settings.value_json->>'status' IN ('STOPPED', 'ERROR')
-          OR (public.app_settings.value_json->>'expiresAt') IS NULL
+          OR NOT (COALESCE(public.app_settings.value_json->>'expiresAt', '') ~ '^\\d{4}-\\d{2}-\\d{2}T')
           OR (public.app_settings.value_json->>'expiresAt')::timestamptz <= NOW()
        RETURNING value_json`,
       [SETTING_KEY, JSON.stringify(lease), info.workerId],
@@ -283,13 +292,13 @@ export async function renewWorkerLease(info: {
   lastError?: string | null;
   safeMode?: boolean;
   ttlSeconds?: number;
-}): Promise<boolean> {
+}, deps?: { query?: typeof import('./db').query }): Promise<boolean> {
   const ttl = info.ttlSeconds || DEFAULT_TTL_SECONDS;
   const now = new Date();
   const expiresAt = new Date(now.getTime() + ttl * 1000).toISOString();
 
   try {
-    const { query } = await import('./db');
+    const query = deps?.query ?? (await import('./db')).query;
     const existing = await query<{ value_json: WorkerLeaseInfo }>(
       `SELECT value_json FROM public.app_settings WHERE key = $1`,
       [SETTING_KEY],
@@ -336,6 +345,7 @@ export async function renewWorkerLease(info: {
         WHERE key = $2
           AND value_json->>'workerId' = $3
           AND value_json->>'status' <> 'STOPPED'
+          AND COALESCE(value_json->>'expiresAt', '') ~ '^\\d{4}-\\d{2}-\\d{2}T'
           AND (value_json->>'expiresAt')::timestamptz > NOW()
         RETURNING value_json`,
       [JSON.stringify(updated), SETTING_KEY, info.workerId],

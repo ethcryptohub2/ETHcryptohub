@@ -30,6 +30,110 @@ export type QualityGateResult = {
   reasons: string[];
 };
 
+function asFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asBtcRegime(value: unknown): SignalQualityInput['btcRegime'] | null {
+  if (value === 'BULLISH' || value === 'BEARISH' || value === 'NEUTRAL' || value === 'UNAVAILABLE') {
+    return value;
+  }
+  return null;
+}
+
+/**
+ * Extracts optional technical indicator, target, and structure fields from a Standard
+ * or High-Risk candidate snapshot without altering explicit caller overrides.
+ */
+export function extractQualityEnrichment(
+  input: Omit<SignalQualityInput, 'approvedToday' | 'consecutiveLosses'> & { inputSnapshot?: unknown },
+): Partial<SignalQualityInput> {
+  const snap = asRecord(input.inputSnapshot);
+  if (!snap) return {};
+  const setup = asRecord(snap.setup);
+  const indicators = asRecord(snap.indicators);
+  const ema = asRecord(snap.ema);
+  const context = asRecord(snap.context);
+  const sr = asRecord(snap.supportResistance);
+  const supertrend = asRecord(snap.supertrend);
+
+  const inferredBtc = input.btcRegime === 'UNAVAILABLE'
+    ? (asBtcRegime(context?.btcDirection) ?? asBtcRegime(context?.btcRegime) ?? asBtcRegime(snap.btcRegime) ?? 'UNAVAILABLE')
+    : input.btcRegime;
+
+  const inferredSupertrend = input.supertrend === 'UNAVAILABLE'
+    ? ((supertrend?.direction === 'BULLISH' || supertrend?.direction === 'BEARISH')
+        ? supertrend.direction
+        : (context?.supertrend === 'BULLISH' || context?.supertrend === 'BEARISH')
+          ? context.supertrend
+          : 'UNAVAILABLE')
+    : input.supertrend;
+
+  return {
+    tp1: input.tp1 ?? asFiniteNumber(setup?.tp1 ?? snap.tp1),
+    tp2: input.tp2 ?? asFiniteNumber(setup?.tp2 ?? snap.tp2),
+    rsi: input.rsi ?? asFiniteNumber(indicators?.rsi14 ?? context?.rsi),
+    macdLine: input.macdLine ?? asFiniteNumber(indicators?.macdLine),
+    macdSignal: input.macdSignal ?? asFiniteNumber(indicators?.macdSignal),
+    macdHistogram: input.macdHistogram ?? asFiniteNumber(indicators?.macdHistogram),
+    adx: input.adx ?? asFiniteNumber(indicators?.adx14 ?? context?.adx),
+    vwap: input.vwap ?? asFiniteNumber(indicators?.rollingVwap20 ?? context?.vwap),
+    ema9: input.ema9 ?? asFiniteNumber(ema?.ema9 ?? context?.ema9),
+    ema20: input.ema20 ?? asFiniteNumber(ema?.ema20 ?? context?.ema20),
+    ema50: input.ema50 ?? asFiniteNumber(ema?.ema50),
+    ema200: input.ema200 ?? asFiniteNumber(ema?.ema200),
+    support: input.support ?? asFiniteNumber(sr?.support),
+    resistance: input.resistance ?? asFiniteNumber(sr?.resistance),
+    priceChangePercent24h: input.priceChangePercent24h ?? asFiniteNumber(snap.priceChangePercent24h),
+    btcRegime: inferredBtc,
+    supertrend: inferredSupertrend,
+  };
+}
+
+async function resolveFreshBtcRegimeFromSnapshots(
+  client: PoolClient,
+  timeframe: string,
+): Promise<SignalQualityInput['btcRegime']> {
+  const reg = await client.query<{ present: boolean }>(
+    `SELECT to_regclass('public.scanner_candidate_snapshots') IS NOT NULL AS present`,
+  );
+  if (!reg.rows[0]?.present) return 'UNAVAILABLE';
+  const snapRes = await client.query<{ candidate_json: Record<string, unknown> }>(
+    `SELECT candidate_json
+       FROM public.scanner_candidate_snapshots
+      WHERE exchange = 'BINANCE'
+        AND symbol = 'BTCUSDT'
+        AND scanned_at >= NOW() - INTERVAL '30 minutes'
+      ORDER BY CASE WHEN timeframe = $1 THEN 0 ELSE 1 END, scanned_at DESC
+      LIMIT 1`,
+    [timeframe],
+  );
+  const candidate = asRecord(snapRes.rows[0]?.candidate_json);
+  if (!candidate) return 'UNAVAILABLE';
+  const stDir = asRecord(candidate.supertrend)?.direction;
+  const emaDir = asRecord(candidate.ema)?.direction;
+  if (stDir === 'BULLISH' && emaDir === 'BULLISH') return 'BULLISH';
+  if (stDir === 'BEARISH' && emaDir === 'BEARISH') return 'BEARISH';
+  if (
+    (stDir === 'BULLISH' || stDir === 'BEARISH') &&
+    (emaDir === 'BULLISH' || emaDir === 'BEARISH' || emaDir === 'MIXED')
+  ) {
+    return 'NEUTRAL';
+  }
+  return 'UNAVAILABLE';
+}
+
 async function consecutiveLosses(client: PoolClient) {
   const result = await client.query<{ net_realized_pnl: string }>(
     `SELECT net_realized_pnl::text
@@ -117,9 +221,15 @@ export async function evaluateSharedSignalApproval(
     [input.signalKey],
   );
   const duplicateSignal = input.duplicate || Boolean(duplicateResult.rowCount);
+  const enriched = extractQualityEnrichment(input);
+  const resolvedBtcRegime = (enriched.btcRegime ?? input.btcRegime) === 'UNAVAILABLE' && settings.enabled
+    ? await resolveFreshBtcRegimeFromSnapshots(client, input.timeframe)
+    : (enriched.btcRegime ?? input.btcRegime);
   const qualityDecision = settings.enabled
     ? evaluateSignalQuality({
         ...input,
+        ...enriched,
+        btcRegime: resolvedBtcRegime,
         duplicate: duplicateSignal,
         approvedToday: counts.rows[0]?.approved ?? 0,
         consecutiveLosses: await consecutiveLosses(client),

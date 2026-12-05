@@ -7,7 +7,8 @@ import { parseHistoricalKlines, readHistoricalFunding } from './replay-scanner-a
 
 const MiB = 1024 * 1024;
 const symbols = ['BTCUSDT', 'ETHUSDT'];
-const intervals = { '5m': 300_000, '15m': 900_000 };
+const intervals = { '1m': 60_000, '5m': 300_000, '15m': 900_000 };
+const defaultIntervals = { '5m': 300_000, '15m': 900_000 };
 const months = ['2026-07', '2026-08', '2026-09'];
 const boundaries = ['2026-07-01T00:00:00Z', '2026-08-01T00:00:00Z', '2026-09-01T00:00:00Z', '2026-10-01T00:00:00Z'];
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -52,7 +53,7 @@ export function unpackArchiveCsv(zip, csvName) {
   const nameLength = zip.readUInt16LE(central + 28);
   const extraLength = zip.readUInt16LE(central + 30);
   const commentLength = zip.readUInt16LE(central + 32);
-  if ((flags & ~0x080e) !== 0 || ![0, 8].includes(method) || size < 1 || size > 16 * MiB ||
+  if ((flags & ~0x080e) !== 0 || ![0, 8].includes(method) || size < 1 || size > 32 * MiB ||
       compressedSize < 1 || compressedSize > central || zip.readUInt16LE(central + 34) !== 0 ||
       zip.readUInt32LE(central + 42) !== 0 || centralLength !== 46 + nameLength + extraLength + commentLength ||
       zip.toString('utf8', central + 46, central + 46 + nameLength) !== csvName) {
@@ -82,11 +83,11 @@ export function unpackArchiveCsv(zip, csvName) {
   return csv;
 }
 
-function checkedZip(source, filename) {
+function checkedZip(source, filename, maxZip = 8 * MiB) {
   const checksum = readLocalFile(path.join(source, `${filename}.CHECKSUM`), 512).toString('utf8').trim();
   const fields = /^([a-fA-F0-9]{64})[ \t]+\*?([A-Za-z0-9_.-]+)$/.exec(checksum);
   if (fields?.[2] !== filename) throw new Error(`Checksum must name ${filename}.`);
-  const zip = readLocalFile(path.join(source, filename), 8 * MiB);
+  const zip = readLocalFile(path.join(source, filename), maxZip);
   const sha256 = digest(zip);
   if (sha256 !== fields[1].toLowerCase()) throw new Error(`Archive checksum mismatch for ${filename}.`);
   return { zip, sha256 };
@@ -103,7 +104,10 @@ export function prepareScannerArchives(sourceDir, outputDir, evidencePath) {
     throw new Error('Place the eligibility evidence JSON beside the archives.');
   }
   const evidence = JSON.parse(readLocalFile(evidenceFile, 16 * 1024));
-  const { instruments, startingEquity, tradeNotional } = evidence;
+  const { instruments, startingEquity, tradeNotional, include1m } = evidence;
+  const activeIntervals = include1m === true ? intervals : defaultIntervals;
+  const maxAggregateZip = include1m === true ? 192 * MiB : 64 * MiB;
+  const maxAggregateCsv = include1m === true ? 256 * MiB : 64 * MiB;
   if (!Array.isArray(instruments) || instruments.length !== symbols.length ||
       !Number.isFinite(startingEquity) || !Number.isFinite(tradeNotional) || tradeNotional <= 0 ||
       tradeNotional * symbols.length > startingEquity) throw new Error('Invalid eligibility evidence or simulation inputs.');
@@ -119,16 +123,16 @@ export function prepareScannerArchives(sourceDir, outputDir, evidencePath) {
         typeof item.provenance !== 'string' || !item.provenance.trim() || item.provenance.length > 200) {
       throw new Error(`Complete dated eligibility evidence is required for ${symbol}.`);
     }
-    const files = Object.fromEntries(Object.entries(intervals).map(([timeframe, interval]) => [timeframe, months.map((month, index) => {
+    const files = Object.fromEntries(Object.entries(activeIntervals).map(([timeframe, interval]) => [timeframe, months.map((month, index) => {
       const base = `${symbol}-${timeframe}-${month}`;
       const archive = `${base}.zip`;
       const file = `${base}.csv`;
-      const { zip, sha256: archiveSha256 } = checkedZip(source, archive);
+      const { zip, sha256: archiveSha256 } = checkedZip(source, archive, timeframe === '1m' ? 32 * MiB : 8 * MiB);
       zipBytes += zip.length;
-      if (zipBytes > 64 * MiB) throw new Error('Archive aggregate exceeds its compressed file limit.');
+      if (zipBytes > maxAggregateZip) throw new Error('Archive aggregate exceeds its compressed file limit.');
       const csv = unpackArchiveCsv(zip, file);
       csvBytes += csv.length;
-      if (csvBytes > 64 * MiB) throw new Error('Archive aggregate exceeds its extracted file limit.');
+      if (csvBytes > maxAggregateCsv) throw new Error('Archive aggregate exceeds its extracted file limit.');
       const bars = parseHistoricalKlines(csv, interval);
       if (bars[0]?.openTime !== Date.parse(boundaries[index]) ||
           bars.at(-1)?.closeTime !== Date.parse(boundaries[index + 1]) - 1) {
@@ -155,7 +159,7 @@ export function prepareScannerArchives(sourceDir, outputDir, evidencePath) {
   for (const [name, contents] of outputFiles) writeFileSync(path.join(output, name), contents, { flag: 'wx' });
   const manifestPath = path.join(output, 'scanner-archive-manifest.json');
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
-  return { manifestPath, archives: symbols.length * months.length * Object.keys(intervals).length, zipBytes, csvBytes };
+  return { manifestPath, archives: symbols.length * months.length * Object.keys(activeIntervals).length, zipBytes, csvBytes };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

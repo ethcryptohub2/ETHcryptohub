@@ -60,7 +60,7 @@ export type Provider = {
 };
 
 type Usage = { period: string; requests: number; reservedCostMicros: number };
-type State = {
+export type GatewayProviderState = {
   failures: number; blockedUntil: number; inFlight: boolean; rateLimitedUntil: number;
   day?: Usage; month?: Usage;
 };
@@ -72,22 +72,25 @@ export function createAiGateway(
     now?: () => number;
     reserveDurable?: (provider: Provider, input: string) => Promise<boolean>;
     requireDurableBudget?: boolean;
+    sharedStates?: Map<string, GatewayProviderState>;
   },
 ) {
   const now = options.now ?? Date.now;
   const ordered = [...providers].sort((a, b) => a.priority - b.priority);
-  const states = new Map<string, State>();
+  const states = options.sharedStates ?? new Map<string, GatewayProviderState>();
+  const seenInGateway = new Set<string>();
   const identity = (provider: Provider): string =>
     provider.configurationId === undefined
       ? provider.id
       : `config:${provider.configurationId}`;
   for (const provider of ordered) {
+    const id = identity(provider);
     const limits = [provider.timeoutMs, provider.cooldownMs, provider.failuresBeforeOpen,
       provider.dailyRequestLimit, provider.dailyCostMicros, provider.monthlyCostMicros, provider.requestCostMicros];
     if ((provider.configurationId !== undefined &&
          (!Number.isSafeInteger(provider.configurationId) ||
           provider.configurationId < 1)) ||
-        states.has(identity(provider)) ||
+        seenInGateway.has(id) ||
         !provider.model.trim() || !Number.isFinite(provider.priority) ||
         limits.some((value) => !Number.isSafeInteger(value) || value < 0) ||
         (provider.requestCostMicros === 0 &&
@@ -95,10 +98,13 @@ export function createAiGateway(
         provider.timeoutMs === 0 || provider.timeoutMs > 60_000 || provider.failuresBeforeOpen === 0) {
       throw new Error('Invalid AI provider configuration.');
     }
-    states.set(identity(provider), { failures: 0, blockedUntil: 0, inFlight: false, rateLimitedUntil: 0 });
+    seenInGateway.add(id);
+    if (!states.has(id)) {
+      states.set(id, { failures: 0, blockedUntil: 0, inFlight: false, rateLimitedUntil: 0 });
+    }
   }
 
-  function reserve(provider: Provider, state: State, timestamp: number) {
+  function reserve(provider: Provider, state: GatewayProviderState, timestamp: number) {
     const iso = new Date(timestamp).toISOString();
     const day = iso.slice(0, 10);
     const month = iso.slice(0, 7);
@@ -113,6 +119,15 @@ export function createAiGateway(
       usage.reservedCostMicros += cost;
     }
     return true;
+  }
+
+  function releaseReservation(provider: Provider, state: GatewayProviderState) {
+    const cost = provider.requestCostMicros;
+    for (const usage of [state.day, state.month]) {
+      if (!usage) continue;
+      if (usage.requests > 0) usage.requests--;
+      usage.reservedCostMicros = Math.max(0, usage.reservedCostMicros - cost);
+    }
   }
 
   async function analyze<T>(input: string, validate: (response: unknown) => T) {
@@ -141,6 +156,7 @@ export function createAiGateway(
           admitted = false;
         }
         if (!admitted || !options.enabled()) {
+          releaseReservation(provider, state);
           state.inFlight = false;
           if (!options.enabled()) {
             return { status: 'DISABLED' as const, attempts };
@@ -178,6 +194,7 @@ export function createAiGateway(
         }
         state.failures = 0;
         state.blockedUntil = 0;
+        state.rateLimitedUntil = 0;
         return {
           status: 'OK' as const,
           provider: provider.id,
@@ -202,9 +219,12 @@ export function createAiGateway(
           return { status: 'UNAVAILABLE' as const, attempts };
         }
         if (failure.kind === 'RATE_LIMIT') {
-          state.rateLimitedUntil = Math.min(
-            Number.MAX_SAFE_INTEGER,
-            failedAt + Math.max(delay, provider.cooldownMs),
+          state.rateLimitedUntil = Math.max(
+            state.rateLimitedUntil,
+            Math.min(
+              Number.MAX_SAFE_INTEGER,
+              failedAt + Math.max(delay, provider.cooldownMs),
+            ),
           );
         } else if (failure.kind === 'CREDITS_EXHAUSTED' ||
                    failure.kind === 'QUOTA_EXCEEDED' ||
@@ -212,15 +232,25 @@ export function createAiGateway(
                    failure.kind === 'ACCESS_DENIED' ||
                    failure.kind === 'REGIONAL_RESTRICTION' ||
                    failure.kind === 'MODEL_ACCESS') {
-          state.blockedUntil = Math.min(
-            Number.MAX_SAFE_INTEGER,
-            failedAt + Math.max(delay, provider.cooldownMs),
+          state.blockedUntil = Math.max(
+            state.blockedUntil,
+            Math.min(
+              Number.MAX_SAFE_INTEGER,
+              failedAt + Math.max(delay, provider.cooldownMs),
+            ),
           );
         }
         if (state.failures >= provider.failuresBeforeOpen) {
-          state.blockedUntil = Math.min(
-            Number.MAX_SAFE_INTEGER,
-            failedAt + provider.cooldownMs,
+          const exponent = Math.min(10, state.failures - provider.failuresBeforeOpen);
+          const backoffMs = exponent === 0
+            ? provider.cooldownMs
+            : Math.min(15 * 60_000, provider.cooldownMs * 2 ** exponent);
+          state.blockedUntil = Math.max(
+            state.blockedUntil,
+            Math.min(
+              Number.MAX_SAFE_INTEGER,
+              failedAt + backoffMs,
+            ),
           );
         }
       } finally {

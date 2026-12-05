@@ -178,7 +178,8 @@ export async function runSignalScan(
   let symbols: string[];
   let cursorInfo = { offset: 0, cycleCount: 1, lastScannedAt: null as string | null, totalBatches: 1, batchIndex: 1, cycleId: 'MANUAL-BATCH' };
   if (options.symbols && options.symbols.length > 0) {
-    symbols = options.symbols.filter((s) => enabledSymbols.includes(s));
+    const enabledSet = new Set(enabledSymbols);
+    symbols = Array.from(new Set(options.symbols.filter((s) => enabledSet.has(s))));
   } else {
     // Complete dynamic universe: evaluate all 520+ enabled USDT perpetual contracts across dynamic batches without volume pre-truncation
     const pool = enabledSymbols;
@@ -226,6 +227,8 @@ export async function runSignalScan(
     momentumConflict: 0,
     supertrendConflict: 0,
     pivotProximity: 0,
+    stale: 0,
+    volatilityOrChop: 0,
     dataUnavailable: 0,
     other: 0,
   };
@@ -233,6 +236,10 @@ export async function runSignalScan(
     if (c.status === 'READY' && c.setup) continue;
     if (c.status === 'DATA_UNAVAILABLE') {
       rejectionBreakdown.dataUnavailable++;
+      continue;
+    }
+    if (c.status === 'STALE') {
+      rejectionBreakdown.stale++;
       continue;
     }
     if ((c.score?.value ?? 0) < settings.minimumSetupScore) {
@@ -254,6 +261,10 @@ export async function runSignalScan(
     }
     if (text.includes('pivot')) {
       rejectionBreakdown.pivotProximity++;
+      classified = true;
+    }
+    if (text.includes('adx') || text.includes('vwap') || text.includes('atr')) {
+      rejectionBreakdown.volatilityOrChop++;
       classified = true;
     }
     if (text.includes('rsi') || text.includes('macd') || text.includes('momentum')) {
@@ -353,6 +364,8 @@ export async function runCompleteScannerCycle(
     momentumConflict: 0,
     supertrendConflict: 0,
     pivotProximity: 0,
+    stale: 0,
+    volatilityOrChop: 0,
     dataUnavailable: 0,
     other: 0,
   };
@@ -384,15 +397,23 @@ export async function runCompleteScannerCycle(
     }
   }
 
-  if (retrySymbols.length > 0) {
+  for (let retryIdx = 0; retryIdx < retrySymbols.length; retryIdx += batchSize) {
+    const retryBatch = retrySymbols.slice(retryIdx, retryIdx + batchSize);
     try {
       const retryResult = await runSignalScan(timeframeOverride, {
         ...options,
-        symbols: retrySymbols.slice(0, 35),
+        symbols: retryBatch,
       });
+      batchResults.push(retryResult);
       retryResult.rows.forEach((r) => scannedUniqueSymbols.add(r.symbol));
       totalQualified += retryResult.qualifiedCount;
       totalCreatedSignals += retryResult.newSignals;
+      totalDeduplicated += retryResult.deduplicatedSignals;
+      for (const [key, val] of Object.entries(retryResult.rejections)) {
+        if (key in aggregatedRejections) {
+          aggregatedRejections[key as keyof typeof aggregatedRejections] += val;
+        }
+      }
     } catch {
       // Retry attempted
     }

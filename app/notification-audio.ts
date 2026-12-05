@@ -272,6 +272,16 @@ export async function playAlarm(
     );
   } catch {}
 
+  if (ringtone !== 'custom-mp3') {
+    try {
+      await playSynthesizedAlarm(volume, ringtone);
+      return { success: true, mode: 'synthesizer' };
+    } catch (error) {
+      console.warn(`Synthesized alarm playback for ${ringtone} failed:`, error);
+      return { success: false, mode: 'blocked' };
+    }
+  }
+
   // Determine MP3 path: signal uses alarm_tone.mp3, execution uses alarm.mp3
   const mp3Path = type === 'execution' ? EXECUTION_AUDIO_PATH : SIGNAL_AUDIO_PATH;
 
@@ -301,8 +311,8 @@ export async function playAlarm(
 }
 
 // Backwards compatibility alias: plays the given signal sound file
-export async function playSignalAlarm(volume = 0.8, _ringtone?: AlertRingtone) {
-  return playAlarm('signal', { volume });
+export async function playSignalAlarm(volume = 0.8, ringtone?: AlertRingtone) {
+  return playAlarm('signal', { volume, ringtone });
 }
 
 export function isWithinClientQuietHours(

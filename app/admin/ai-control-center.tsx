@@ -295,8 +295,15 @@ function statusDot(provider: Provider): { color: string; bg: string; label: stri
       return { color: '#ef4444', bg: 'rgba(239,68,68,0.14)', label: 'Failed' };
     case 'QUOTA_EXHAUSTED':
       return { color: '#dc2626', bg: 'rgba(220,38,38,0.14)', label: 'Quota Exhausted' };
-    case 'COOLDOWN':
-      return { color: '#d97706', bg: 'rgba(245,158,11,0.18)', label: 'Cooldown' };
+    case 'COOLDOWN': {
+      const remMs = provider.cooldownRemainingMs ?? 0;
+      const remLabel = remMs >= 60_000
+        ? `Cooldown (${Math.ceil(remMs / 60_000)}m)`
+        : remMs > 0
+          ? `Cooldown (${Math.ceil(remMs / 1000)}s)`
+          : 'Cooldown';
+      return { color: '#d97706', bg: 'rgba(245,158,11,0.18)', label: remLabel };
+    }
   }
 }
 
@@ -565,10 +572,12 @@ function ProviderForm({ initial, onSave, onCancel, saving, paidCallsAuthorized, 
                 {filteredModels.map((model) => {
                   const subscriptionIncluded = model.billing?.subscriptionCoverage === 'INCLUDED';
                   const paidCapOk = form.monthlyCostLimitUsd > 0 && paidCallsAuthorized;
+                  const freeVerifiedForUi =
+                    form.providerType === 'OLLAMA' || (form.isFreeTier && freeUseAuthorized);
                   const freeOk =
                     form.monthlyCostLimitUsd === 0 &&
-                    (model.costStatus === 'FREE' ||
-                      (subscriptionIncluded && form.isFreeTier && freeUseAuthorized));
+                    freeVerifiedForUi &&
+                    (model.costStatus === 'FREE' || subscriptionIncluded);
                   const executable = !model.deprecated && (paidCapOk || freeOk);
                   const statusLabel = model.billing?.subscriptionCoverage === 'UNKNOWN'
                     ? `${model.billing.paygEnabled === true ? 'PAYG enabled' : model.billing.paygEnabled === false ? 'PAYG disabled' : 'PAYG status unknown'}; sub unverified`
@@ -577,7 +586,9 @@ function ProviderForm({ initial, onSave, onCancel, saving, paidCallsAuthorized, 
                     ? ' — deprecated'
                     : form.monthlyCostLimitUsd > 0 && !paidCallsAuthorized
                       ? ' — paid calls unauthorized on server'
-                      : ' — blocked under $0 spend cap';
+                      : form.monthlyCostLimitUsd === 0 && !freeVerifiedForUi
+                        ? ' — requires owner-verified free eligibility & server free-use authorization'
+                        : ' — blocked under $0 spend cap';
                   return (
                     <option
                       key={model.id}

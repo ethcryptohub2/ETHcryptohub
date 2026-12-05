@@ -94,18 +94,25 @@ test('assertDemoSafety rejects real-money LIVE and unknown environments', () => 
   assert.doesNotThrow(() => assertDemoSafety('TESTNET'));
 });
 
-test('acquireWorkerLock prevents duplicate process execution', async () => {
-  const lock1 = await acquireWorkerLock(TEST_DIR, 1234);
+test('acquireWorkerLock prevents duplicate process execution and recovers stale locks from dead PIDs', async () => {
+  const lock1 = await acquireWorkerLock(TEST_DIR, process.pid);
   assert.ok(lock1);
 
   await assert.rejects(
-    async () => acquireWorkerLock(TEST_DIR, 5678),
+    async () => acquireWorkerLock(TEST_DIR, process.pid + 1),
     /Another demo trading worker instance is already running/,
   );
 
   await lock1.release();
 
-  const lock2 = await acquireWorkerLock(TEST_DIR, 5678);
+  // Simulate a crashed previous worker whose PID is no longer running
+  const os = await import('node:os');
+  await fs.writeFile(
+    path.join(TEST_DIR, 'worker.lock'),
+    JSON.stringify({ pid: 99999999, hostname: os.hostname(), acquiredAt: new Date(Date.now() - 60_000).toISOString() }),
+  );
+
+  const lock2 = await acquireWorkerLock(TEST_DIR, process.pid);
   assert.ok(lock2);
   await lock2.release();
 });
@@ -448,4 +455,86 @@ test('worker-health API and acquireDbLease reject hardcoded fallback secrets', a
     if (savedAppUrl === undefined) delete process.env.APP_URL;
     else process.env.APP_URL = savedAppUrl;
   }
+});
+
+test('runWorkerLoop handles SIGTERM mid-tick gracefully without false lease-loss crash', async () => {
+  const leaseTransport = createMockLeaseTransport();
+  let tickCompleted = false;
+
+  await runWorkerLoop({
+    storageDir: TEST_DIR,
+    environment: 'DEMO',
+    workerId: 'worker-test-sigterm-midtick',
+    safeMode: true,
+    requireDbLease: true,
+    tickIntervalMs: 5000,
+    maxTicks: 5,
+    leaseTransport,
+    dependencies: {
+      runSignalScan: async () => {
+        process.emit('SIGTERM');
+        await new Promise((r) => setTimeout(r, 20));
+        tickCompleted = true;
+        return {
+          scannedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          durationMs: 20,
+          batchSize: 10,
+          cursor: 10,
+          batchIndex: 1,
+          totalBatches: 1,
+          cycleId: 'CYCLE-SIGTERM',
+          candidates: 10,
+          qualifiedCount: 0,
+          newSignals: 0,
+        };
+      },
+      tradingExecution: {
+        inspectDemoProtectionStatus: async () => ({ openCount: 0, protectionFailures: 0, executedTotal: 0 }),
+      },
+    },
+  });
+
+  assert.equal(tickCompleted, true);
+  assert.equal(leaseTransport.state.releaseCalls, 1);
+  const hb = JSON.parse(await fs.readFile(path.join(TEST_DIR, 'worker-heartbeat.json'), 'utf8'));
+  assert.equal(hb.status, 'STOPPED');
+  assert.equal(hb.reason, 'Signal SIGTERM');
+});
+
+test('worker-lease SQL guards malformed expiresAt and preserves acquiredAt on same-worker re-acquire', async () => {
+  const queries = [];
+  const { acquireWorkerLease, renewWorkerLease } = await import('../lib/worker-lease.ts');
+  const mockQuery = async (sql, params) => {
+    queries.push({ sql, params });
+    if (sql.startsWith('SELECT')) {
+      return {
+        rows: [{
+          value_json: {
+            workerId: 'w1',
+            status: 'ACTIVE',
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            acquiredAt: '2026-12-05T00:00:00.000Z',
+          },
+        }],
+        rowCount: 1,
+      };
+    }
+    return { rows: [{ value_json: { workerId: 'w1', status: 'ACTIVE' } }], rowCount: 1 };
+  };
+
+  const acq = await acquireWorkerLease(
+    { workerId: 'w1', hostname: 'h', pid: 3, version: '2.0.0' },
+    { query: mockQuery },
+  );
+  assert.equal(acq.ok, true);
+  assert.match(queries[0].sql, /jsonb_set\(EXCLUDED\.value_json, '\{acquiredAt\}'/);
+  assert.match(queries[0].sql, /~ '\^\\d\{4\}-\\d\{2\}-\\d\{2\}T'/);
+
+  const ren = await renewWorkerLease(
+    { workerId: 'w1', tickCount: 2 },
+    { query: mockQuery },
+  );
+  assert.equal(ren, true);
+  assert.match(queries[2].sql, /~ '\^\\d\{4\}-\\d\{2\}-\\d\{2\}T'/);
 });

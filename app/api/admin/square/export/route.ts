@@ -39,10 +39,10 @@ export async function GET(request: NextRequest) {
     add((i) => `h.created_at >= $${i}::DATE`, params.get('from'));
     add((i) => `h.created_at < ($${i}::DATE + INTERVAL '1 day')`, params.get('to'));
     const result = await query(
-      `SELECT e.signal_id::TEXT AS signal_id,e.event_type,s.symbol,s.scanner_type,s.side,
+      `SELECT e.signal_id::TEXT AS signal_id,e.event_type,s.symbol,s.scanner_type AS strategy,s.side,
               s.entry_price::TEXT AS entry_price,s.tp1::TEXT AS tp1,s.tp2::TEXT AS tp2,
               s.tp3::TEXT AS tp3,s.initial_stop::TEXT AS stop_loss,h.status,h.post_id,h.public_url,
-              h.latency_ms,h.error_code,h.error_reason,h.created_at,h.content_snapshot,h.chart_url
+              h.latency_ms,h.error_code,h.error_reason,h.created_at,h.content_snapshot AS content,h.chart_url
          FROM public.square_post_history h
          JOIN public.square_signal_events e ON e.id=h.signal_event_id
          JOIN public.market_signals s ON s.id=e.signal_id

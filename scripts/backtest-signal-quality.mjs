@@ -110,6 +110,8 @@ function mappedInput(row, approvedToday, consecutiveLosses) {
     evaluatedAtMs: timestampMs(row.generated_at),
     entryPrice,
     stopLoss: finiteNumber(row.initial_stop),
+    tp1: finiteNumber(row.tp1),
+    tp2: finiteNumber(row.tp2),
     tp3: finiteNumber(row.tp3),
     setupScore: finiteNumber(row.setup_score),
     quoteVolume24h: finiteNumber(row.quote_volume),
@@ -119,6 +121,19 @@ function mappedInput(row, approvedToday, consecutiveLosses) {
     emaDirection: direction(emaDirection),
     btcRegime: direction(row.btc_regime, true),
     structureAligned: resolveStructureAlignment(row),
+    rsi: finiteNumber(row.rsi14),
+    macdLine: finiteNumber(row.macd_line),
+    macdSignal: finiteNumber(row.macd_signal),
+    macdHistogram: finiteNumber(row.macd_histogram),
+    adx: finiteNumber(row.adx14),
+    vwap: finiteNumber(row.vwap),
+    ema9,
+    ema20,
+    ema50: finiteNumber(row.ema50),
+    ema200: finiteNumber(row.ema200),
+    support: finiteNumber(row.support_lvl),
+    resistance: finiteNumber(row.resistance_lvl),
+    priceChangePercent24h: finiteNumber(row.price_change_pct),
     duplicate: false,
     approvedToday,
     consecutiveLosses,
@@ -127,14 +142,24 @@ function mappedInput(row, approvedToday, consecutiveLosses) {
 
 async function main() {
   const result = await query(`SELECT s.id::text, s.scanner_type, s.symbol, s.side, s.timeframe,
-      s.generated_at, s.status, s.setup_score, s.entry_price::text, s.initial_stop::text, s.tp3::text,
+      s.generated_at, s.status, s.setup_score, s.entry_price::text, s.initial_stop::text,
+      s.tp1::text, s.tp2::text, s.tp3::text,
       s.last_candle_close_at, snapshot.captured_at AS snapshot_captured_at,
       snapshot.market_structure_snapshot->>'source' AS structure_source,
       snapshot.market_structure_snapshot->>'support' AS support_lvl,
       snapshot.market_structure_snapshot->>'resistance' AS resistance_lvl,
       snapshot.market_structure_snapshot->>'observedAt' AS structure_observed_at,
-      COALESCE(snapshot.indicator_snapshot->>'ema9', snapshot.indicator_snapshot->'context'->>'ema9', s.research_snapshot->>'ema9', s.research_snapshot->'context'->>'ema9') AS ema9,
-      COALESCE(snapshot.indicator_snapshot->>'ema20', snapshot.indicator_snapshot->'context'->>'ema20', s.research_snapshot->>'ema20', s.research_snapshot->'context'->>'ema20') AS ema20,
+      COALESCE(snapshot.indicator_snapshot->>'ema9', snapshot.indicator_snapshot->'ema'->>'ema9', snapshot.indicator_snapshot->'context'->>'ema9', s.research_snapshot->>'ema9', s.research_snapshot->'context'->>'ema9') AS ema9,
+      COALESCE(snapshot.indicator_snapshot->>'ema20', snapshot.indicator_snapshot->'ema'->>'ema20', snapshot.indicator_snapshot->'context'->>'ema20', s.research_snapshot->>'ema20', s.research_snapshot->'context'->>'ema20') AS ema20,
+      COALESCE(snapshot.indicator_snapshot->'ema'->>'ema50', s.research_snapshot->'ema'->>'ema50') AS ema50,
+      COALESCE(snapshot.indicator_snapshot->'ema'->>'ema200', s.research_snapshot->'ema'->>'ema200') AS ema200,
+      COALESCE(snapshot.indicator_snapshot->'indicators'->>'rsi14', snapshot.indicator_snapshot->'context'->>'rsi', s.research_snapshot->'context'->>'rsi') AS rsi14,
+      COALESCE(snapshot.indicator_snapshot->'indicators'->>'macdLine', s.research_snapshot->'indicators'->>'macdLine') AS macd_line,
+      COALESCE(snapshot.indicator_snapshot->'indicators'->>'macdSignal', s.research_snapshot->'indicators'->>'macdSignal') AS macd_signal,
+      COALESCE(snapshot.indicator_snapshot->'indicators'->>'macdHistogram', s.research_snapshot->'indicators'->>'macdHistogram') AS macd_histogram,
+      COALESCE(snapshot.indicator_snapshot->'indicators'->>'adx14', snapshot.indicator_snapshot->'context'->>'adx', s.research_snapshot->'context'->>'adx') AS adx14,
+      COALESCE(snapshot.indicator_snapshot->'indicators'->>'rollingVwap20', snapshot.indicator_snapshot->'context'->>'vwap', s.research_snapshot->'context'->>'vwap') AS vwap,
+      COALESCE(snapshot.indicator_snapshot->>'priceChangePercent24h', s.research_snapshot->>'priceChangePercent24h') AS price_change_pct,
       COALESCE(snapshot.indicator_snapshot->'ema'->>'direction', snapshot.indicator_snapshot->'context'->>'emaDirection', s.research_snapshot->'ema'->>'direction', s.research_snapshot->'context'->>'emaDirection') AS ema_dir,
       COALESCE((snapshot.indicator_snapshot->'context'->>'structureAligned')::boolean, (s.research_snapshot->'context'->>'structureAligned')::boolean) AS structure_aligned,
       COALESCE(snapshot.indicator_snapshot->>'quoteVolume24h', s.research_snapshot->>'quoteVolume24h', snapshot.volume_snapshot->>'quoteVolume24h') AS quote_volume,
@@ -235,17 +260,44 @@ async function main() {
       },
     }];
   }));
+  const trainEnd = Math.floor(rows.length * 0.5);
+  const valEnd = Math.floor(rows.length * 0.75);
+  const trainValidationHoldout = {
+    train: {
+      baseline: metrics(normalized.slice(0, trainEnd)),
+      proposed: metrics(normalized.slice(0, trainEnd).filter((row) => approvedIds.has(row.id))),
+    },
+    validation: {
+      baseline: metrics(normalized.slice(trainEnd, valEnd)),
+      proposed: metrics(normalized.slice(trainEnd, valEnd).filter((row) => approvedIds.has(row.id))),
+    },
+    holdout: {
+      baseline: metrics(normalized.slice(valEnd)),
+      proposed: metrics(normalized.slice(valEnd).filter((row) => approvedIds.has(row.id))),
+    },
+  };
+  const regimeBreakdown = Object.fromEntries(
+    ['BULLISH', 'BEARISH', 'NEUTRAL', 'UNAVAILABLE'].map((regime) => {
+      const subset = normalized.filter((row) => direction(row.btc_regime, true) === regime);
+      return [regime, {
+        baseline: metrics(subset),
+        proposed: metrics(subset.filter((row) => approvedIds.has(row.id))),
+      }];
+    }),
+  );
   const formatCounts = (counts) => Object.fromEntries([...counts.entries()].sort(([a], [b]) => a.localeCompare(b)));
 
   const report = {
     generatedAt: new Date().toISOString(),
-    methodology: 'Fixed policy; chronological 30% warmup followed by five equal, non-overlapping forward test folds. Decisions use only signal-time snapshots and prior approved closed outcomes; daily caps reset at UTC day boundaries while the loss breaker persists across days.',
-    caveats: ['Historical MFE/MAE is unavailable.', 'Missing net P&L is excluded from financial metrics.', 'Results do not authorize customer enforcement.'],
-    policy: { minimumScore: 85, minimumRiskReward: 2, maximumApprovedDaily: 5, maximumConsecutiveLosses: 2 },
+    methodology: 'Fixed policy; chronological 30% warmup followed by five equal, non-overlapping forward test folds plus 50/25/25 train/validation/holdout split. Decisions use only signal-time snapshots and prior approved closed outcomes; daily caps reset at UTC day boundaries while the loss breaker persists across days.',
+    caveats: ['Historical MFE/MAE is unavailable from signal rows alone.', 'Missing net P&L is excluded from financial metrics.', 'Results do not authorize customer enforcement.'],
+    policy: { minimumScore: 85, minimumRiskReward: 2, maximumApprovedDaily: 5, maximumConsecutiveLosses: 2, minimumQuoteVolume: 10_000_000 },
     completeHistory: metrics(normalized),
     completeHistoryProposed: metrics(approved),
     outOfSampleBaseline: metrics(testRows),
     outOfSampleProposed: metrics(testRows.filter((row) => approvedIds.has(row.id))),
+    trainValidationHoldout,
+    regimeBreakdown,
     folds,
     verifiedTradeHorizonBaseline: metrics(verifiedOos),
     verifiedTradeHorizonProposed: metrics(verifiedOos.filter((row) => approvedIds.has(row.id))),

@@ -2,20 +2,42 @@ import { BinanceMarketScannerService, parseCandles } from '../smartexit/apps/api
 import type { FuturesMarketSnapshot } from '../smartexit/apps/api/src/services/binance-futures-markets';
 import { analyzeHighRiskScalpingSetup } from './high-risk-scalping';
 import type { HighRiskScalpingSettings } from './high-risk-scalping-types';
+import { evaluateSignalQuality } from './signal-quality-supervisor';
+
+export type HistoricalBtcContext = {
+  observedAt: number;
+  changePercent: number;
+  regime?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE';
+};
 
 type HistoricalInput = {
   asOf: number;
   eligibleAt: number;
   eligibleUntil: number | null;
+  provenance?: string;
+  allowSyntheticDiagnostic?: boolean;
   market: FuturesMarketSnapshot;
   candles: readonly unknown[];
   minimumStandardScore: number;
   highRiskSettings: HighRiskScalpingSettings;
-} & ({ strategy: 'STANDARD'; timeframe: '15m' } |
-  { strategy: 'HIGH_RISK'; timeframe: '5m'; btcContext: { observedAt: number; changePercent: number } });
+  btcContext?: HistoricalBtcContext;
+} & (
+  | { strategy: 'STANDARD'; timeframe: '15m' }
+  | { strategy: 'HIGH_RISK'; timeframe: '5m'; btcContext: HistoricalBtcContext }
+  | { strategy: 'A2_PULLBACK'; timeframe: '15m' | '5m'; baseStrategy?: 'STANDARD' | 'HIGH_RISK'; pullbackFraction?: number }
+);
+
+export function isSyntheticSource(source: string | undefined, provenance: string | undefined): boolean {
+  const combined = `${source ?? ''} ${provenance ?? ''}`.toLowerCase();
+  return combined.includes('synthetic') || combined.includes('pseudo-random') || combined.includes('mock');
+}
 
 export async function qualifyHistoricalSignal(input: HistoricalInput) {
   const { asOf, eligibleAt, eligibleUntil, market, timeframe } = input;
+  const synthetic = isSyntheticSource(market.source, input.provenance);
+  if (synthetic && input.allowSyntheticDiagnostic !== true) {
+    throw new RangeError('Synthetic market data cannot be qualified for genuine performance claims.');
+  }
   const size = timeframe === '15m' ? 900_000 : 300_000;
   const observedAt = Date.parse(market.updatedAt);
   const instrument = market.symbols[0];
@@ -42,19 +64,34 @@ export async function qualifyHistoricalSignal(input: HistoricalInput) {
     throw new RangeError('Historical qualification requires contiguous and fully closed candles.');
   }
 
-  if (input.strategy === 'HIGH_RISK') {
-    const { btcContext, highRiskSettings } = input;
-    if (!Number.isSafeInteger(btcContext.observedAt) || btcContext.observedAt < 0 || btcContext.observedAt > asOf ||
-        asOf - btcContext.observedAt > size || !Number.isFinite(btcContext.changePercent)) {
+  let btcRegime: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE' = 'UNAVAILABLE';
+  if (input.btcContext) {
+    const { observedAt: btcObservedAt, changePercent, regime } = input.btcContext;
+    if (!Number.isSafeInteger(btcObservedAt) || btcObservedAt < 0 || btcObservedAt > asOf ||
+        asOf - btcObservedAt > size || !Number.isFinite(changePercent)) {
       throw new RangeError('Point-in-time BTC context is invalid or unavailable.');
     }
-    const btcDirection = btcContext.changePercent > 0.2 ? 'BULLISH' : btcContext.changePercent < -0.2 ? 'BEARISH' : 'NEUTRAL';
-    const setup = highRiskSettings.enabled && highRiskSettings.enabledTimeframes.includes('5m') &&
+    btcRegime = regime ?? (changePercent > 0.2 ? 'BULLISH' : changePercent < -0.2 ? 'BEARISH' : 'NEUTRAL');
+  }
+
+  const effectiveStrategy = input.strategy === 'A2_PULLBACK'
+    ? (input.baseStrategy ?? (timeframe === '5m' ? 'HIGH_RISK' : 'STANDARD'))
+    : input.strategy;
+
+  if (effectiveStrategy === 'HIGH_RISK') {
+    const { highRiskSettings } = input;
+    const btcDirection = btcRegime === 'UNAVAILABLE' ? 'NEUTRAL' : btcRegime;
+    const setup = highRiskSettings.enabled && highRiskSettings.enabledTimeframes.includes(timeframe) &&
       instrument.quoteVolume24h >= highRiskSettings.minimumQuoteVolume
       ? analyzeHighRiskScalpingSetup({ symbol: instrument.symbol, timeframe, candles: closed,
         price: instrument.lastPrice, quoteVolume24h: instrument.quoteVolume24h,
         btcDirection, settings: highRiskSettings, now: asOf }) : null;
-    return { strategy: input.strategy, setup };
+
+    if (input.strategy === 'A2_PULLBACK') {
+      const a2Plan = setup ? buildA2PlanFromSetup(instrument.symbol, timeframe, 'HIGH_RISK', asOf, size, setup.side, setup.entryPrice, setup.stop, setup.tp1, setup.tp2, setup.tp3 ?? setup.tp2, input.pullbackFraction ?? 0.33) : null;
+      return { strategy: input.strategy, validForMarketPerformanceClaims: !synthetic, setup, a2Plan, btcRegime };
+    }
+    return { strategy: input.strategy, validForMarketPerformanceClaims: !synthetic, setup, btcRegime };
   }
 
   const scanner = new BinanceMarketScannerService({ list: async () => market }, async request => {
@@ -67,5 +104,103 @@ export async function qualifyHistoricalSignal(input: HistoricalInput) {
     quoteAsset: 'USDT', timeframe, symbols: [instrument.symbol], minimumVolume: 10_000_000,
     limit: 1, atrPeriod: 10, multiplier: 3, maxAgeSeconds: size / 1000, minimumScore: input.minimumStandardScore,
   });
-  return { strategy: input.strategy, candidate: result.candidates[0] ?? null };
+  const candidate = result.candidates[0] ?? null;
+  const shadowQuality = candidate && candidate.status === 'READY' && candidate.setup && candidate.side !== 'WAIT'
+    ? evaluateSignalQuality({
+        scannerType: 'STANDARD',
+        symbol: candidate.symbol,
+        side: candidate.side,
+        timeframe: candidate.timeframe,
+        generatedAtMs: asOf - 1,
+        evaluatedAtMs: asOf,
+        entryPrice: candidate.setup.entryPrice,
+        stopLoss: candidate.setup.initialStop,
+        tp1: candidate.setup.tp1,
+        tp2: candidate.setup.tp2,
+        tp3: candidate.setup.tp3,
+        setupScore: candidate.score.value,
+        quoteVolume24h: candidate.quoteVolume24h,
+        relativeVolume: candidate.relativeVolume,
+        atr: candidate.supertrend.atr,
+        supertrend: candidate.supertrend.direction,
+        emaDirection: candidate.ema.direction,
+        btcRegime,
+        structureAligned: candidate.supportResistance.support !== null && candidate.supportResistance.resistance !== null
+          ? candidate.supportResistance.support < candidate.setup.entryPrice &&
+            candidate.supportResistance.resistance > candidate.setup.entryPrice
+          : true,
+        rsi: candidate.indicators.rsi14,
+        macdLine: candidate.indicators.macdLine,
+        macdSignal: candidate.indicators.macdSignal,
+        macdHistogram: candidate.indicators.macdHistogram,
+        adx: candidate.indicators.adx14,
+        vwap: candidate.indicators.rollingVwap20,
+        ema9: candidate.ema.ema9,
+        ema20: candidate.ema.ema20,
+        ema50: candidate.ema.ema50,
+        ema200: candidate.ema.ema200,
+        support: candidate.supportResistance.support,
+        resistance: candidate.supportResistance.resistance,
+        priceChangePercent24h: candidate.priceChangePercent24h,
+        duplicate: false,
+        approvedToday: 0,
+        consecutiveLosses: 0,
+      })
+    : null;
+
+  if (input.strategy === 'A2_PULLBACK') {
+    const a2Plan = candidate && candidate.status === 'READY' && candidate.setup && candidate.side !== 'WAIT'
+      ? buildA2PlanFromSetup(
+          candidate.symbol,
+          timeframe,
+          'STANDARD',
+          asOf,
+          size,
+          candidate.side,
+          candidate.setup.entryPrice,
+          candidate.setup.initialStop,
+          candidate.setup.tp1,
+          candidate.setup.tp2,
+          candidate.setup.tp3,
+          input.pullbackFraction ?? 0.33,
+        )
+      : null;
+    return { strategy: input.strategy, validForMarketPerformanceClaims: !synthetic, candidate, a2Plan, shadowQuality, btcRegime };
+  }
+  return { strategy: input.strategy, validForMarketPerformanceClaims: !synthetic, candidate, shadowQuality, btcRegime };
+}
+
+function buildA2PlanFromSetup(
+  symbol: string,
+  timeframe: '5m' | '15m',
+  strategy: 'STANDARD' | 'HIGH_RISK',
+  generatedAt: number,
+  timeframeMs: number,
+  side: 'LONG' | 'SHORT',
+  entryRef: number,
+  stop: number,
+  tp1: number,
+  tp2: number,
+  tp3: number,
+  pullbackFraction: number,
+) {
+  const direction = side === 'LONG' ? 1 : -1;
+  const risk = direction * (entryRef - stop);
+  if (risk <= 0) return null;
+  const limitPrice = entryRef - direction * pullbackFraction * risk;
+  if (limitPrice <= 0 || direction * (limitPrice - stop) <= 0) return null;
+  return {
+    id: `A2_PULLBACK:${strategy}:${symbol}:${timeframe}:${generatedAt}`,
+    strategy,
+    side,
+    generatedAt,
+    timeframeMs,
+    entryRef,
+    limitPrice,
+    stop,
+    tp1,
+    tp2,
+    tp3,
+    pullbackFraction,
+  };
 }

@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { playAlarm, stopAlarm } from './notification-audio';
-import { useAlarmPreferences, loadStoredAlarmPreferences } from './use-alarm-preferences';
+import { useAlarmPreferences, loadStoredAlarmPreferences, DEFAULT_UNIFIED_PREFERENCES } from './use-alarm-preferences';
 import type { NotificationItem } from './panel-notifications';
 
 const POPUP_STORAGE_KEY = 'smartexit-popup-seen-signals';
@@ -297,7 +297,13 @@ export function SignalPopupOverlay({
   /** Called whenever unseen new-signal count changes (+1 on arrival, -1 on dismiss) */
   onNewSignalCount?: (count: number) => void;
 }) {
-  useAlarmPreferences();
+  const { preferences, hydrated } = useAlarmPreferences();
+  const prefsRef = useRef(preferences);
+  const hydratedRef = useRef(hydrated);
+  useEffect(() => {
+    prefsRef.current = preferences;
+    hydratedRef.current = hydrated;
+  }, [preferences, hydrated]);
   const [queue, setQueue] = useState<SignalPopupItem[]>([]);
   const countRequest = useRef<AbortController | null>(null);
   const refreshUnseen = useCallback(async () => {
@@ -370,9 +376,16 @@ export function SignalPopupOverlay({
       return [...prev, item];
     });
 
-    // Play siren (checks user preferences)
-    const prefs = loadStoredAlarmPreferences();
-    if (prefs.userId === userId && prefs.master_enabled && prefs.sound_enabled) {
+    // Play siren (checks user preferences; never inherit another user's localStorage preferences)
+    const stored = loadStoredAlarmPreferences();
+    const prefs = hydratedRef.current
+      ? prefsRef.current
+      : stored.userId === userId
+        ? stored
+        : stored.userId === undefined
+          ? stored
+          : DEFAULT_UNIFIED_PREFERENCES;
+    if ((prefs.userId === undefined || prefs.userId === userId) && prefs.master_enabled && prefs.sound_enabled) {
       const isHighRisk = item.scanner_type === 'HIGH_RISK';
       const shouldPlay = isHighRisk ? prefs.high_risk_strategy_enabled : prefs.standard_strategy_enabled;
       if (shouldPlay) {
@@ -428,9 +441,9 @@ export function SignalPopupOverlay({
     };
   }, [addToQueue, refreshUnseen, userId]);
 
-  // On mount: fetch unseen signals that arrived in the last 24h (recovery after page reload)
+  // On mount: fetch unseen signals that arrived in the last 24h once preferences hydrate
   useEffect(() => {
-
+    if (!hydrated) return;
     let cancelled = false;
     void refreshUnseen()
       .then((data) => {
@@ -444,7 +457,7 @@ export function SignalPopupOverlay({
       })
       .catch(() => { /* non-critical */ });
     return () => { cancelled = true; countRequest.current?.abort(); };
-  }, [addToQueue, refreshUnseen]);
+  }, [addToQueue, hydrated, refreshUnseen]);
 
   if (!queue.length) return null;
 

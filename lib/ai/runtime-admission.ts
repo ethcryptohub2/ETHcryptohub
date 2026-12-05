@@ -1,9 +1,14 @@
-import { createAiGateway, type Provider } from './gateway';
+import {
+  createAiGateway,
+  type GatewayProviderState,
+  type Provider,
+} from './gateway';
 
 type RuntimeOptions = {
   enabled: () => boolean;
   reserve: (configurationId: number, input: string) => Promise<boolean>;
   now?: () => number;
+  sharedStates?: Map<string, GatewayProviderState>;
 };
 
 export function createBudgetedAdvisoryRuntime(
@@ -23,6 +28,7 @@ export function createBudgetedAdvisoryRuntime(
   return createAiGateway(providers, {
     enabled: options.enabled,
     now: options.now,
+    sharedStates: options.sharedStates,
     requireDurableBudget: true,
     reserveDurable: async (provider, input) => {
       if (!options.enabled()) return false;

@@ -180,9 +180,11 @@ export function useAlarmPreferences() {
           saveStoredAlarmPreferences(merged);
           return merged;
         });
-        setHydrated(true);
       })
       .catch(() => {
+        // Fallback to stored/default preferences when offline or unavailable
+      })
+      .finally(() => {
         if (active) setHydrated(true);
       });
 

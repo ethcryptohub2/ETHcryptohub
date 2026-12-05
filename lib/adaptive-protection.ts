@@ -190,11 +190,13 @@ export function identifySwingLevels(candles: MarketCandle[], lookback = 20): {
 }
 
 function roundToTick(val: number, tickSize?: string): number {
+  if (!Number.isFinite(val)) return NaN;
   if (!tickSize) return Number(val.toFixed(8));
   const tick = Number(tickSize);
   if (!Number.isFinite(tick) || tick <= 0) return Number(val.toFixed(8));
-  const factor = 1 / tick;
-  return Math.round(val * factor) / factor;
+  const decimals = Math.min(12, Math.max(tickSize.split('.')[1]?.length ?? 0, 0));
+  const rounded = Math.round(val / tick) * tick;
+  return Number(rounded.toFixed(decimals));
 }
 
 /**
@@ -218,6 +220,24 @@ export function computeAdaptiveProtection(input: AdaptiveProtectionInput): Adapt
   } = input;
 
   const isLong = side === 'LONG';
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0 || !Number.isFinite(baselineStop) || baselineStop <= 0) {
+    return {
+      mode,
+      entryPrice: Number.isFinite(entryPrice) ? entryPrice : 0,
+      stopLoss: Number.isFinite(baselineStop) ? baselineStop : 0,
+      tp1: baselineTp1,
+      tp2: baselineTp2,
+      tp3: baselineTp3,
+      riskDistance: 0,
+      riskDistancePct: 0,
+      rewardRiskRatio: 0,
+      fullRewardRiskRatio: 0,
+      atrValue: null,
+      swingLevel: null,
+      isValid: false,
+      rejectionReason: 'Entry price and baseline stop loss must be positive finite numbers.',
+    };
+  }
   const atr = calculateAtr(candles, atrPeriod);
   const swings = identifySwingLevels(candles, 25);
 
@@ -295,17 +315,26 @@ export function computeAdaptiveProtection(input: AdaptiveProtectionInput): Adapt
     tp3 = baselineTp3;
   }
 
+  const finalEntry = roundToTick(entryPrice, tickSize);
   const finalStop = roundToTick(calculatedStop, tickSize);
   const finalTp1 = roundToTick(tp1, tickSize);
   const finalTp2 = roundToTick(tp2, tickSize);
   const finalTp3 = roundToTick(tp3, tickSize);
+
+  const monotonicTargetsOk = isLong
+    ? (finalStop < finalEntry && finalEntry < finalTp1 && finalTp1 < finalTp2 && finalTp2 < finalTp3)
+    : (finalStop > finalEntry && finalEntry > finalTp1 && finalTp1 > finalTp2 && finalTp2 > finalTp3);
+  if (isValid && !monotonicTargetsOk) {
+    isValid = false;
+    rejectionReason = `Quantized protection levels violate monotonic ${side} ordering (stop=${finalStop}, entry=${finalEntry}, tp1=${finalTp1}, tp2=${finalTp2}, tp3=${finalTp3}).`;
+  }
 
   const rewardRiskRatio = riskDistance > 0 ? (Math.abs(finalTp1 - entryPrice) / riskDistance) : 0;
   const fullRewardRiskRatio = riskDistance > 0 ? (Math.abs(finalTp3 - entryPrice) / riskDistance) : 0;
 
   return {
     mode,
-    entryPrice: roundToTick(entryPrice, tickSize),
+    entryPrice: finalEntry,
     stopLoss: finalStop,
     tp1: finalTp1,
     tp2: finalTp2,
@@ -326,6 +355,30 @@ export function validateSmartEntryFilters(input: SmartEntryFilterInput): SmartEn
   const isLong = side === 'LONG';
   const reasons: string[] = [];
   let score = 100;
+
+  if (candles.some((c) =>
+    !Number.isFinite(c.open) || c.open <= 0 ||
+    !Number.isFinite(c.high) || c.high <= 0 ||
+    !Number.isFinite(c.low) || c.low <= 0 ||
+    !Number.isFinite(c.close) || c.close <= 0 ||
+    !Number.isFinite(c.volume) || c.volume < 0 ||
+    c.high < c.low
+  )) {
+    return {
+      passed: false,
+      score: 0,
+      reasons: ['Invalid or corrupted candle data detected; failing closed.'],
+      indicators: {
+        emaTrend: 'NEUTRAL',
+        rsi: null,
+        macdHistogram: null,
+        adx: null,
+        vwap: null,
+        impulseCandleDetected: false,
+        volumeConfirmed: false,
+      },
+    };
+  }
 
   if (candles.length < 25) {
     return {

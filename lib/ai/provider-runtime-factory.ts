@@ -44,12 +44,16 @@ export function buildRuntimeProvider(
     maxOutputTokens?: number;
     timeoutMs?: number;
     allowPaid?: boolean;
+    freeUseAuthorized?: boolean;
   },
 ): Provider | null {
   if (!options.enabled() || row.enabled !== true ||
       !isProviderId(row.provider_type) ||
       !row.model_name.trim()) return null;
 
+  const freeUseAuthorized =
+    options.freeUseAuthorized ??
+    (process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true');
   const hasExplicitZeroMonthlyCap =
     row.monthly_cost_limit_usd !== '' &&
     row.monthly_cost_limit_usd !== null &&
@@ -59,7 +63,7 @@ export function buildRuntimeProvider(
     row.is_free_tier &&
     row.free_eligibility_verified &&
     hasExplicitZeroMonthlyCap &&
-    process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true';
+    freeUseAuthorized;
   if ((rawCost === '0.0000' || options.allowPaid === false) && !zeroCostFree) {
     return null;
   }

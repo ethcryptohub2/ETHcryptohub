@@ -444,6 +444,42 @@ test('user: Staging reporting and scanner acceptance', async ({ page }) => {
   });
 });
 
+async function assertResponsiveShell(page: Page, origin: string, path: string) {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const desktopResponse = await page.goto(`${origin}${path}`, { waitUntil: 'domcontentloaded' });
+  expect(desktopResponse?.status()).toBe(200);
+  const mobileToggle = page.getByRole('button', { name: 'Navigation menu' });
+  await expect(mobileToggle).toBeHidden();
+  const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(desktopOverflow).toBeLessThanOrEqual(1);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(mobileToggle).toBeVisible();
+  await mobileToggle.click();
+  const closeNav = page.getByRole('button', { name: 'Close navigation' });
+  await expect(closeNav).toBeVisible();
+  await closeNav.click();
+  await expect(closeNav).toBeHidden();
+  const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(mobileOverflow).toBeLessThanOrEqual(1);
+}
+
+test('admin: Staging responsive desktop and mobile shell acceptance', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  await withSignedInPage(page, 'admin', async (origin) => {
+    await assertResponsiveShell(page, origin, '/admin');
+    await assertResponsiveShell(page, origin, '/admin/trade-performance');
+  });
+});
+
+test('user: Staging responsive desktop and mobile shell acceptance', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  await withSignedInPage(page, 'user', async (origin) => {
+    await assertResponsiveShell(page, origin, '/dashboard');
+    await assertResponsiveShell(page, origin, '/scanner');
+  });
+});
+
 test('user: Staging NEW counter response acceptance', async ({ page }) => {
   test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
   await withSignedInPage(page, 'user', async (origin) => {
@@ -579,6 +615,23 @@ test('user: forged userId cannot read another account’s credentials or subscri
       (data) => typeof data === 'object' && data !== null &&
         'configured' in data && data.configured === true,
     ));
+    await test.step('Exchange overview & strict POST forged userId rejection', async () => {
+      const ownExchanges = await page.request.get(`${origin}/api/exchanges`);
+      const forgedExchanges = await page.request.get(`${origin}/api/exchanges?userId=${encodeURIComponent(String(adminUserId))}`);
+      expect(ownExchanges.status()).toBe(200);
+      expect(forgedExchanges.status()).toBe(200);
+      expect(JSON.stringify(await forgedExchanges.json())).toBe(JSON.stringify(await ownExchanges.json()));
+
+      const csrfResponse = await page.request.get(`${origin}/api/csrf`);
+      expect(csrfResponse.ok()).toBe(true);
+      const token = (await csrfResponse.json() as { data?: { csrfToken?: string } }).data?.csrfToken;
+      expect(typeof token).toBe('string');
+      const forgedPost = await page.request.post(`${origin}/api/exchanges/credentials`, {
+        headers: { Origin: origin, 'X-CSRF-Token': token! },
+        data: { action: 'remove', exchange: 'BYBIT', environment: 'DEMO', userId: adminUserId },
+      });
+      expect(forgedPost.status()).toBe(422);
+    });
     await test.step('Binance credentials', step =>
     assertForgedUserIdCannotReadAdminData(
       (description) => step.skip(true, description),

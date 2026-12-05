@@ -48,9 +48,82 @@ function sanitizeErrorDetail(raw: string): string | undefined {
   return cleaned || undefined;
 }
 
+const QUOTA_ERROR_CODES = new Set([
+  'insufficient_quota',
+  'quota_exceeded',
+  'billing_hard_limit_reached',
+  'insufficient_credits',
+]);
+
+function parseDurationToMs(raw: string): number | null {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || n < 0) return null;
+    if (n > 1e12) return Math.max(0, n - Date.now());
+    if (n > 1e9) return Math.max(0, n * 1000 - Date.now());
+    return n * 1000;
+  }
+  const tokenPattern = /(\d+(?:\.\d+)?)\s*(ms|s|m|h)/g;
+  let totalMs = 0;
+  let matched = false;
+  let match: RegExpExecArray | null;
+  while ((match = tokenPattern.exec(trimmed)) !== null) {
+    matched = true;
+    const amount = Number(match[1]);
+    const unit = match[2];
+    if (!Number.isFinite(amount)) continue;
+    if (unit === 'ms') totalMs += amount;
+    else if (unit === 's') totalMs += amount * 1000;
+    else if (unit === 'm') totalMs += amount * 60_000;
+    else if (unit === 'h') totalMs += amount * 3_600_000;
+  }
+  return matched ? totalMs : null;
+}
+
+function parseRateLimitRetryMs(headers: Headers): number {
+  const retryAfter = headers.get('retry-after');
+  if (retryAfter && retryAfter.trim()) {
+    const seconds = Number(retryAfter);
+    const delayMs = Number.isFinite(seconds)
+      ? seconds * 1000
+      : Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(delayMs) && delayMs > 0) {
+      return Math.min(3_600_000, Math.max(0, Math.round(delayMs)));
+    }
+  }
+  for (const headerName of ['x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens', 'x-ratelimit-reset']) {
+    const raw = headers.get(headerName);
+    if (!raw) continue;
+    const ms = parseDurationToMs(raw);
+    if (ms !== null && Number.isFinite(ms) && ms > 0) {
+      return Math.min(3_600_000, Math.max(0, Math.round(ms)));
+    }
+  }
+  return 0;
+}
+
+function normalizeEndpointBase(providerType: string, base: string): string {
+  if (providerType === 'GEMINI' && !/\/v1(?:beta)?$/i.test(base)) {
+    return `${base}/v1beta`;
+  }
+  if (providerType === 'OPENAI' || providerType === 'XAI') {
+    try {
+      const parsed = new URL(base);
+      if (parsed.pathname === '/' || parsed.pathname === '') {
+        return `${base}/v1`;
+      }
+    } catch {
+      // Keep original base when URL cannot be parsed
+    }
+  }
+  return base;
+}
+
 async function readSanitizedErrorDetail(
   response: Response,
-  failure: { insufficientQuota?: boolean },
+  failure: { insufficientQuota?: boolean; invalidApiKey?: boolean },
 ): Promise<string | undefined> {
   try {
     const reader = response.body?.getReader();
@@ -74,11 +147,13 @@ async function readSanitizedErrorDetail(
     if (!trimmed) return undefined;
     try {
       const parsed = JSON.parse(trimmed) as {
-        error?: { message?: unknown; code?: unknown; type?: unknown } | string;
+        error?: { message?: unknown; code?: unknown; type?: unknown; status?: unknown } | string;
         message?: unknown;
       };
       if (parsed.error && typeof parsed.error === 'object') {
-        failure.insufficientQuota = [parsed.error.code, parsed.error.type].includes('insufficient_quota');
+        failure.insufficientQuota = [parsed.error.code, parsed.error.type].some(
+          (value) => typeof value === 'string' && QUOTA_ERROR_CODES.has(value.toLowerCase()),
+        );
       }
       const msg = typeof parsed.error === 'string'
         ? parsed.error
@@ -87,8 +162,16 @@ async function readSanitizedErrorDetail(
           : typeof parsed.message === 'string'
             ? parsed.message
             : null;
-      if (msg) return sanitizeErrorDetail(msg);
+      if (msg) {
+        if (/api[_ -]?key.*(?:not valid|invalid|expired)|invalid[_ -]?api[_ -]?key|api_key_invalid/i.test(msg)) {
+          failure.invalidApiKey = true;
+        }
+        return sanitizeErrorDetail(msg);
+      }
     } catch {
+      if (/api[_ -]?key.*(?:not valid|invalid|expired)|invalid[_ -]?api[_ -]?key|api_key_invalid/i.test(trimmed)) {
+        failure.invalidApiKey = true;
+      }
       return sanitizeErrorDetail(trimmed);
     }
   } catch {
@@ -125,7 +208,7 @@ export function createProviderTransport(
     throw new Error('Invalid advisory transport configuration.');
   }
 
-  const base = config.baseUrl.replace(/\/+$/, '');
+  const base = normalizeEndpointBase(config.type, config.baseUrl.replace(/\/+$/, ''));
   const fetcher = options.fetcher ?? fetch;
   const providerType = config.type;
 
@@ -167,6 +250,9 @@ export function createProviderTransport(
       headers['anthropic-version'] = config.apiVersion || '2023-06-01';
     } else if (!ollama) {
       headers.Authorization = `Bearer ${config.apiKey}`;
+      if (providerType === 'OPENROUTER') {
+        headers['X-Title'] = 'SmartExit Advisory';
+      }
     }
 
     const body = gemini
@@ -242,8 +328,36 @@ export function createProviderTransport(
     }
 
     if (!response.ok) {
-      const failure: { insufficientQuota?: boolean } = {};
+      const failure: { insufficientQuota?: boolean; invalidApiKey?: boolean } = {};
       const detail = await readSanitizedErrorDetail(response, failure);
+
+      if (response.status === 400) {
+        const detailText = (detail ?? '').toLowerCase();
+        if (/location|region|country|geograph|not supported for the api|unavailable in/.test(detailText)) {
+          throw new ProviderFailure(
+            'REGIONAL_RESTRICTION',
+            6 * 60 * 60 * 1000,
+            400,
+            detail,
+          );
+        }
+        if (failure.invalidApiKey || /api key not valid|invalid api key|api_key_invalid|expired.*api key/.test(detailText)) {
+          throw new ProviderFailure(
+            'AUTHENTICATION',
+            15 * 60 * 1000,
+            400,
+            detail,
+          );
+        }
+        if (/model.*not found|not supported for generatecontent|invalid model|unknown model/.test(detailText)) {
+          throw new ProviderFailure(
+            'MODEL_ACCESS',
+            15 * 60 * 1000,
+            400,
+            detail,
+          );
+        }
+      }
 
       if (response.status === 402) {
         throw new ProviderFailure(
@@ -273,6 +387,14 @@ export function createProviderTransport(
             detail,
           );
         }
+        if (/insufficient (credit|balance|funds)|credit balance|quota exceeded|billing/.test(detailText)) {
+          throw new ProviderFailure(
+            'CREDITS_EXHAUSTED',
+            60 * 60 * 1000,
+            403,
+            detail,
+          );
+        }
         if (/model|permission|access|entitlement/.test(detailText)) {
           throw new ProviderFailure(
             'MODEL_ACCESS',
@@ -291,7 +413,7 @@ export function createProviderTransport(
 
       if (response.status === 404) {
         const detailText = (detail ?? '').toLowerCase();
-        if (/model/.test(detailText)) {
+        if (/model|generatecontent|entity was not found|does not exist/.test(detailText)) {
           throw new ProviderFailure(
             'MODEL_ACCESS',
             15 * 60 * 1000,
@@ -302,16 +424,13 @@ export function createProviderTransport(
       }
 
       if (response.status === 429) {
-        const retryAfter = response.headers.get('retry-after') ?? '0';
-        const seconds = Number(retryAfter);
-        const delayMs = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
-        const retryMs = Number.isFinite(delayMs) ? Math.min(3600000, Math.max(0, delayMs)) : 0;
+        const retryMs = parseRateLimitRetryMs(response.headers);
         const detailText = (detail ?? '').toLowerCase();
-        const looksLikeRateLimit =
-          /rate.?limit|too many requests|requests per|tokens per|per_?min(ute)?\b|\brpm\b/.test(detailText);
-        const looksLikeQuota =
-          /insufficient_quota|insufficient (credit|balance|funds)|quota exceeded|exceeded your current quota|billing|credit balance|payment required/.test(detailText);
-        if (failure.insufficientQuota || (!looksLikeRateLimit && looksLikeQuota)) {
+        const looksLikeDailyQuota =
+          /insufficient_quota|insufficient (credit|balance|funds)|quota exceeded|exceeded your current quota|billing|credit balance|payment required|free-models-per-day|requests per day|tokens per day|daily.*limit|\brpd\b|\btpd\b/.test(detailText);
+        const looksLikePerMinuteLimit =
+          /requests per min|tokens per min|per_?min(ute)?\b|\brpm\b|\btpm\b|free-models-per-min/.test(detailText);
+        if (failure.insufficientQuota || (looksLikeDailyQuota && !looksLikePerMinuteLimit)) {
           throw new ProviderFailure(
             'QUOTA_EXCEEDED',
             Math.max(retryMs, 60 * 60 * 1000),
@@ -368,11 +487,12 @@ export function createProviderTransport(
     let result: {
       choices?: Array<{ message?: { content?: unknown } }>;
       candidates?: Array<{
-        content?: { parts?: Array<{ text?: unknown }> };
+        content?: { parts?: Array<{ text?: unknown; thought?: unknown }> };
       }>;
       output?: Array<{
         content?: Array<{ type?: string; text?: unknown }>;
       }>;
+      output_text?: unknown;
       content?: Array<{ type?: string; text?: unknown }>;
       message?: { content?: unknown };
       usage?: {
@@ -401,12 +521,27 @@ export function createProviderTransport(
       throw new ProviderFailure('INVALID_OUTPUT');
     }
 
+    const geminiParts = result?.candidates?.[0]?.content?.parts;
+    const geminiText = Array.isArray(geminiParts)
+      ? (geminiParts
+          .filter((part) => part?.thought !== true && typeof part?.text === 'string' && part.text.trim())
+          .map((part) => part.text as string)
+          .join('') || geminiParts[0]?.text)
+      : undefined;
+    const responsesParts = result?.output
+      ?.flatMap((item) => item.content ?? [])
+      .filter((part) => part.type === 'output_text' && typeof part.text === 'string')
+      .map((part) => part.text as string) ?? [];
+    const responsesText = responsesParts.length > 0
+      ? responsesParts.join('')
+      : typeof result?.output_text === 'string'
+        ? result.output_text
+        : undefined;
+
     const text = gemini
-      ? result?.candidates?.[0]?.content?.parts?.[0]?.text
+      ? geminiText
       : responsesApi
-        ? result?.output
-            ?.flatMap(item => item.content ?? [])
-            .find(part => part.type === 'output_text')?.text
+        ? responsesText
       : anthropic
         ? result?.content?.find(part => part.type === 'text')?.text
         : ollama
