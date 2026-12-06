@@ -1,237 +1,278 @@
-const { query, pool } = await import('../lib/db.ts');
-import JSZip from 'jszip';
+import { writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pool, query, assertDatabaseTargetIsolation } from '../lib/db.ts';
+import { fetchClosedUsdmKlines } from '../lib/historical-market-data.ts';
+import { reconstructHistoricalMarketEvidence } from '../lib/historical-market-evidence.ts';
 
-function ema(values, period) {
-  if (!values.length) return null;
-  const multiplier = 2 / (period + 1);
-  let value = values[0];
-  for (let index = 1; index < values.length; index++) {
-    value = (values[index] - value) * multiplier + value;
-  }
-  return value;
+const STAGING_PROJECT_REF = 'ghecpkpaxbrvehquhzkr';
+const SOURCE_FIELDS = ['BINANCE_USDM_KLINES', 'BINANCE_USDM_PUBLIC_CLOSED_KLINES'];
+const timeframeMs = { '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 };
+const applyChanges = process.argv.includes('--apply');
+const outputPath = process.argv.find((argument) => argument.startsWith('--output='))?.slice(9);
+const reconstructedAt = new Date().toISOString();
+
+function databaseProjectRef() {
+  const connectionString = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
+  const host = connectionString
+    ? new URL(connectionString).hostname
+    : process.env.SUPABASE_DB_HOST?.trim() ?? '';
+  const directRef = /^db\.([a-z0-9-]+)\.supabase\.co$/i.exec(host)?.[1];
+  if (directRef) return directRef.toLowerCase();
+  const username = connectionString
+    ? decodeURIComponent(new URL(connectionString).username)
+    : process.env.SUPABASE_DB_USER?.trim() ?? '';
+  return /^postgres\.([a-z0-9-]+)$/i.exec(username)?.[1]?.toLowerCase() ?? null;
 }
 
-function rsi(values, period = 14) {
-  if (values.length < period + 1) return null;
-  let gains = 0;
-  let losses = 0;
-  for (let index = values.length - period; index < values.length; index++) {
-    const change = values[index] - values[index - 1];
-    if (change >= 0) gains += change;
-    else losses += Math.abs(change);
+function assertVerifiedStagingTarget() {
+  assertDatabaseTargetIsolation(process.env);
+  if (databaseProjectRef() !== STAGING_PROJECT_REF) {
+    throw new Error('Historical reconstruction requires the verified SmartExit Staging database.');
   }
-  if (losses === 0) return 100;
-  return 100 - (100 / (1 + gains / losses));
 }
 
-function atr(candles, period = 14) {
-  if (candles.length < period + 1) return null;
-  const recent = candles.slice(-period);
-  let previousClose = candles[candles.length - period - 1]?.close ?? recent[0].close;
-  let sum = 0;
-  for (const candle of recent) {
-    sum += Math.max(
-      candle.high - candle.low,
-      Math.abs(candle.high - previousClose),
-      Math.abs(candle.low - previousClose),
-    );
-    previousClose = candle.close;
-  }
-  return sum / recent.length;
+function timeframeFor(value) {
+  return Object.hasOwn(timeframeMs, value) ? value : null;
 }
 
-async function archiveKlines(symbol, interval, endTimeMs, limit = 300) {
-  const intervalMs = interval === '5m' ? 300_000 : 900_000;
-  const startMs = endTimeMs - intervalMs * limit;
-  const dates = new Set();
-  for (let time = startMs; time <= endTimeMs; time += 86_400_000) {
-    dates.add(new Date(time).toISOString().slice(0, 10));
-  }
-  dates.add(new Date(endTimeMs).toISOString().slice(0, 10));
-  const candles = [];
-  for (const date of dates) {
-    const url = `https://data.binance.vision/data/futures/um/daily/klines/${symbol}/${interval}/${symbol}-${interval}-${date}.zip`;
-    const response = await fetch(url, { headers: { Accept: 'application/zip' }, redirect: 'error' });
-    if (!response.ok) continue;
-    const zip = await JSZip.loadAsync(await response.arrayBuffer());
-    const csvName = Object.keys(zip.files).find((name) => name.endsWith('.csv'));
-    if (!csvName) continue;
-    const csv = await zip.files[csvName].async('string');
-    for (const line of csv.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      const row = line.split(',');
-      if (row.length < 12) continue;
-      const openTime = Number(row[0]);
-      const closeTime = Number(row[6]);
-      if (!Number.isSafeInteger(openTime) || !Number.isSafeInteger(closeTime) ||
-          closeTime >= endTimeMs || openTime < startMs) continue;
-      candles.push({
-        openTime,
-        closeTime,
-        open: Number(row[1]),
-        high: Number(row[2]),
-        low: Number(row[3]),
-        close: Number(row[4]),
-        volume: Number(row[5]),
-        quoteVolume: Number(row[7]),
-      });
+function timestampMs(value) {
+  const parsed = value instanceof Date ? value.getTime() : Date.parse(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function increment(counts, key) {
+  counts[key] = (counts[key] ?? 0) + 1;
+}
+
+async function mapConcurrent(items, concurrency, callback) {
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      await callback(items[index]);
     }
-  }
-  return candles.sort((a, b) => a.openTime - b.openTime);
+  }));
 }
 
-async function publicKlines(symbol, interval, endTimeMs, limit = 300) {
-  const endpoints = [
-    'https://api.binance.com/api/v3/klines',
-    'https://data-api.binance.vision/api/v3/klines',
-  ];
-  let raw = null;
-  let lastStatus = 0;
-  for (const endpoint of endpoints) {
-    const url = new URL(endpoint);
-    url.searchParams.set('symbol', symbol);
-    url.searchParams.set('interval', interval);
-    url.searchParams.set('endTime', String(endTimeMs));
-    url.searchParams.set('limit', String(limit));
-    const response = await fetch(url, { headers: { Accept: 'application/json' }, redirect: 'error' });
-    lastStatus = response.status;
-    if (response.ok) {
-      raw = await response.json();
-      break;
-    }
-  }
-  if (!raw) {
-    const archived = await archiveKlines(symbol, interval, endTimeMs, limit).catch(() => []);
-    if (archived.length >= 30) return archived;
-    throw new Error(`BINANCE_PUBLIC_KLINES_${lastStatus}`);
-  }
-  if (!Array.isArray(raw)) throw new Error('INVALID_KLINES_RESPONSE');
-  return raw
-    .map((row) => ({
-      openTime: Number(row[0]),
-      open: Number(row[1]),
-      high: Number(row[2]),
-      low: Number(row[3]),
-      close: Number(row[4]),
-      volume: Number(row[5]),
-      quoteVolume: Number(row[7]),
-      closeTime: Number(row[6]),
-    }))
-    .filter((row) => Number.isSafeInteger(row.openTime) && row.closeTime < endTimeMs);
+function asRecord(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function mergeSnapshot(originalValue, reconstructedSnapshot) {
+  const original = asRecord(originalValue);
+  return {
+    ...original,
+    ...reconstructedSnapshot,
+    reconstruction: {
+      source: 'BINANCE_USDM_CLOSED_KLINES',
+      observedAt: reconstructedSnapshot.observedAt,
+      reconstructedAt,
+      calculationVersion: 'canonical-scanner-v1',
+    },
+    originalEvidence: original.originalEvidence ?? original,
+  };
+}
+
+function combineSources(value) {
+  const original = Array.isArray(value) ? value.filter((source) => typeof source === 'string') : [];
+  return [...new Set([...original, ...SOURCE_FIELDS])];
+}
+
+function keyFor(symbol, timeframe) {
+  return `${symbol}|${timeframe}`;
 }
 
 async function main() {
+  assertVerifiedStagingTarget();
+
   const result = await query(`
-    SELECT s.id::text, s.symbol, s.timeframe, s.generated_at::text,
-           r.id::text AS snapshot_id, r.indicator_snapshot, r.volume_snapshot,
-           r.market_structure_snapshot, r.derivatives_snapshot
+    SELECT s.id::text AS signal_id,
+           snapshot.id::text AS snapshot_id,
+           s.scanner_type,s.symbol,s.side,s.timeframe,
+           s.last_candle_close_at::text AS last_candle_close_at,
+           s.entry_price::text AS entry_price,
+           snapshot.indicator_snapshot,snapshot.volume_snapshot,
+           snapshot.market_structure_snapshot,snapshot.derivatives_snapshot,
+           snapshot.data_sources
       FROM public.market_signals s
-      JOIN public.signal_research_snapshots r ON r.signal_id=s.id
+      JOIN public.signal_research_snapshots snapshot ON snapshot.signal_id=s.id
      WHERE s.generated_at < NOW()-INTERVAL '15 minutes'
-     ORDER BY s.generated_at DESC
-     LIMIT 500
+       AND s.last_candle_close_at IS NOT NULL
+     ORDER BY s.last_candle_close_at,s.id
   `);
 
-  let reconstructed = 0;
-  let skipped = 0;
+  const report = {
+    mode: applyChanges ? 'apply' : 'dry-run',
+    databaseProjectRef: STAGING_PROJECT_REF,
+    signalsRead: result.rows.length,
+    eligibleSignals: 0,
+    reconstructed: 0,
+    skipped: 0,
+    fetchGroups: 0,
+    fetchFailures: {},
+    reconstructionFailures: {},
+    applied: 0,
+    verification: null,
+  };
+  const rowsByGroup = new Map();
+  const timeframeRanges = new Map();
+  const eligibleRows = [];
+
   for (const row of result.rows) {
-    const endTimeMs = Date.parse(row.generated_at);
-    if (!Number.isSafeInteger(endTimeMs) || endTimeMs <= 0) {
-      skipped++;
+    const timeframe = timeframeFor(row.timeframe);
+    const signalTime = timestampMs(row.last_candle_close_at);
+    if (!timeframe || !signalTime ||
+        !['STANDARD', 'HIGH_RISK'].includes(row.scanner_type) ||
+        !['LONG', 'SHORT'].includes(row.side)) {
+      report.skipped += 1;
+      increment(report.reconstructionFailures, !timeframe ? 'UNSUPPORTED_TIMEFRAME' : 'INVALID_SIGNAL_ROW');
       continue;
     }
-    const interval = row.timeframe === '5m' ? '5m' : '15m';
-    try {
-      const [symbolCandles, btcCandles] = await Promise.all([
-        publicKlines(row.symbol, interval, endTimeMs),
-        publicKlines('BTCUSDT', interval, endTimeMs),
-      ]);
-      if (symbolCandles.length < 30 || btcCandles.length < 30) {
-        skipped++;
-        continue;
-      }
-      const closes = symbolCandles.map((candle) => candle.close);
-      const btcCloses = btcCandles.map((candle) => candle.close);
-      const ema9 = ema(closes, 9);
-      const ema20 = ema(closes, 20);
-      const emaDirection = ema9 !== null && ema20 !== null
-        ? ema9 > ema20 ? 'BULLISH' : ema9 < ema20 ? 'BEARISH' : 'MIXED'
-        : 'UNAVAILABLE';
-      const btcStart = btcCloses[0];
-      const btcEnd = btcCloses.at(-1);
-      const btcChangePercent = btcStart > 0
-        ? ((btcEnd - btcStart) / btcStart) * 100
-        : null;
-      const btcRegime = btcChangePercent === null
-        ? 'UNAVAILABLE'
-        : btcChangePercent > 0.2
-          ? 'BULLISH'
-          : btcChangePercent < -0.2
-            ? 'BEARISH'
-            : 'NEUTRAL';
-      const atrValue = atr(symbolCandles);
-      const quoteVolume = symbolCandles
-        .slice(-24)
-        .reduce((sum, candle) => sum + candle.quoteVolume, 0);
-      const rsiValue = rsi(closes);
-      const highs = symbolCandles.slice(-20).map((candle) => candle.high);
-      const lows = symbolCandles.slice(-20).map((candle) => candle.low);
-      const resistance = highs.length ? Math.max(...highs) : null;
-      const support = lows.length ? Math.min(...lows) : null;
-      const indicatorSnapshot = {
-        ...(row.indicator_snapshot && typeof row.indicator_snapshot === 'object' ? row.indicator_snapshot : {}),
-        context: {
-          ...(row.indicator_snapshot?.context && typeof row.indicator_snapshot.context === 'object'
-            ? row.indicator_snapshot.context : {}),
-          atr: atrValue,
-          rsi: rsiValue,
-          ema9,
-          ema20,
-          emaDirection,
-          btcRegime,
-          btcDirection: btcRegime,
-        },
-      };
-      const volumeSnapshot = {
-        ...(row.volume_snapshot && typeof row.volume_snapshot === 'object' ? row.volume_snapshot : {}),
-        quoteVolume24h: quoteVolume,
-        quoteVolumeSource: 'BINANCE_PUBLIC_CLOSED_KLINES',
-        observedAt: endTimeMs,
-      };
-      const marketStructureSnapshot = {
-        ...(row.market_structure_snapshot && typeof row.market_structure_snapshot === 'object'
-          ? row.market_structure_snapshot : {}),
-        support,
-        resistance,
-        btcRegime,
-        emaDirection,
-        source: 'BINANCE_PUBLIC_CLOSED_KLINES',
-        observedAt: endTimeMs,
-      };
-      const derivativesSnapshot = {
-        ...(row.derivatives_snapshot && typeof row.derivatives_snapshot === 'object'
-          ? row.derivatives_snapshot : {}),
-        btcRegime,
-        btcChangePercent,
-        source: 'BINANCE_PUBLIC_CLOSED_KLINES',
-        observedAt: endTimeMs,
-      };
-      await query(
-        `UPDATE public.signal_research_snapshots
-            SET indicator_snapshot=$2::jsonb,
-                volume_snapshot=$3::jsonb,
-                market_structure_snapshot=$4::jsonb,
-                derivatives_snapshot=$5::jsonb
-          WHERE id=$1::bigint`,
-        [row.snapshot_id, JSON.stringify(indicatorSnapshot), JSON.stringify(volumeSnapshot),
-          JSON.stringify(marketStructureSnapshot), JSON.stringify(derivativesSnapshot)],
-      );
-      reconstructed++;
-    } catch {
-      skipped++;
+    const normalized = {
+      ...row,
+      timeframe,
+      signalTime,
+      entryPrice: row.entry_price === null ? null : Number(row.entry_price),
+    };
+    eligibleRows.push(normalized);
+    report.eligibleSignals += 1;
+    const groupKey = keyFor(row.symbol, timeframe);
+    const group = rowsByGroup.get(groupKey) ?? {
+      symbol: row.symbol,
+      timeframe,
+      earliest: signalTime,
+      latest: signalTime,
+      rows: [],
+    };
+    group.earliest = Math.min(group.earliest, signalTime);
+    group.latest = Math.max(group.latest, signalTime);
+    group.rows.push(normalized);
+    rowsByGroup.set(groupKey, group);
+    const range = timeframeRanges.get(timeframe) ?? { earliest: signalTime, latest: signalTime };
+    range.earliest = Math.min(range.earliest, signalTime);
+    range.latest = Math.max(range.latest, signalTime);
+    timeframeRanges.set(timeframe, range);
+  }
+
+  for (const [timeframe, range] of timeframeRanges) {
+    const key = keyFor('BTCUSDT', timeframe);
+    const existing = rowsByGroup.get(key);
+    if (existing) {
+      existing.earliest = Math.min(existing.earliest, range.earliest);
+      existing.latest = Math.max(existing.latest, range.latest);
+    } else {
+      rowsByGroup.set(key, {
+        symbol: 'BTCUSDT',
+        timeframe,
+        earliest: range.earliest,
+        latest: range.latest,
+        rows: [],
+      });
     }
   }
-  process.stdout.write(`${JSON.stringify({ reconstructed, skipped, limit: 500 }, null, 2)}\n`);
+
+  const candlesByGroup = new Map();
+  const failuresByGroup = new Map();
+  const groups = [...rowsByGroup.values()];
+  report.fetchGroups = groups.length;
+  await mapConcurrent(groups, 3, async (group) => {
+    try {
+      candlesByGroup.set(keyFor(group.symbol, group.timeframe), await fetchClosedUsdmKlines({
+        symbol: group.symbol,
+        timeframe: group.timeframe,
+        earliestSignalMs: group.earliest,
+        latestSignalMs: group.latest,
+      }));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'BINANCE_USDM_FETCH_FAILED';
+      failuresByGroup.set(keyFor(group.symbol, group.timeframe), reason);
+      increment(report.fetchFailures, reason);
+    }
+  });
+
+  const updates = [];
+  for (const row of eligibleRows) {
+    const key = keyFor(row.symbol, row.timeframe);
+    const fetchFailure = failuresByGroup.get(key);
+    const btcKey = keyFor('BTCUSDT', row.timeframe);
+    if (fetchFailure || failuresByGroup.has(btcKey)) {
+      report.skipped += 1;
+      increment(report.reconstructionFailures, fetchFailure ?? failuresByGroup.get(btcKey));
+      continue;
+    }
+    const evidence = reconstructHistoricalMarketEvidence({
+      scannerType: row.scanner_type,
+      timeframe: row.timeframe,
+      side: row.side,
+      signalTimeMs: row.signalTime,
+      entryPrice: Number.isFinite(row.entryPrice) ? row.entryPrice : null,
+      symbolCandles: candlesByGroup.get(key) ?? [],
+      btcCandles: candlesByGroup.get(btcKey) ?? [],
+    });
+    if (!evidence.ok) {
+      report.skipped += 1;
+      increment(report.reconstructionFailures, evidence.reason);
+      continue;
+    }
+
+    updates.push({
+      snapshot_id: row.snapshot_id,
+      indicator_snapshot: mergeSnapshot(row.indicator_snapshot, {
+        ...evidence.indicatorSnapshot,
+        reconstructedAt,
+      }),
+      volume_snapshot: mergeSnapshot(row.volume_snapshot, {
+        ...evidence.volumeSnapshot,
+        reconstructedAt,
+      }),
+      market_structure_snapshot: mergeSnapshot(row.market_structure_snapshot, {
+        ...evidence.marketStructureSnapshot,
+        reconstructedAt,
+      }),
+      derivatives_snapshot: mergeSnapshot(row.derivatives_snapshot, {
+        ...evidence.derivativesSnapshot,
+        reconstructedAt,
+      }),
+      data_sources: combineSources(row.data_sources),
+    });
+  }
+  report.reconstructed = updates.length;
+
+  if (applyChanges) {
+    for (let offset = 0; offset < updates.length; offset += 100) {
+      const batch = updates.slice(offset, offset + 100);
+      const applied = await query(`
+        UPDATE public.signal_research_snapshots AS snapshot
+           SET indicator_snapshot=payload.indicator_snapshot,
+               volume_snapshot=payload.volume_snapshot,
+               market_structure_snapshot=payload.market_structure_snapshot,
+               derivatives_snapshot=payload.derivatives_snapshot,
+               data_sources=payload.data_sources
+          FROM jsonb_to_recordset($1::jsonb) AS payload(
+            snapshot_id text,
+            indicator_snapshot jsonb,
+            volume_snapshot jsonb,
+            market_structure_snapshot jsonb,
+            derivatives_snapshot jsonb,
+            data_sources jsonb
+          )
+         WHERE snapshot.id=payload.snapshot_id::bigint
+      `, [JSON.stringify(batch)]);
+      report.applied += applied.rowCount ?? 0;
+    }
+    const verified = await query(`
+      SELECT COUNT(*)::int AS verified
+        FROM public.signal_research_snapshots
+       WHERE indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+         AND volume_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+         AND market_structure_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+         AND derivatives_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+    `);
+    report.verification = { snapshotsWithAllFourSources: verified.rows[0]?.verified ?? 0 };
+  }
+
+  if (outputPath) await writeFile(resolve(outputPath), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 }
 
 try {

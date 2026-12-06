@@ -8,10 +8,9 @@ test('historical replay requires timestamp-aligned directional structure evidenc
     side: 'SHORT',
     timeframe: '15m',
     generated_at: '2026-12-04T07:25:00.000Z',
-    snapshot_captured_at: '2026-12-04T07:25:00.000Z',
     last_candle_close_at: '2026-12-04T07:15:00.000Z',
-    structure_source: 'BINANCE_PUBLIC_CLOSED_KLINES',
-    structure_observed_at: String(Date.parse('2026-12-04T07:25:00.000Z')),
+    structure_source: 'BINANCE_USDM_CLOSED_KLINES',
+    structure_observed_at: '2026-12-04T07:25:00.000Z',
     support_lvl: '100',
     entry_price: '90',
   };
@@ -20,10 +19,13 @@ test('historical replay requires timestamp-aligned directional structure evidenc
   assert.equal(resolveStructureAlignment({
     ...evidence,
     generated_at: new Date('2026-12-04T07:25:00.572Z'),
-    snapshot_captured_at: new Date('2026-12-04T07:25:00.572Z'),
     last_candle_close_at: new Date('2026-12-04T07:15:00.999Z'),
     structure_observed_at: String(Date.parse('2026-12-04T07:25:00.572Z')),
     structure_aligned: undefined,
+    scanner_type: 'STANDARD',
+    support_lvl: '80',
+    resistance_lvl: '100',
+    entry_price: '90',
   }), true);
   assert.equal(resolveStructureAlignment({ structure_aligned: true }), null);
   assert.equal(resolveStructureAlignment({
@@ -36,7 +38,7 @@ test('historical replay requires timestamp-aligned directional structure evidenc
   assert.equal(resolveStructureAlignment({
     ...evidence,
     structure_aligned: true,
-    snapshot_captured_at: '2026-12-04T07:26:00.000Z',
+    structure_observed_at: '2026-12-04T07:26:00.000Z',
   }), null);
   assert.equal(resolveStructureAlignment({
     ...evidence,
@@ -47,6 +49,11 @@ test('historical replay requires timestamp-aligned directional structure evidenc
     ...evidence,
     structure_aligned: true,
     structure_source: 'UNVERIFIED',
+  }), null);
+  assert.equal(resolveStructureAlignment({
+    ...evidence,
+    structure_aligned: true,
+    structure_source: 'BINANCE_PUBLIC_CLOSED_KLINES',
   }), null);
   assert.equal(resolveStructureAlignment({
     ...evidence,

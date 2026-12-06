@@ -1,9 +1,32 @@
 import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { evaluateSignalQuality } from '../lib/signal-quality-supervisor.ts';
-import { pool, query } from '../lib/db.ts';
+import { assertDatabaseTargetIsolation, isDatabaseConfigured, pool, query } from '../lib/db.ts';
 
+const STAGING_PROJECT_REF = 'ghecpkpaxbrvehquhzkr';
 const output = process.argv.find((argument) => argument.startsWith('--output='))?.slice(9);
+
+function databaseProjectRef() {
+  const connectionString = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
+  const host = connectionString
+    ? new URL(connectionString).hostname
+    : process.env.SUPABASE_DB_HOST?.trim() ?? '';
+  const directRef = /^db\.([a-z0-9-]+)\.supabase\.co$/i.exec(host)?.[1];
+  if (directRef) return directRef.toLowerCase();
+  const username = connectionString
+    ? decodeURIComponent(new URL(connectionString).username)
+    : process.env.SUPABASE_DB_USER?.trim() ?? '';
+  return /^postgres\.([a-z0-9-]+)$/i.exec(username)?.[1]?.toLowerCase() ?? null;
+}
+
+function assertVerifiedStagingTarget() {
+  assertDatabaseTargetIsolation(process.env);
+  if (databaseProjectRef() !== STAGING_PROJECT_REF) {
+    throw new Error('Signal-quality backtest requires the verified SmartExit Staging database.');
+  }
+}
+
+let queryStarted = false;
 
 function metrics(rows) {
   const realized = rows.map((row) => row.netPnl).filter((value) => typeof value === 'number' && Number.isFinite(value));
@@ -36,7 +59,9 @@ function finiteNumber(value) {
 function timestampMs(value) {
   if (value instanceof Date) return value.getTime();
   if (typeof value === 'number') return Number.isFinite(value) ? value : Number.NaN;
-  return typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  if (typeof value !== 'string') return Number.NaN;
+  if (/^\d+(?:\.\d+)?$/.test(value)) return Number(value);
+  return Date.parse(value);
 }
 
 function direction(value, allowNeutral = false) {
@@ -46,25 +71,20 @@ function direction(value, allowNeutral = false) {
 
 export function resolveStructureAlignment(row) {
   const hasExplicitAlignment = typeof row.structure_aligned === 'boolean';
-  if (!hasExplicitAlignment && row.scanner_type !== 'HIGH_RISK') return null;
-  if (row.structure_source !== 'BINANCE_PUBLIC_CLOSED_KLINES') return null;
+  if (row.structure_source !== 'BINANCE_USDM_CLOSED_KLINES') return null;
 
   const generatedAt = timestampMs(row.generated_at);
-  const capturedAt = timestampMs(row.snapshot_captured_at);
   const candleCloseAt = timestampMs(row.last_candle_close_at);
-  const observedAt = finiteNumber(row.structure_observed_at);
+  const observedAt = timestampMs(row.structure_observed_at);
   const entryPrice = finiteNumber(row.entry_price);
   const support = finiteNumber(row.support_lvl);
   const resistance = finiteNumber(row.resistance_lvl);
   const timeframe = /^(\d+)(m|h)$/.exec(row.timeframe ?? '');
   if (
     !Number.isFinite(generatedAt) ||
-    !Number.isFinite(capturedAt) ||
     !Number.isFinite(candleCloseAt) ||
-    observedAt === null ||
-    entryPrice === null ||
+    !Number.isFinite(observedAt) ||
     !timeframe ||
-    capturedAt > generatedAt ||
     observedAt > generatedAt ||
     candleCloseAt > generatedAt
   ) return null;
@@ -74,9 +94,8 @@ export function resolveStructureAlignment(row) {
   if (candleAgeMs < 0 || candleAgeMs > Math.max(intervalMs * 1.5, 5 * 60_000)) return null;
 
   if (hasExplicitAlignment) return row.structure_aligned;
-  if (row.scanner_type !== 'HIGH_RISK') return null;
-  if (row.side === 'SHORT' && support !== null) return entryPrice < support;
-  if (row.side === 'LONG' && resistance !== null) return entryPrice > resistance;
+  if (row.scanner_type !== 'STANDARD' || entryPrice === null || support === null || resistance === null) return null;
+  if (row.side === 'SHORT' || row.side === 'LONG') return support < entryPrice && entryPrice < resistance;
   return null;
 }
 
@@ -141,39 +160,66 @@ function mappedInput(row, approvedToday, consecutiveLosses) {
 }
 
 async function main() {
+  assertVerifiedStagingTarget();
+  queryStarted = true;
   const result = await query(`SELECT s.id::text, s.scanner_type, s.symbol, s.side, s.timeframe,
       s.generated_at, s.status, s.setup_score, s.entry_price::text, s.initial_stop::text,
       s.tp1::text, s.tp2::text, s.tp3::text,
-      s.last_candle_close_at, snapshot.captured_at AS snapshot_captured_at,
+      s.last_candle_close_at,
       snapshot.market_structure_snapshot->>'source' AS structure_source,
       snapshot.market_structure_snapshot->>'support' AS support_lvl,
       snapshot.market_structure_snapshot->>'resistance' AS resistance_lvl,
       snapshot.market_structure_snapshot->>'observedAt' AS structure_observed_at,
-      COALESCE(snapshot.indicator_snapshot->>'ema9', snapshot.indicator_snapshot->'ema'->>'ema9', snapshot.indicator_snapshot->'context'->>'ema9', s.research_snapshot->>'ema9', s.research_snapshot->'context'->>'ema9') AS ema9,
-      COALESCE(snapshot.indicator_snapshot->>'ema20', snapshot.indicator_snapshot->'ema'->>'ema20', snapshot.indicator_snapshot->'context'->>'ema20', s.research_snapshot->>'ema20', s.research_snapshot->'context'->>'ema20') AS ema20,
-      COALESCE(snapshot.indicator_snapshot->'ema'->>'ema50', s.research_snapshot->'ema'->>'ema50') AS ema50,
-      COALESCE(snapshot.indicator_snapshot->'ema'->>'ema200', s.research_snapshot->'ema'->>'ema200') AS ema200,
-      COALESCE(snapshot.indicator_snapshot->'indicators'->>'rsi14', snapshot.indicator_snapshot->'context'->>'rsi', s.research_snapshot->'context'->>'rsi') AS rsi14,
-      COALESCE(snapshot.indicator_snapshot->'indicators'->>'macdLine', s.research_snapshot->'indicators'->>'macdLine') AS macd_line,
-      COALESCE(snapshot.indicator_snapshot->'indicators'->>'macdSignal', s.research_snapshot->'indicators'->>'macdSignal') AS macd_signal,
-      COALESCE(snapshot.indicator_snapshot->'indicators'->>'macdHistogram', s.research_snapshot->'indicators'->>'macdHistogram') AS macd_histogram,
-      COALESCE(snapshot.indicator_snapshot->'indicators'->>'adx14', snapshot.indicator_snapshot->'context'->>'adx', s.research_snapshot->'context'->>'adx') AS adx14,
-      COALESCE(snapshot.indicator_snapshot->'indicators'->>'rollingVwap20', snapshot.indicator_snapshot->'context'->>'vwap', s.research_snapshot->'context'->>'vwap') AS vwap,
-      COALESCE(snapshot.indicator_snapshot->>'priceChangePercent24h', s.research_snapshot->>'priceChangePercent24h') AS price_change_pct,
-      COALESCE(snapshot.indicator_snapshot->'ema'->>'direction', snapshot.indicator_snapshot->'context'->>'emaDirection', s.research_snapshot->'ema'->>'direction', s.research_snapshot->'context'->>'emaDirection') AS ema_dir,
-      COALESCE((snapshot.indicator_snapshot->'context'->>'structureAligned')::boolean, (s.research_snapshot->'context'->>'structureAligned')::boolean) AS structure_aligned,
-      COALESCE(snapshot.indicator_snapshot->>'quoteVolume24h', s.research_snapshot->>'quoteVolume24h', snapshot.volume_snapshot->>'quoteVolume24h') AS quote_volume,
-      COALESCE(snapshot.indicator_snapshot->>'relativeVolume', snapshot.indicator_snapshot->'context'->>'relativeVolume', s.research_snapshot->>'relativeVolume', s.research_snapshot->'context'->>'relativeVolume', snapshot.volume_snapshot->>'relativeVolume') AS relative_volume,
-      COALESCE(snapshot.indicator_snapshot->'supertrend'->>'atr', snapshot.indicator_snapshot->'context'->>'atr', s.research_snapshot->'supertrend'->>'atr', s.research_snapshot->'context'->>'atr') AS atr,
-      COALESCE(snapshot.indicator_snapshot->'supertrend'->>'direction', snapshot.indicator_snapshot->'context'->>'supertrend', CASE WHEN jsonb_typeof(snapshot.indicator_snapshot->'supertrend') = 'string' THEN snapshot.indicator_snapshot->>'supertrend' END, s.research_snapshot->'supertrend'->>'direction', s.research_snapshot->'context'->>'supertrend', CASE WHEN jsonb_typeof(s.research_snapshot->'supertrend') = 'string' THEN s.research_snapshot->>'supertrend' END) AS supertrend_dir,
-      COALESCE(snapshot.indicator_snapshot->>'btcDirection', snapshot.indicator_snapshot->'context'->>'btcDirection', snapshot.indicator_snapshot->'context'->>'btcRegime', s.research_snapshot->>'btcDirection', s.research_snapshot->'context'->>'btcDirection', s.research_snapshot->'context'->>'btcRegime') AS btc_regime,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN COALESCE(snapshot.indicator_snapshot->'ema'->>'ema9',snapshot.indicator_snapshot->'context'->>'ema9') END AS ema9,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN COALESCE(snapshot.indicator_snapshot->'ema'->>'ema20',snapshot.indicator_snapshot->'context'->>'ema20') END AS ema20,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->'ema'->>'ema50' END AS ema50,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->'ema'->>'ema200' END AS ema200,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->'indicators'->>'rsi14' END AS rsi14,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->'indicators'->>'macdLine' END AS macd_line,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->'indicators'->>'macdSignal' END AS macd_signal,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->'indicators'->>'macdHistogram' END AS macd_histogram,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->'indicators'->>'adx14' END AS adx14,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->'indicators'->>'rollingVwap20' END AS vwap,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->>'priceChangePercent24h' END AS price_change_pct,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->'ema'->>'direction' END AS ema_dir,
+      CASE WHEN jsonb_typeof(snapshot.market_structure_snapshot->'structureAligned')='boolean'
+        THEN (snapshot.market_structure_snapshot->>'structureAligned')::boolean END AS structure_aligned,
+      CASE WHEN snapshot.volume_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.volume_snapshot->>'quoteVolume24h' END AS quote_volume,
+      CASE WHEN snapshot.volume_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.volume_snapshot->>'relativeVolume' END AS relative_volume,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->'supertrend'->>'atr' END AS atr,
+      CASE WHEN snapshot.indicator_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.indicator_snapshot->'supertrend'->>'direction' END AS supertrend_dir,
+      CASE WHEN snapshot.derivatives_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
+        THEN snapshot.derivatives_snapshot->>'btcRegime' END AS btc_regime,
       execution.net_realized_pnl::float8 AS net_pnl, execution.closed_at
     FROM public.market_signals s
     LEFT JOIN public.signal_research_snapshots snapshot ON snapshot.signal_id=s.id
     LEFT JOIN LATERAL (
       SELECT SUM(net_realized_pnl)::numeric AS net_realized_pnl, MAX(closed_at) AS closed_at
       FROM public.trade_executions e
-      WHERE e.signal_id=s.id AND e.environment='DEMO' AND e.execution_status='CLOSED' AND e.net_realized_pnl IS NOT NULL
+      WHERE e.signal_id=s.id AND e.exchange='BINANCE' AND e.environment='DEMO'
+        AND e.execution_status='CLOSED' AND e.reconciliation_status='RECONCILED'
+        AND e.net_realized_pnl IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM public.binance_demo_reconciliation_records evidence
+          WHERE evidence.user_id=e.user_id AND evidence.symbol=e.symbol
+            AND evidence.matched_execution_id=e.id AND evidence.record_type='TRADE_FILL'
+        )
     ) execution ON TRUE
     WHERE s.generated_at < NOW() - INTERVAL '15 minutes'
     ORDER BY s.generated_at, s.id`);
@@ -314,5 +360,7 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { await main(); } finally { await pool().end(); }
+  try { await main(); } finally {
+    if (queryStarted && isDatabaseConfigured()) await pool().end();
+  }
 }
