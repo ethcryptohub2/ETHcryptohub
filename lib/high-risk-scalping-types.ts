@@ -34,6 +34,9 @@ export interface ScalpingSetup {
     atr: number | null;
     ema9: number;
     ema20: number;
+    macdLine: number;
+    macdSignal: number;
+    macdHistogram: number;
     vwap: number;
     adx: number;
     supertrend: 'BULLISH' | 'BEARISH';

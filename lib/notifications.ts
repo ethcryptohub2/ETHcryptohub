@@ -3,7 +3,18 @@ import type { PoolClient } from 'pg';
 import { pool, query, recordSignalPersistenceFailure, retryDatabaseWrite } from './db';
 import { processPersistedSignalLifecycle } from './signal-lifecycle';
 import { TABLE_PAGE_SIZE } from './pagination';
-import { attachSignalToQualityDecision, evaluateSharedSignalApproval } from './signal-quality-gate';
+import {
+  attachSignalToQualityDecision,
+  evaluateSharedSignalApproval,
+  resolveFreshBtcRegimeFromSnapshots,
+} from './signal-quality-gate';
+import {
+  getAiHubSignalId,
+  isAiHubPaidUsageAuthorized,
+  isAiHubSignalSupervisorRequested,
+  requestAiHubSignalAdvisories,
+  type AiHubSignalAdvisory,
+} from './ai-hub-signal-supervisor';
 import type {
   MarketScannerCandidate,
   ScannerConfiguration,
@@ -278,6 +289,7 @@ export async function insertSignal(
   client: PoolClient,
   candidate: MarketScannerCandidate,
   settings: NotificationSystemSettings,
+  aiAdvisory?: AiHubSignalAdvisory,
 ) {
   if (
     candidate.status !== 'READY' ||
@@ -322,6 +334,7 @@ export async function insertSignal(
       Number(candidate.supportResistance.support) < candidate.setup.entryPrice &&
       Number(candidate.supportResistance.resistance) > candidate.setup.entryPrice,
     structureReversalConfirmed: candidate.structureReversalConfirmed,
+    aiAdvisory,
     duplicate: false,
     inputSnapshot: candidate,
   });
@@ -448,6 +461,23 @@ export async function persistSignalScan(
   settings: NotificationSystemSettings,
   options: { dispatchNotifications?: boolean } = {},
 ): Promise<{ created: number; createdSignalIds: string[]; signals: Record<string, { id: string; generatedAt: string; expiresAt: string; status: SignalStatus }> }> {
+  let aiAdvisories: Map<string, AiHubSignalAdvisory> | null = null;
+  if (isAiHubSignalSupervisorRequested()) {
+    let btcRegime: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE' = 'UNAVAILABLE';
+    const timeframe = candidates.find(candidate => candidate.status === 'READY')?.timeframe;
+    if (timeframe && isAiHubPaidUsageAuthorized()) {
+      const client = await pool().connect();
+      try {
+        btcRegime = await resolveFreshBtcRegimeFromSnapshots(client, timeframe);
+      } catch {
+        console.error('[ai-hub-signal-supervisor] Fresh BTC regime evidence is unavailable; shortlisted signals will fail closed.');
+      } finally {
+        client.release();
+      }
+    }
+    aiAdvisories = await requestAiHubSignalAdvisories(candidates, btcRegime);
+  }
+
   let createdSignalIds: string[] = [];
   try {
     await retryDatabaseWrite(async () => {
@@ -456,7 +486,13 @@ export async function persistSignalScan(
       try {
         await client.query('BEGIN');
         for (const candidate of candidates) {
-          const createdId = await insertSignal(client, candidate, settings);
+          const hubSignalId = getAiHubSignalId(candidate);
+          const createdId = await insertSignal(
+            client,
+            candidate,
+            settings,
+            hubSignalId ? aiAdvisories?.get(hubSignalId) : undefined,
+          );
           if (createdId) createdSignalIds.push(createdId);
         }
         await client.query('COMMIT');

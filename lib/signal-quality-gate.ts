@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { createHash } from 'node:crypto';
 import { getSignalQualitySupervisorAdvisory } from './ai/agent-runtime';
+import type { AiHubSignalAdvisory } from './ai-hub-signal-supervisor';
 import {
   DEFAULT_SIGNAL_QUALITY_POLICY,
   evaluateSignalGuardian,
@@ -22,6 +23,8 @@ type GateSettings = {
 
 export type QualityGateResult = {
   decisionId: string | null;
+  status: 'APPROVE' | 'REJECT' | 'WAIT';
+  riskFlags: string[];
   deterministicApproved: boolean;
   effectiveApproved: boolean;
   shadowMode: boolean;
@@ -84,9 +87,9 @@ export function extractQualityEnrichment(
     tp1: input.tp1 ?? asFiniteNumber(setup?.tp1 ?? snap.tp1),
     tp2: input.tp2 ?? asFiniteNumber(setup?.tp2 ?? snap.tp2),
     rsi: input.rsi ?? asFiniteNumber(indicators?.rsi14 ?? context?.rsi),
-    macdLine: input.macdLine ?? asFiniteNumber(indicators?.macdLine),
-    macdSignal: input.macdSignal ?? asFiniteNumber(indicators?.macdSignal),
-    macdHistogram: input.macdHistogram ?? asFiniteNumber(indicators?.macdHistogram),
+    macdLine: input.macdLine ?? asFiniteNumber(indicators?.macdLine ?? context?.macdLine),
+    macdSignal: input.macdSignal ?? asFiniteNumber(indicators?.macdSignal ?? context?.macdSignal),
+    macdHistogram: input.macdHistogram ?? asFiniteNumber(indicators?.macdHistogram ?? context?.macdHistogram),
     adx: input.adx ?? asFiniteNumber(indicators?.adx14 ?? context?.adx),
     vwap: input.vwap ?? asFiniteNumber(indicators?.rollingVwap20 ?? context?.vwap),
     ema9: input.ema9 ?? asFiniteNumber(ema?.ema9 ?? context?.ema9),
@@ -101,7 +104,7 @@ export function extractQualityEnrichment(
   };
 }
 
-async function resolveFreshBtcRegimeFromSnapshots(
+export async function resolveFreshBtcRegimeFromSnapshots(
   client: PoolClient,
   timeframe: string,
 ): Promise<SignalQualityInput['btcRegime']> {
@@ -114,7 +117,7 @@ async function resolveFreshBtcRegimeFromSnapshots(
        FROM public.scanner_candidate_snapshots
       WHERE exchange = 'BINANCE'
         AND symbol = 'BTCUSDT'
-        AND scanned_at >= NOW() - INTERVAL '30 minutes'
+        AND scanned_at >= NOW() - INTERVAL '15 minutes'
       ORDER BY CASE WHEN timeframe = $1 THEN 0 ELSE 1 END, scanned_at DESC
       LIMIT 1`,
     [timeframe],
@@ -154,22 +157,33 @@ export async function evaluateSharedSignalApproval(
   input: Omit<SignalQualityInput, 'approvedToday' | 'consecutiveLosses'> & {
     signalKey: string;
     structureReversalConfirmed: boolean | null;
+    aiAdvisory?: AiHubSignalAdvisory;
     inputSnapshot?: unknown;
   },
 ): Promise<QualityGateResult> {
   const relation = await client.query<{ present: boolean }>(
     `SELECT to_regclass('public.signal_quality_settings') IS NOT NULL
             AND to_regclass('public.signal_quality_decision_events') IS NOT NULL
-            AND to_regprocedure('public.normalize_signal_symbol(text)') IS NOT NULL AS present`,
+            AND to_regprocedure('public.normalize_signal_symbol(text)') IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+               WHERE table_schema='public' AND table_name='signal_quality_decisions'
+                 AND column_name='decision_status'
+            )
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+               WHERE table_schema='public' AND table_name='signal_quality_decisions'
+                 AND column_name='risk_flags'
+            ) AS present`,
   );
   if (!relation.rows[0]?.present) {
-    return { decisionId: null, deterministicApproved: false, effectiveApproved: false, shadowMode: false, score: input.setupScore ?? 0, riskReward: null, reasons: ['QUALITY_SCHEMA_NOT_DEPLOYED'] };
+    return { decisionId: null, status: 'WAIT', riskFlags: ['QUALITY_SCHEMA_NOT_DEPLOYED'], deterministicApproved: false, effectiveApproved: false, shadowMode: false, score: input.setupScore ?? 0, riskReward: null, reasons: ['QUALITY_SCHEMA_NOT_DEPLOYED'] };
   }
   await client.query('SELECT pg_advisory_xact_lock(734221, 1)');
   const settingsResult = await client.query<GateSettings>('SELECT * FROM public.signal_quality_settings WHERE id=1');
   const settings = settingsResult.rows[0];
   if (!settings) {
-    return { decisionId: null, deterministicApproved: false, effectiveApproved: false, shadowMode: false, score: input.setupScore ?? 0, riskReward: null, reasons: ['QUALITY_SETTINGS_NOT_CONFIGURED'] };
+    return { decisionId: null, status: 'WAIT', riskFlags: ['QUALITY_SETTINGS_NOT_CONFIGURED'], deterministicApproved: false, effectiveApproved: false, shadowMode: false, score: input.setupScore ?? 0, riskReward: null, reasons: ['QUALITY_SETTINGS_NOT_CONFIGURED'] };
   }
   const normalizedSymbol = normalizeSignalSymbol(input.symbol);
   const activeSignal = normalizedSymbol
@@ -222,35 +236,38 @@ export async function evaluateSharedSignalApproval(
   );
   const duplicateSignal = input.duplicate || Boolean(duplicateResult.rowCount);
   const enriched = extractQualityEnrichment(input);
-  const resolvedBtcRegime = (enriched.btcRegime ?? input.btcRegime) === 'UNAVAILABLE' && settings.enabled
+  const resolvedBtcRegime = (enriched.btcRegime ?? input.btcRegime) === 'UNAVAILABLE'
     ? await resolveFreshBtcRegimeFromSnapshots(client, input.timeframe)
     : (enriched.btcRegime ?? input.btcRegime);
-  const qualityDecision = settings.enabled
-    ? evaluateSignalQuality({
-        ...input,
-        ...enriched,
-        btcRegime: resolvedBtcRegime,
-        duplicate: duplicateSignal,
-        approvedToday: counts.rows[0]?.approved ?? 0,
-        consecutiveLosses: await consecutiveLosses(client),
-      }, {
-        ...DEFAULT_SIGNAL_QUALITY_POLICY,
-        minimumScore: settings.minimum_quality_score,
-        minimumRiskReward: Number(settings.minimum_risk_reward),
-        maximumApprovedDaily: settings.maximum_approved_daily,
-        maximumConsecutiveLosses: settings.maximum_consecutive_losses,
-      })
-    : {
-        approved: true,
-        score: Math.round(input.setupScore ?? 0),
-        riskReward: null,
-        reasons: duplicateSignal ? ['DUPLICATE_SIGNAL'] : [],
-        components: {},
-      };
+  const qualityDecision = evaluateSignalQuality({
+    ...input,
+    ...enriched,
+    btcRegime: resolvedBtcRegime,
+    duplicate: duplicateSignal,
+    approvedToday: counts.rows[0]?.approved ?? 0,
+    consecutiveLosses: settings.enabled ? await consecutiveLosses(client) : 0,
+  }, settings.enabled ? {
+    ...DEFAULT_SIGNAL_QUALITY_POLICY,
+    minimumScore: settings.minimum_quality_score,
+    minimumRiskReward: Number(settings.minimum_risk_reward),
+    maximumApprovedDaily: settings.maximum_approved_daily,
+    maximumConsecutiveLosses: settings.maximum_consecutive_losses,
+  } : DEFAULT_SIGNAL_QUALITY_POLICY);
   const reasons = [...new Set([...qualityDecision.reasons, ...guardian.reasons])];
-  const deterministicApproved = guardian.allowed && !duplicateSignal && qualityDecision.approved;
+  const deterministicApproved = guardian.allowed && !duplicateSignal &&
+    (!settings.enabled || qualityDecision.approved);
+  const status = duplicateSignal || !guardian.allowed
+    ? 'REJECT'
+    : !qualityDecision.evidenceComplete
+      ? 'WAIT'
+      : !settings.enabled
+        ? 'WAIT'
+        : qualityDecision.status;
+  const riskFlags = reasons;
   const shadowMode = !settings.enabled || settings.shadow_mode || !settings.customer_enforcement_enabled;
-  const effectiveApproved = guardian.allowed && !duplicateSignal && (shadowMode || qualityDecision.approved);
+  const evidenceAllowsAdmission = qualityDecision.evidenceComplete;
+  const effectiveApproved = guardian.allowed && !duplicateSignal && evidenceAllowsAdmission &&
+    (shadowMode || qualityDecision.approved);
   const guardianEvidence = {
     normalizedSymbol: guardian.normalizedSymbol,
     cooldownMinutes: settings.symbol_cooldown_minutes,
@@ -268,34 +285,39 @@ export async function evaluateSharedSignalApproval(
   };
   const inputSnapshot = JSON.stringify({ candidate: input.inputSnapshot ?? {}, guardian: guardianEvidence });
   const advisory = guardian.allowed
-    ? await getSignalQualitySupervisorAdvisory(client)
+    ? input.aiAdvisory ?? await getSignalQualitySupervisorAdvisory(client)
     : { status: 'SKIPPED', reason: 'DETERMINISTIC_GUARDIAN_REJECTION' };
   const saved = await client.query<{ id: string }>(
     `INSERT INTO public.signal_quality_decisions (
        signal_key, scanner_type, symbol, side, timeframe, quality_score, risk_reward,
-       deterministic_approved, effective_approved, shadow_mode, reasons, components, ai_advisory, input_snapshot
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13::jsonb,$14::jsonb)
+       deterministic_approved, effective_approved, shadow_mode, decision_status, risk_flags,
+       reasons, components, ai_advisory, input_snapshot
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb,$15::jsonb,$16::jsonb)
      ON CONFLICT (signal_key) DO UPDATE SET
        quality_score=EXCLUDED.quality_score, risk_reward=EXCLUDED.risk_reward,
        deterministic_approved=EXCLUDED.deterministic_approved,
        effective_approved=EXCLUDED.effective_approved, shadow_mode=EXCLUDED.shadow_mode,
-        reasons=EXCLUDED.reasons, components=EXCLUDED.components, ai_advisory=EXCLUDED.ai_advisory,
-        input_snapshot=EXCLUDED.input_snapshot
+       decision_status=EXCLUDED.decision_status, risk_flags=EXCLUDED.risk_flags,
+       reasons=EXCLUDED.reasons, components=EXCLUDED.components, ai_advisory=EXCLUDED.ai_advisory,
+       input_snapshot=EXCLUDED.input_snapshot
      RETURNING id::text`,
     [input.signalKey, input.scannerType, input.symbol, input.side, input.timeframe, qualityDecision.score,
-      qualityDecision.riskReward, deterministicApproved, effectiveApproved, shadowMode,
-      JSON.stringify(reasons), JSON.stringify({ ...qualityDecision.components, symbolGuardian: guardian.allowed ? 1 : 0 }),
+      qualityDecision.riskReward, deterministicApproved, effectiveApproved, shadowMode, status,
+      JSON.stringify(riskFlags), JSON.stringify(reasons),
+      JSON.stringify({ ...qualityDecision.components, symbolGuardian: guardian.allowed ? 1 : 0 }),
       JSON.stringify(advisory), inputSnapshot],
   );
   const savedId = saved.rows[0]?.id;
   if (!savedId) throw new Error('Signal quality decision could not be persisted.');
   const eventKey = createHash('sha256').update(JSON.stringify({
-     signalKey: input.signalKey,
-     deterministicApproved,
-     effectiveApproved,
-     shadowMode,
-     reasons,
-     guardianEvidence,
+    signalKey: input.signalKey,
+    deterministicApproved,
+    effectiveApproved,
+    shadowMode,
+    status,
+    riskFlags,
+    reasons,
+    guardianEvidence,
   })).digest('hex');
   await client.query(
     `INSERT INTO public.signal_quality_decision_events (
@@ -308,12 +330,14 @@ export async function evaluateSharedSignalApproval(
   );
   return {
     decisionId: savedId,
-     deterministicApproved,
+    status,
+    riskFlags,
+    deterministicApproved,
     effectiveApproved,
     shadowMode,
-     score: qualityDecision.score,
-     riskReward: qualityDecision.riskReward,
-     reasons,
+    score: qualityDecision.score,
+    riskReward: qualityDecision.riskReward,
+    reasons,
   };
 }
 

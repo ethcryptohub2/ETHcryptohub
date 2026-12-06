@@ -4,11 +4,15 @@ import { useEffect, useState } from 'react';
 
 type Analytics = {
   settings: { shadow_mode: boolean; customer_enforcement_enabled: boolean; minimum_quality_score: number; minimum_risk_reward: string; maximum_approved_daily: number; maximum_consecutive_losses: number; symbol_cooldown_minutes: number } | null;
-  decisions: { total: number; approved: number; rejected: number; average_score: number | null };
+  decisions: { total: number; approved: number; rejected: number; waiting: number; shadow_retained: number; average_score: number | null };
+  advisory: { approved: number; rejected: number; waiting: number; not_sent: number; batches: number };
+  hubUsage: Array<{ provider: string | null; provider_type: string | null; model: string | null; signal_decisions: number; batches: number; approved: number; rejected: number; waiting: number; average_quality_score: number | null; average_latency_ms: number | null; cost_usd: string | null }>;
+  aiHubReasons: Array<{ reason: string; count: number }>;
   strategy: Array<{ scanner_type: string; total: number; approved: number; average_score: number }>;
   reasons: Array<{ reason: string; count: number }>;
   performance: { trades: number; netPnl: number; winRate: number | null; profitFactor: number | null; expectancy: number | null; maximumDrawdown: number };
   providers: Array<{ id: number; provider_name: string; provider_type: string; model_name: string; enabled: boolean; zero_cost_verified: boolean; daily_request_limit: number; requests_today: number; last_status: string | null; response_ms: number | null; last_tested_at: string | null; sanitized_error_code: string | null }>;
+  providerUsage: Array<{ provider_id: number | null; provider_name: string | null; requests: number; successful: number; failed: number; input_tokens: string; output_tokens: string; estimated_cost_usd: string; reported_cost_usd: string; reported_cost_events: number; average_response_ms: number | null; failover_attempts: number }>;
   warning: string;
 };
 
@@ -123,6 +127,23 @@ export function SignalQualityTab() {
       <p style={{ marginBottom: 0, color: 'var(--text-muted)' }}>{data.warning}</p>
     </div>
     <div className="card" style={{ padding: 16 }}>
+      <h3>Original candidates vs. quality decisions</h3>
+      <p>{data.decisions.total} recorded original candidates · {data.decisions.approved} deterministic APPROVE · {data.decisions.rejected} REJECT · {data.decisions.waiting} WAIT · {data.decisions.shadow_retained} retained in Shadow Mode.</p>
+      <p>AI Hub Shadow outcomes (advisory only): APPROVE {data.advisory.approved} · REJECT {data.advisory.rejected} · WAIT {data.advisory.waiting} · not submitted / gated {data.advisory.not_sent} · saved batches {data.advisory.batches}.</p>
+      <p>AI Hub non-approvals are shadow comparisons only; Hub REJECT/WAIT does not remove a signal or alter execution.</p>
+    </div>
+    <div className="card" style={{ padding: 16 }}><h3>AI Hub provider usage · saved Shadow decisions</h3>
+      {data.hubUsage.length ? data.hubUsage.map((usage) => <p key={`${usage.provider ?? 'unreported'}-${usage.model ?? 'unknown'}`}>
+        {usage.provider ?? 'Provider not reported (cached response)'} · {usage.model ?? 'model not reported'} ·
+        {' '}{usage.signal_decisions} decisions / {usage.batches} batches ·
+        {' '}APPROVE {usage.approved} / REJECT {usage.rejected} / WAIT {usage.waiting} ·
+        {' '}average score {usage.average_quality_score === null ? 'unavailable' : usage.average_quality_score} ·
+        {' '}{usage.average_latency_ms === null ? 'latency unavailable' : `${usage.average_latency_ms} ms average`} ·
+        {' '}cost {usage.cost_usd === null ? 'not returned by the Supervisor API' : `$${Number(usage.cost_usd).toFixed(4)}`}
+      </p>) : <p>No AI Hub decisions have been recorded.</p>}
+      <small>Saved decisions are advisory only. Hub API responses do not include token usage or cost; verify spend in the AI Hub Admin before authorizing paid calls.</small>
+    </div>
+    <div className="card" style={{ padding: 16 }}>
       <h3>Quality policy</h3>
       <p className="muted">These limits do not enable customer enforcement or change shadow mode.</p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: 12 }}>
@@ -155,10 +176,13 @@ export function SignalQualityTab() {
     <div className="card" style={{ padding: 16 }}><h3>Deterministic rejection reasons</h3>
       {data.reasons.length ? <ul>{data.reasons.map((item) => <li key={item.reason}>{item.reason}: {item.count}</li>)}</ul> : <p>No shadow decisions recorded yet.</p>}
     </div>
+    <div className="card" style={{ padding: 16 }}><h3>AI Hub rejection reasons and risk flags</h3>
+      {data.aiHubReasons.length ? <ul>{data.aiHubReasons.map((item) => <li key={item.reason}>{item.reason}: {item.count}</li>)}</ul> : <p>No AI Hub risks reported.</p>}
+    </div>
     <div className="card" style={{ padding: 16 }}><h3>Strategy quality</h3>
       {data.strategy.map((item) => <p key={item.scanner_type}>{item.scanner_type}: {item.approved}/{item.total} approved · average {item.average_score}</p>)}
     </div>
-    <div className="card" style={{ padding: 16 }}><h3>AI provider health</h3>
+    <div className="card" style={{ padding: 16 }}><h3>SmartExit local AI provider health</h3>
       {data.providers.map((provider) => <p key={provider.id}>
         {provider.provider_name} · {provider.enabled ? 'ENABLED' : 'DISABLED'} · {provider.model_name || 'Model not configured'} ·
         {' '}{provider.last_status ?? 'UNTESTED'} · {provider.response_ms == null ? 'latency unavailable' : `${provider.response_ms} ms`} ·
@@ -168,6 +192,15 @@ export function SignalQualityTab() {
         {provider.sanitized_error_code ? ` · ${provider.sanitized_error_code}` : ''}
       </p>)}
       {!data.providers.length && <p>No provider health telemetry available.</p>}
+    </div>
+    <div className="card" style={{ padding: 16 }}><h3>SmartExit local provider usage · last 30 days</h3>
+      {data.providerUsage.length ? data.providerUsage.map((usage) => <p key={`${usage.provider_id ?? 'removed'}-${usage.provider_name ?? 'unknown'}`}>
+        {usage.provider_name ?? `Provider ${usage.provider_id ?? 'removed'}`} · {usage.successful}/{usage.requests} successful · {usage.failed} failed ·
+        {' '}{usage.average_response_ms === null ? 'latency unavailable' : `${usage.average_response_ms} ms average`} ·
+        {' '}estimated ${Number(usage.estimated_cost_usd).toFixed(4)} · reported {usage.reported_cost_events ? `$${Number(usage.reported_cost_usd).toFixed(4)}` : 'unreported'} ·
+        {' '}{usage.failover_attempts} failover attempts
+      </p>) : <p>No provider usage events in this period.</p>}
+      <small>Estimated reservation and provider-reported cost are shown separately; neither is exchange evidence.</small>
     </div>
   </section>;
 }

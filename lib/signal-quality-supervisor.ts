@@ -47,6 +47,8 @@ export type SignalQualityPolicy = {
 
 export type SignalQualityDecision = {
   approved: boolean;
+  status: 'APPROVE' | 'REJECT' | 'WAIT';
+  evidenceComplete: boolean;
   score: number;
   riskReward: number | null;
   reasons: string[];
@@ -187,50 +189,80 @@ function isFiniteNumber(value: number | null | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+function hasCompleteEvidence(input: SignalQualityInput, fresh: boolean): boolean {
+  const standardStructureValid =
+    isFinitePositive(input.entryPrice) &&
+    isFinitePositive(input.support) &&
+    input.support < input.entryPrice &&
+    isFinitePositive(input.resistance) &&
+    input.resistance > input.entryPrice;
+
+  return fresh &&
+    (input.supertrend === 'BULLISH' || input.supertrend === 'BEARISH') &&
+    (input.emaDirection === 'BULLISH' || input.emaDirection === 'BEARISH' || input.emaDirection === 'MIXED') &&
+    (input.btcRegime === 'BULLISH' || input.btcRegime === 'BEARISH' || input.btcRegime === 'NEUTRAL') &&
+    typeof input.structureAligned === 'boolean' &&
+    isFinitePositive(input.entryPrice) &&
+    isFinitePositive(input.stopLoss) &&
+    isFinitePositive(input.tp3) &&
+    isFinitePositive(input.quoteVolume24h) &&
+    isFiniteNumber(input.relativeVolume) &&
+    isFinitePositive(input.atr) &&
+    isFiniteNumber(input.setupScore) &&
+    isFiniteNumber(input.rsi) &&
+    isFiniteNumber(input.macdLine) &&
+    isFiniteNumber(input.macdSignal) &&
+    isFiniteNumber(input.macdHistogram) &&
+    isFiniteNumber(input.adx) &&
+    isFinitePositive(input.vwap) &&
+    isFinitePositive(input.ema9) &&
+    isFinitePositive(input.ema20) &&
+    (input.scannerType !== 'STANDARD' ||
+      (isFinitePositive(input.ema50) &&
+        isFinitePositive(input.ema200) &&
+        standardStructureValid));
+}
+
 function validateIndicatorConfirmation(input: SignalQualityInput): boolean {
   const isLong = input.side === 'LONG';
   const entry = input.entryPrice;
-  if (!isFinitePositive(entry)) return false;
+  if (!isFinitePositive(entry) ||
+      !isFiniteNumber(input.rsi) ||
+      !isFiniteNumber(input.macdLine) ||
+      !isFiniteNumber(input.macdSignal) ||
+      !isFiniteNumber(input.macdHistogram) ||
+      !isFiniteNumber(input.adx) ||
+      !isFinitePositive(input.vwap) ||
+      !isFinitePositive(input.ema9) ||
+      !isFinitePositive(input.ema20) ||
+      (input.scannerType === 'STANDARD' &&
+        (!isFinitePositive(input.ema50) || !isFinitePositive(input.ema200)))) {
+    return false;
+  }
 
-  if (isFinitePositive(input.ema9) && isFinitePositive(input.ema20)) {
-    if (isLong ? !(input.ema9 > input.ema20 && entry > input.ema20) : !(input.ema9 < input.ema20 && entry < input.ema20)) {
-      return false;
-    }
+  if (isLong ? !(input.ema9 > input.ema20 && entry > input.ema20) : !(input.ema9 < input.ema20 && entry < input.ema20)) {
+    return false;
   }
   if (input.scannerType === 'STANDARD') {
-    if (isFinitePositive(input.ema200) && (isLong ? entry <= input.ema200 : entry >= input.ema200)) {
+    if (isLong ? entry <= input.ema200! : entry >= input.ema200!) {
       return false;
     }
-    if (isFinitePositive(input.ema20) && isFinitePositive(input.ema50)) {
-      if (isLong ? input.ema20 <= input.ema50 : input.ema20 >= input.ema50) return false;
-    }
+    if (isLong ? input.ema20! <= input.ema50! : input.ema20! >= input.ema50!) return false;
     if (isFiniteNumber(input.priceChangePercent24h)) {
       if (isLong ? input.priceChangePercent24h < 0 : input.priceChangePercent24h > 0) return false;
     }
   }
-  if (input.rsi !== undefined && input.rsi !== null) {
-    if (!Number.isFinite(input.rsi) || input.rsi < 0 || input.rsi > 100) return false;
-    if (input.scannerType === 'HIGH_RISK') {
-      if (isLong ? (input.rsi < 50 || input.rsi > 75) : (input.rsi > 50 || input.rsi < 25)) return false;
-    } else {
-      if (isLong ? (input.rsi < 45 || input.rsi > 72) : (input.rsi > 55 || input.rsi < 28)) return false;
-    }
+  if (!Number.isFinite(input.rsi) || input.rsi < 0 || input.rsi > 100) return false;
+  if (input.scannerType === 'HIGH_RISK') {
+    if (isLong ? (input.rsi < 50 || input.rsi > 75) : (input.rsi > 50 || input.rsi < 25)) return false;
+  } else {
+    if (isLong ? (input.rsi < 45 || input.rsi > 72) : (input.rsi > 55 || input.rsi < 28)) return false;
   }
-  if (input.macdHistogram !== undefined && input.macdHistogram !== null) {
-    if (!Number.isFinite(input.macdHistogram)) return false;
-    if (isLong ? input.macdHistogram <= 0 : input.macdHistogram >= 0) return false;
-  }
-  if (isFiniteNumber(input.macdLine) && isFiniteNumber(input.macdSignal)) {
-    if (isLong ? input.macdLine <= input.macdSignal : input.macdLine >= input.macdSignal) return false;
-  }
-  if (input.adx !== undefined && input.adx !== null) {
-    const minAdx = input.scannerType === 'HIGH_RISK' ? 18 : 20;
-    if (!Number.isFinite(input.adx) || input.adx < minAdx) return false;
-  }
-  if (input.vwap !== undefined && input.vwap !== null) {
-    if (!isFinitePositive(input.vwap)) return false;
-    if (isLong ? entry <= input.vwap : entry >= input.vwap) return false;
-  }
+  if (isLong ? input.macdHistogram! <= 0 || input.macdLine! <= input.macdSignal! :
+      input.macdHistogram! >= 0 || input.macdLine! >= input.macdSignal!) return false;
+  const minAdx = input.scannerType === 'HIGH_RISK' ? 18 : 20;
+  if (input.adx < minAdx) return false;
+  if (isLong ? entry <= input.vwap : entry >= input.vwap) return false;
   return true;
 }
 
@@ -286,6 +318,7 @@ export function evaluateSignalQuality(
   const age = input.evaluatedAtMs - input.generatedAtMs;
   const fresh = interval !== null && Number.isFinite(age) && age >= 0 &&
     age <= Math.max(interval * 1.5, 5 * 60_000);
+  const evidenceComplete = hasCompleteEvidence(input, fresh);
   const indicatorConfirmed = validateIndicatorConfirmation(input);
   const trendAligned = input.supertrend === expectedDirection &&
     input.emaDirection === expectedDirection &&
@@ -307,7 +340,11 @@ export function evaluateSignalQuality(
     Number.isFinite(stopToAtr) && stopToAtr >= 1 - 1e-9 &&
     riskPercent >= 0.75 - 1e-9 && riskPercent <= maxRiskPercent + 1e-9;
 
-  let structureRoomOk = true;
+  const opposingLevel = isLong ? input.resistance : input.support;
+  let structureRoomOk = input.scannerType !== 'STANDARD' ||
+    (isLong
+      ? isFinitePositive(opposingLevel) && isFinitePositive(input.entryPrice) && opposingLevel > input.entryPrice
+      : isFinitePositive(opposingLevel) && isFinitePositive(input.entryPrice) && opposingLevel < input.entryPrice);
   if (isFinitePositive(input.entryPrice) && risk > 0) {
     const firstTarget = isFinitePositive(input.tp1)
       ? input.tp1
@@ -335,6 +372,7 @@ export function evaluateSignalQuality(
   const reasons: string[] = [];
   if (input.duplicate) reasons.push('DUPLICATE_SIGNAL');
   if (!fresh) reasons.push('STALE_ENTRY');
+  if (!evidenceComplete) reasons.push('EVIDENCE_INCOMPLETE');
   if (input.supertrend !== expectedDirection || input.emaDirection !== expectedDirection) {
     reasons.push('MULTI_TIMEFRAME_TREND_UNVERIFIED');
   }
@@ -351,6 +389,8 @@ export function evaluateSignalQuality(
   if (score < policy.minimumScore) reasons.push('QUALITY_SCORE_BELOW_MINIMUM');
   return {
     approved: reasons.length === 0,
+    status: !evidenceComplete ? 'WAIT' : reasons.length === 0 ? 'APPROVE' : 'REJECT',
+    evidenceComplete,
     score,
     riskReward,
     reasons,

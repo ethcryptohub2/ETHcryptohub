@@ -8,11 +8,13 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   try {
     await requireAdmin();
-    const [settings, decisions, strategy, reasons, pnl, providers] = await Promise.all([
+    const [settings, decisions, strategy, reasons, aiHubReasons, pnl, providers, advisory, hubUsage, providerUsage] = await Promise.all([
       query('SELECT * FROM public.signal_quality_settings WHERE id=1'),
       query(`SELECT COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE deterministic_approved)::int AS approved,
-        COUNT(*) FILTER (WHERE NOT deterministic_approved)::int AS rejected,
+        COUNT(*) FILTER (WHERE decision_status = 'APPROVE')::int AS approved,
+        COUNT(*) FILTER (WHERE decision_status = 'REJECT')::int AS rejected,
+        COUNT(*) FILTER (WHERE decision_status = 'WAIT')::int AS waiting,
+        COUNT(*) FILTER (WHERE shadow_mode AND NOT deterministic_approved AND effective_approved)::int AS shadow_retained,
         ROUND(AVG(quality_score),2)::float8 AS average_score
         FROM public.signal_quality_decisions`),
       query(`SELECT scanner_type, COUNT(*)::int AS total,
@@ -22,6 +24,14 @@ export async function GET() {
       query(`SELECT reason, COUNT(*)::int AS count FROM public.signal_quality_decision_events d,
         LATERAL jsonb_array_elements_text(d.reasons) reason
         GROUP BY reason ORDER BY count DESC, reason LIMIT 20`),
+      query(`SELECT risk.reason, COUNT(*)::int AS count
+        FROM public.signal_quality_decisions d
+        CROSS JOIN LATERAL jsonb_array_elements_text(
+          CASE WHEN jsonb_typeof(d.ai_advisory->'risks') = 'array'
+            THEN d.ai_advisory->'risks' ELSE '[]'::jsonb END
+        ) AS risk(reason)
+        WHERE d.ai_advisory->>'source' = 'AI_HUB'
+        GROUP BY risk.reason ORDER BY count DESC, risk.reason LIMIT 20`),
       query<{ net_realized_pnl: string }>(`SELECT net_realized_pnl::text
         FROM public.trade_executions WHERE environment='DEMO' AND execution_status='CLOSED'
           AND net_realized_pnl IS NOT NULL ORDER BY closed_at, id`),
@@ -47,6 +57,44 @@ export async function GET() {
           LIMIT 1
         ) latest ON TRUE
         ORDER BY p.priority, p.id`),
+      query(`SELECT
+        COUNT(*) FILTER (WHERE ai_advisory->>'source' = 'AI_HUB' AND ai_advisory->>'decision' = 'APPROVE')::int AS approved,
+        COUNT(*) FILTER (WHERE ai_advisory->>'source' = 'AI_HUB' AND ai_advisory->>'decision' = 'REJECT')::int AS rejected,
+        COUNT(*) FILTER (WHERE ai_advisory->>'source' = 'AI_HUB' AND ai_advisory->>'decision' = 'WAIT')::int AS waiting,
+        COUNT(*) FILTER (WHERE ai_advisory->>'source' = 'AI_HUB_GATE')::int AS not_sent,
+        COUNT(DISTINCT ai_advisory->>'request_id') FILTER (WHERE ai_advisory->>'source' = 'AI_HUB')::int AS batches
+        FROM public.signal_quality_decisions`),
+      query(`SELECT ai_advisory->>'provider' AS provider,
+        ai_advisory->>'provider_type' AS provider_type,
+        ai_advisory->>'model' AS model,
+        COUNT(*)::int AS signal_decisions,
+        COUNT(DISTINCT ai_advisory->>'request_id')::int AS batches,
+        COUNT(*) FILTER (WHERE ai_advisory->>'decision' = 'APPROVE')::int AS approved,
+        COUNT(*) FILTER (WHERE ai_advisory->>'decision' = 'REJECT')::int AS rejected,
+        COUNT(*) FILTER (WHERE ai_advisory->>'decision' = 'WAIT')::int AS waiting,
+        ROUND(AVG(NULLIF(ai_advisory->>'quality_score', '')::numeric), 2)::float8 AS average_quality_score,
+        ROUND(AVG(NULLIF(ai_advisory->>'latency_ms', '')::numeric))::int AS average_latency_ms,
+        NULL::text AS cost_usd
+        FROM public.signal_quality_decisions
+        WHERE ai_advisory->>'source' = 'AI_HUB'
+        GROUP BY ai_advisory->>'provider', ai_advisory->>'provider_type', ai_advisory->>'model'
+        ORDER BY provider`),
+      query(`SELECT e.provider_id, p.provider_name,
+        COUNT(*)::int AS requests,
+        COUNT(*) FILTER (WHERE e.status = 'SUCCESS')::int AS successful,
+        COUNT(*) FILTER (WHERE e.status IN ('FAILURE','RATE_LIMITED'))::int AS failed,
+        COALESCE(SUM(e.input_tokens), 0)::bigint AS input_tokens,
+        COALESCE(SUM(e.output_tokens), 0)::bigint AS output_tokens,
+        COALESCE(SUM(e.estimated_cost_usd), 0)::text AS estimated_cost_usd,
+        COALESCE(SUM(e.reported_cost_usd), 0)::text AS reported_cost_usd,
+        COUNT(e.reported_cost_usd)::int AS reported_cost_events,
+        ROUND(AVG(e.response_ms) FILTER (WHERE e.response_ms IS NOT NULL))::int AS average_response_ms,
+        COUNT(*) FILTER (WHERE e.failover)::int AS failover_attempts
+        FROM public.ai_provider_usage_events e
+        LEFT JOIN public.ai_provider_configs p ON p.id = e.provider_id
+        WHERE e.created_at >= NOW() - INTERVAL '30 days'
+        GROUP BY e.provider_id, p.provider_name
+        ORDER BY p.provider_name NULLS LAST, e.provider_id`),
     ]);
     const values = pnl.rows.map((row) => Number(row.net_realized_pnl));
     const wins = values.filter((value) => value > 0);
@@ -63,10 +111,14 @@ export async function GET() {
     }
     return NextResponse.json({ data: {
       settings: settings.rows[0] ?? null,
-      decisions: decisions.rows[0] ?? { total: 0, approved: 0, rejected: 0, average_score: null },
+      decisions: decisions.rows[0] ?? { total: 0, approved: 0, rejected: 0, waiting: 0, shadow_retained: 0, average_score: null },
+      advisory: advisory.rows[0] ?? { approved: 0, rejected: 0, waiting: 0, not_sent: 0, batches: 0 },
+      hubUsage: hubUsage.rows,
+      aiHubReasons: aiHubReasons.rows,
       strategy: strategy.rows,
       reasons: reasons.rows,
       providers: providers.rows,
+      providerUsage: providerUsage.rows,
       performance: {
         trades: values.length,
         netPnl: values.reduce((sum, value) => sum + value, 0),
