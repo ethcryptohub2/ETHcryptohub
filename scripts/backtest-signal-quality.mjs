@@ -114,6 +114,26 @@ export function chronologicalFoldRanges(length, warmup, foldCount = 5) {
   return ranges;
 }
 
+export function summarizeZeroOosDiagnosis(input) {
+  const oosVerified = input.outOfSampleBaseline?.verifiedTrades ?? 0;
+  const oosProposedTrades = input.outOfSampleProposed?.verifiedTrades ?? 0;
+  const oosProposedPf = input.outOfSampleProposed?.profitFactor ?? null;
+  const oosProposedExp = input.outOfSampleProposed?.expectancy ?? null;
+  const liveTradingAuthorized =
+    oosProposedTrades >= 30 &&
+    oosProposedPf !== null && oosProposedPf > 1.2 &&
+    oosProposedExp !== null && oosProposedExp > 0;
+  return {
+    circuitBreakerDeadlocked: input.deadlockAt !== null,
+    deadlockSignalIndex: input.deadlockSignalIndex,
+    deadlockAt: input.deadlockAt,
+    rejectedByCircuitBreaker: input.rejectedByCircuitBreaker,
+    oosVerifiedTrades: oosVerified,
+    statelessOosApprovals: input.statelessOosApprovals,
+    liveTradingAuthorized,
+  };
+}
+
 function mappedInput(row, approvedToday, consecutiveLosses) {
   const ema9 = finiteNumber(row.ema9);
   const ema20 = finiteNumber(row.ema20);
@@ -226,11 +246,14 @@ async function main() {
   const rows = result.rows;
   const normalized = rows.map((row) => ({ ...row, netPnl: row.net_pnl === null ? null : Number(row.net_pnl) }));
   const approved = [];
+  const statelessApproved = [];
   const approvedClosures = [];
   const rejectionReasonCounts = new Map();
   const rejectionReasonCountsByScanner = new Map();
   let consecutiveLosses = 0; let day = ''; let approvedToday = 0;
-  for (const row of normalized) {
+  let deadlockSignalIndex = null; let deadlockAt = null;
+  for (let index = 0; index < normalized.length; index += 1) {
+    const row = normalized[index];
     const signalAt = timestampMs(row.generated_at);
     const signalDay = new Date(signalAt).toISOString().slice(0, 10);
     if (signalDay !== day) {
@@ -241,7 +264,16 @@ async function main() {
       const event = approvedClosures.shift();
       consecutiveLosses = event.pnl < 0 ? consecutiveLosses + 1 : 0;
     }
-    const decision = evaluateSignalQuality(mappedInput(row, approvedToday, consecutiveLosses));
+    if (consecutiveLosses >= 2 && deadlockAt === null) {
+      deadlockSignalIndex = index;
+      deadlockAt = row.generated_at instanceof Date ? row.generated_at.toISOString() : String(row.generated_at);
+    }
+    const baseInput = mappedInput(row, approvedToday, consecutiveLosses);
+    const decision = evaluateSignalQuality(baseInput);
+    const statelessDecision = evaluateSignalQuality({ ...baseInput, approvedToday: 0, consecutiveLosses: 0 });
+    if (statelessDecision.approved) {
+      statelessApproved.push({ ...row, qualityScore: statelessDecision.score });
+    }
     for (const reason of decision.reasons) {
       rejectionReasonCounts.set(reason, (rejectionReasonCounts.get(reason) ?? 0) + 1);
       const strategyCounts = rejectionReasonCountsByScanner.get(row.scanner_type) ?? new Map();
@@ -260,6 +292,7 @@ async function main() {
   const warmup = Math.floor(rows.length * 0.3);
   const testRows = normalized.slice(warmup);
   const approvedIds = new Set(approved.map((row) => row.id));
+  const statelessApprovedIds = new Set(statelessApproved.map((row) => row.id));
   const folds = chronologicalFoldRanges(rows.length, warmup).map(({ start, end }) => {
     const test = normalized.slice(start, end);
     return {
@@ -295,14 +328,17 @@ async function main() {
       completeHistory: {
         baseline: metrics(allSignals),
         proposed: metrics(strategyApproved),
+        statelessDiagnostic: metrics(allSignals.filter((row) => statelessApprovedIds.has(row.id))),
       },
       outOfSample: {
         baseline: metrics(oosSignals),
         proposed: metrics(oosSignals.filter((row) => strategyApprovedIds.has(row.id))),
+        statelessDiagnostic: metrics(oosSignals.filter((row) => statelessApprovedIds.has(row.id))),
       },
       verifiedTradeHorizon: {
         baseline: metrics(strategyVerifiedOos),
         proposed: metrics(strategyVerifiedOos.filter((row) => strategyApprovedIds.has(row.id))),
+        statelessDiagnostic: metrics(strategyVerifiedOos.filter((row) => statelessApprovedIds.has(row.id))),
       },
     }];
   }));
@@ -333,15 +369,30 @@ async function main() {
   );
   const formatCounts = (counts) => Object.fromEntries([...counts.entries()].sort(([a], [b]) => a.localeCompare(b)));
 
+  const outOfSampleBaseline = metrics(testRows);
+  const outOfSampleProposed = metrics(testRows.filter((row) => approvedIds.has(row.id)));
+  const zeroOosDiagnosis = summarizeZeroOosDiagnosis({
+    outOfSampleBaseline,
+    outOfSampleProposed,
+    deadlockSignalIndex,
+    deadlockAt,
+    rejectedByCircuitBreaker: rejectionReasonCounts.get('CONSECUTIVE_LOSS_CIRCUIT_BREAKER') ?? 0,
+    statelessOosApprovals: {
+      STANDARD: strategyResults.STANDARD.outOfSample.statelessDiagnostic.signals,
+      HIGH_RISK: strategyResults.HIGH_RISK.outOfSample.statelessDiagnostic.signals,
+    },
+  });
+
   const report = {
     generatedAt: new Date().toISOString(),
     methodology: 'Fixed policy; chronological 30% warmup followed by five equal, non-overlapping forward test folds plus 50/25/25 train/validation/holdout split. Decisions use only signal-time snapshots and prior approved closed outcomes; daily caps reset at UTC day boundaries while the loss breaker persists across days.',
     caveats: ['Historical MFE/MAE is unavailable from signal rows alone.', 'Missing net P&L is excluded from financial metrics.', 'Results do not authorize customer enforcement.'],
     policy: { minimumScore: 85, minimumRiskReward: 2, maximumApprovedDaily: 5, maximumConsecutiveLosses: 2, minimumQuoteVolume: 10_000_000 },
+    zeroOosDiagnosis,
     completeHistory: metrics(normalized),
     completeHistoryProposed: metrics(approved),
-    outOfSampleBaseline: metrics(testRows),
-    outOfSampleProposed: metrics(testRows.filter((row) => approvedIds.has(row.id))),
+    outOfSampleBaseline,
+    outOfSampleProposed,
     trainValidationHoldout,
     regimeBreakdown,
     folds,

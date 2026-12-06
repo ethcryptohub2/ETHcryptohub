@@ -400,6 +400,7 @@ test('admin: Staging reporting and maintenance acceptance', async ({ page }) => 
 
 test('user: Staging reporting and scanner acceptance', async ({ page }) => {
   test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  test.setTimeout(100_000);
   if (process.env.SMARTEXIT_TEST_MOBILE === 'true') await page.setViewportSize({ width: 390, height: 844 });
   await withSignedInPage(page, 'user', async (origin) => {
     expect(origin).toBe('https://smartexit-staging.onrender.com');
@@ -416,8 +417,18 @@ test('user: Staging reporting and scanner acceptance', async ({ page }) => {
       expect(result.status()).toBe(200);
       return await result.json();
     };
-    const first = await readCoverage(1);
-    const cycle = first.v2State;
+    let first: Awaited<ReturnType<typeof readCoverage>> | undefined;
+    await expect.poll(async () => {
+      const snapshot = await readCoverage(1);
+      first = snapshot;
+      const state = snapshot.v2State;
+      return Boolean(state?.completedAt && state.totalBatches > 0 && state.completedBatches === state.totalBatches);
+    }, {
+      message: 'wait for active scanner cycle to complete before running strict coverage assertions',
+      timeout: 75_000,
+      intervals: [2_000, 3_000, 5_000],
+    }).toBe(true);
+    const cycle = first!.v2State;
     expect(cycle?.completedAt, 'audit requires a completed scanner cycle').toBeTruthy();
     expect(cycle.completedBatches).toBe(cycle.totalBatches);
     expect(cycle.successfulCount).toBe(first.data.eligibleCount);
@@ -456,10 +467,13 @@ async function assertResponsiveShell(page: Page, origin: string, path: string) {
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(mobileToggle).toBeVisible();
   await mobileToggle.click();
+  const drawer = page.locator('.panel-navigation');
+  await expect(drawer).toHaveClass(/is-mobile-open/);
   const closeNav = page.getByRole('button', { name: 'Close navigation' });
   await expect(closeNav).toBeVisible();
   await closeNav.click();
-  await expect(closeNav).toBeHidden();
+  await expect(drawer).not.toHaveClass(/is-mobile-open/);
+  await expect(page.getByRole('button', { name: 'Dismiss navigation' })).toBeHidden();
   const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(mobileOverflow).toBeLessThanOrEqual(1);
 }
@@ -656,5 +670,99 @@ test('user: forged userId cannot read another account’s credentials or subscri
         ('events' in data && Array.isArray(data.events) && data.events.length > 0)
       ),
     ));
+  });
+});
+
+test('user & admin: Flash Messaging, Fresh Cycle preview, Square settings, and Copilot/notifications persistence', async ({ browser, page }) => {
+  await withAdminAndUser(browser, page, async (adminPage, origin) => {
+    await test.step('Flash Messaging customer vs admin isolation', async () => {
+      const userAnnouncements = await page.request.get(`${origin}/api/announcements`);
+      expect(userAnnouncements.status()).toBe(200);
+      const userPayload = await userAnnouncements.json() as { data?: { announcements?: unknown[] } };
+      expect(Array.isArray(userPayload.data?.announcements)).toBe(true);
+
+      expect((await page.request.get(`${origin}/api/admin/announcements`)).status()).toBe(403);
+      const userCsrf = await page.request.get(`${origin}/api/csrf`);
+      const userToken = ((await userCsrf.json()) as { data?: { csrfToken?: string } }).data?.csrfToken;
+      expect(typeof userToken).toBe('string');
+      const forgedCreate = await page.request.post(`${origin}/api/admin/announcements`, {
+        headers: { Origin: origin, 'X-CSRF-Token': userToken! },
+        data: { title: 'Blocked', body: 'Blocked', category: 'GENERAL_INFO', targetMode: 'ALL_USERS' },
+      });
+      expect(forgedCreate.status()).toBe(403);
+
+      const adminAnnouncements = await adminPage.request.get(`${origin}/api/admin/announcements`);
+      expect(adminAnnouncements.status()).toBe(200);
+      const adminPayload = await adminAnnouncements.json() as { data?: { announcements?: unknown[] } };
+      expect(Array.isArray(adminPayload.data?.announcements)).toBe(true);
+    });
+
+    await test.step('Fresh Cycle preview & cycles read-only admin-only enforcement', async () => {
+      expect((await page.request.get(`${origin}/api/admin/trade-performance/fresh-cycle-preview?environment=DEMO`)).status()).toBe(403);
+      expect((await page.request.get(`${origin}/api/admin/trade-performance/cycles?environment=DEMO`)).status()).toBe(403);
+
+      const previewRes = await adminPage.request.get(`${origin}/api/admin/trade-performance/fresh-cycle-preview?environment=DEMO`);
+      expect(previewRes.status()).toBe(200);
+      const previewJson = await previewRes.json() as { data?: Record<string, unknown> };
+      expect(typeof previewJson.data).toBe('object');
+      expect(previewJson.data).not.toBeNull();
+
+      const cyclesRes = await adminPage.request.get(`${origin}/api/admin/trade-performance/cycles?environment=DEMO`);
+      expect(cyclesRes.status()).toBe(200);
+      const cyclesJson = await cyclesRes.json() as { data?: Record<string, unknown> };
+      expect(typeof cyclesJson.data).toBe('object');
+      expect(cyclesJson.data).not.toBeNull();
+    });
+
+    await test.step('Square settings & queue admin-only enforcement', async () => {
+      expect((await page.request.get(`${origin}/api/admin/square/settings`)).status()).toBe(403);
+      expect((await page.request.get(`${origin}/api/admin/square/queue`)).status()).toBe(403);
+
+      const squareSettingsRes = await adminPage.request.get(`${origin}/api/admin/square/settings`);
+      expect(squareSettingsRes.status()).toBe(200);
+      const squareSettingsJson = await squareSettingsRes.json() as { ok?: boolean; settings?: unknown };
+      expect(squareSettingsJson.ok).toBe(true);
+      expect(squareSettingsJson.settings === null || typeof squareSettingsJson.settings === 'object').toBe(true);
+    });
+
+    await test.step('AI Copilot status & notifications preference persistence (non-destructive)', async () => {
+      const intelligenceRes = await page.request.get(`${origin}/api/intelligence`);
+      expect(intelligenceRes.status()).toBe(200);
+      const intelligenceJson = await intelligenceRes.json() as { data?: Record<string, unknown> };
+      expect(typeof intelligenceJson.data).toBe('object');
+      expect(intelligenceJson.data).not.toBeNull();
+
+      expect((await page.request.get(`${origin}/api/admin/ai-agents`)).status()).toBe(403);
+      const adminAgentsRes = await adminPage.request.get(`${origin}/api/admin/ai-agents`);
+      expect(adminAgentsRes.status()).toBe(200);
+
+      const prefsGet = await page.request.get(`${origin}/api/notifications/preferences`);
+      expect(prefsGet.status()).toBe(200);
+      const prefsJson = await prefsGet.json() as { data?: { sound_enabled?: boolean } };
+      expect(typeof prefsJson.data?.sound_enabled).toBe('boolean');
+      const originalSound = prefsJson.data!.sound_enabled!;
+
+      const csrfRes = await page.request.get(`${origin}/api/csrf`);
+      const token = ((await csrfRes.json()) as { data?: { csrfToken?: string } }).data?.csrfToken;
+      expect(typeof token).toBe('string');
+
+      try {
+        const patchRes = await page.request.patch(`${origin}/api/notifications/preferences`, {
+          headers: { Origin: origin, 'X-CSRF-Token': token! },
+          data: { sound_enabled: !originalSound },
+        });
+        expect(patchRes.status()).toBe(200);
+        const verifyGet = await page.request.get(`${origin}/api/notifications/preferences`);
+        expect(verifyGet.status()).toBe(200);
+        const verifyJson = await verifyGet.json() as { data?: { sound_enabled?: boolean } };
+        expect(verifyJson.data?.sound_enabled).toBe(!originalSound);
+      } finally {
+        const restoreRes = await page.request.patch(`${origin}/api/notifications/preferences`, {
+          headers: { Origin: origin, 'X-CSRF-Token': token! },
+          data: { sound_enabled: originalSound },
+        });
+        expect(restoreRes.status()).toBe(200);
+      }
+    });
   });
 });

@@ -9,6 +9,11 @@ import { generateSignalChart } from '../lib/social-automation/charts/chart-gener
 import { publishSquarePost, uploadSquareImage, SquareApiError } from '../lib/social-automation/square-client';
 import { finalizeSquareQuota, reserveSquareQuota } from '../lib/social-automation/quota';
 import { isCurrentSquareSettingsVersion } from '../lib/social-automation/publishing-guard';
+import { cleanupExpiredUnpublishedDrafts } from '../lib/social-automation/cleanup';
+import {
+  enrichPayloadWithEligibility,
+  verifySquareSignalEligibility,
+} from '../lib/social-automation/signal-eligibility';
 import type {
   SquareEventType,
   SquareSignalPayload,
@@ -141,7 +146,12 @@ async function checkNonEntryReadyFreshness(
   );
   const persisted = res.rows[0];
   if (!persisted) return { ok: true };
-  if (persisted.status === 'CANCELLED' || persisted.status === 'INVALIDATED') {
+  if (
+    persisted.status === 'CANCELLED'
+    || persisted.status === 'INVALIDATED'
+    || (!['SIGNAL_EXPIRED', 'SIGNAL_CANCELLED'].includes(eventType)
+      && ['ENTRY_INVALIDATED', 'MISSED', 'AMBIGUOUS'].includes(persisted.status))
+  ) {
     return {
       ok: false,
       nextStatus: 'CANCELLED',
@@ -318,6 +328,21 @@ export async function processOneSquareJob(): Promise<boolean> {
       }
     }
 
+    const eligibility = await verifySquareSignalEligibility({
+      queueId: job.id,
+      signalId: job.signal_id,
+      eventId: job.event_id,
+      eventType,
+      payload,
+      maximumSignalAgeSeconds: config.maximum_signal_age_seconds,
+      allowFixtureInDryRun: config.publishing_mode === 'DRY_RUN',
+    });
+    if (!eligibility.eligible) {
+      await releaseLease(job.id, eligibility.nextStatus ?? 'CANCELLED', eligibility.summaryReason);
+      return true;
+    }
+    const enrichedPayload = enrichPayloadWithEligibility(payload, eligibility);
+
     const isManual = config.publishing_mode === 'MANUAL_APPROVAL';
     const shouldPublish = config.publishing_mode === 'AUTOMATIC_PUBLIC_POSTING'
       && config.master_auto_trigger;
@@ -334,7 +359,7 @@ export async function processOneSquareJob(): Promise<boolean> {
     }
 
     const renderedDefault = renderSquareTemplate(
-      payload,
+      enrichedPayload,
       eventType,
       config.custom_hashtags_enabled ? config.custom_hashtags ?? [] : [],
       config.automatic_cashtags,
@@ -397,10 +422,10 @@ export async function processOneSquareJob(): Promise<boolean> {
     let chart: Buffer | null = null;
     if (config.chart_attachment_enabled) {
       try {
-        const eventAt = Date.parse(payload.eventTimestamp ?? payload.generatedAt);
-        const candles = await fetchSignalCandles(payload.symbol, config.chart_timeframe, config.candle_count, eventAt);
+        const eventAt = Date.parse(enrichedPayload.eventTimestamp ?? enrichedPayload.generatedAt);
+        const candles = await fetchSignalCandles(enrichedPayload.symbol, config.chart_timeframe, config.candle_count, eventAt);
         if (candles.length < 2) throw new Error('Insufficient candle history for this event timestamp.');
-        chart = await generateSignalChart(payload, candles, {
+        chart = await generateSignalChart(enrichedPayload, candles, {
           width: config.image_width,
           height: config.image_height,
           theme: config.chart_theme,
@@ -600,12 +625,15 @@ export async function processOneSquareJob(): Promise<boolean> {
         [job.id, code, safeReason, workerId],
       );
     } else {
+      const retrySeconds = apiError?.status === 429
+        ? Math.max(60, Math.ceil(retryDelay(job.attempt_count) / 1000), apiError.retryAfterSeconds ?? 0)
+        : Math.ceil(retryDelay(job.attempt_count) / 1000);
       await query(
         `UPDATE public.square_post_queue SET status='RETRY_SCHEDULED',lease_owner=NULL,
          lease_until=NULL,next_attempt_at=NOW()+make_interval(secs=>$2),
          error_code=$3,error_reason=$4,updated_at=NOW()
          WHERE id=$1 AND status='PROCESSING' AND lease_owner=$5`,
-        [job.id, Math.ceil(retryDelay(job.attempt_count) / 1000), code, safeReason, workerId],
+        [job.id, retrySeconds, code, safeReason, workerId],
       );
     }
     await updateHeartbeat('DEGRADED', safeReason);
@@ -814,8 +842,32 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
       }
     }
 
-    const renderedDefault = renderSquareTemplate(
+    const eligibility = await verifySquareSignalEligibility({
+      queueId: job.id,
+      signalId: job.signal_id,
+      eventId: job.event_id,
+      eventType,
       payload,
+      maximumSignalAgeSeconds: config.maximum_signal_age_seconds,
+      allowFixtureInDryRun: config.publishing_mode === 'DRY_RUN',
+    });
+    if (!eligibility.eligible) {
+      const blockedStatus = eligibility.nextStatus ?? 'CANCELLED';
+      await releaseLease(job.id, blockedStatus, eligibility.summaryReason);
+      return {
+        ok: false,
+        httpStatus: 409,
+        status: blockedStatus,
+        postId: null,
+        publicUrl: null,
+        chartAttached: false,
+        errorReason: eligibility.summaryReason,
+      };
+    }
+    const enrichedPayload = enrichPayloadWithEligibility(payload, eligibility);
+
+    const renderedDefault = renderSquareTemplate(
+      enrichedPayload,
       eventType,
       config.custom_hashtags_enabled ? config.custom_hashtags ?? [] : [],
       config.automatic_cashtags,
@@ -828,10 +880,10 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
     let chart: Buffer | null = null;
     if (config.chart_attachment_enabled) {
       try {
-        const eventAt = Date.parse(payload.eventTimestamp ?? payload.generatedAt);
-        const candles = await fetchSignalCandles(payload.symbol, config.chart_timeframe, config.candle_count, eventAt);
+        const eventAt = Date.parse(enrichedPayload.eventTimestamp ?? enrichedPayload.generatedAt);
+        const candles = await fetchSignalCandles(enrichedPayload.symbol, config.chart_timeframe, config.candle_count, eventAt);
         if (candles.length < 2) throw new Error('Insufficient candle history for this event timestamp.');
-        chart = await generateSignalChart(payload, candles, {
+        chart = await generateSignalChart(enrichedPayload, candles, {
           width: config.image_width,
           height: config.image_height,
           theme: config.chart_theme,
@@ -1086,19 +1138,22 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
       : apiError && (apiError.status === 401 || apiError.status === 403)
         ? 'FAILED'
         : 'RETRY_SCHEDULED';
+    const retrySeconds = apiError?.status === 429
+      ? Math.max(60, Math.ceil(retryDelay(job.attempt_count) / 1000), apiError.retryAfterSeconds ?? 0)
+      : 30;
     await query(
       `UPDATE public.square_post_queue
           SET status=$2,lease_owner=NULL,lease_until=NULL,error_code=$3,error_reason=$4,
-              next_attempt_at=CASE WHEN $2='RETRY_SCHEDULED' THEN NOW()+INTERVAL '30 seconds' ELSE next_attempt_at END,
+              next_attempt_at=CASE WHEN $2='RETRY_SCHEDULED' THEN NOW()+make_interval(secs=>$6) ELSE next_attempt_at END,
               updated_at=NOW()
         WHERE id=$1 AND status='PROCESSING' AND lease_owner=$5`,
-      [job.id, nextStatus, code, safeReason, workerId],
+      [job.id, nextStatus, code, safeReason, workerId, retrySeconds],
     );
     await updateHeartbeat('DEGRADED', safeReason);
     await recordNotification('PUBLISH_FAILED', job, job.payload as unknown as SquareSignalPayload, code);
     return {
       ok: false,
-      httpStatus: 502,
+      httpStatus: apiError?.status === 429 ? 429 : 502,
       status: nextStatus,
       postId: null,
       publicUrl: null,
@@ -1109,12 +1164,21 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
 }
 
 export async function runSquarePublisherWorker() {
+  let lastCleanup = 0;
   let lastHeartbeat = 0;
   while (true) {
     try {
       if (lastHeartbeat === 0 || Date.now() - lastHeartbeat >= 15_000) {
         await updateHeartbeat('ONLINE');
         lastHeartbeat = Date.now();
+      }
+      if (lastCleanup === 0 || Date.now() - lastCleanup >= 15 * 60_000) {
+        try {
+          await cleanupExpiredUnpublishedDrafts({ maxAgeHours: 24, batchSize: 500, dryRun: false });
+        } catch (cleanupError) {
+          console.warn('Square unpublished draft cleanup skipped:', cleanupError instanceof Error ? cleanupError.message : cleanupError);
+        }
+        lastCleanup = Date.now();
       }
       const processed = await processOneSquareJob();
       await new Promise((resolve) => setTimeout(resolve, processed ? 250 : 1500));

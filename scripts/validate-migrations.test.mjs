@@ -136,7 +136,8 @@ test('migration validator accepts fourteen-digit timestamp migrations and checks
     assert.ok(EXPECTED_MIGRATIONS.includes('20261130031500_notification_sound_default_on.sql'));
     assert.deepEqual(EXPECTED_MIGRATIONS.map((name) => name.slice(0, name.indexOf('_'))).filter((version) => version.length === 14), [
       '20261130031500', '20261130060000', '20261130233000', '20261201121919', '20261201143000',
-      '20261201150000', '20261201170000', '20261203221728',
+      '20261201150000', '20261201170000', '20261203221728', '20261206160000', '20261206180000',
+      '20261206190000',
     ]);
   });
 });

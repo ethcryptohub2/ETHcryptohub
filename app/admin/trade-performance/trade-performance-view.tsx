@@ -10,10 +10,13 @@ interface SummaryCardsData {
   tradesOpenedInPeriod: number;
   currentlyOpenTrades: number;
   closedTrades: number;
+  verifiedClosedTrades?: number;
   winningTrades: number;
   losingTrades: number;
   breakevenTrades: number;
   unverifiedClosedTrades: number;
+  pendingReconciliationTrades?: number;
+  reconciliationCoveragePct?: number;
   tp1HitCount: number;
   tp2HitCount: number;
   tp3HitCount: number;
@@ -21,6 +24,7 @@ interface SummaryCardsData {
   trailingStopHitCount: number;
   manualCloseCount: number;
   winRate: number;
+  grossTradingPnl?: number;
   grossRealizedProfit: number;
   grossRealizedLoss: number;
   totalCommissions: number;
@@ -28,6 +32,8 @@ interface SummaryCardsData {
   netRealizedPnl: number;
   currentUnrealizedPnl: number;
   profitFactor: number | null;
+  expectancy?: number;
+  maxDrawdown?: number;
   avgProfitPerTrade: number;
   avgLossPerTrade: number;
 }
@@ -37,6 +43,7 @@ interface DailyBreakdownRow {
   totalExecuted: number;
   tradesOpened: number;
   tradesClosed: number;
+  unverifiedClosedTrades: number;
   winningTrades: number;
   losingTrades: number;
   breakevenTrades: number;
@@ -50,7 +57,47 @@ interface DailyBreakdownRow {
   totalCommissions: number;
   netFundingFees: number;
   netRealizedPnl: number;
-  winRate: number;
+  winRate: number | null;
+}
+
+interface WeeklyBreakdownRow {
+  weekStartIst: string;
+  totalExecuted: number;
+  tradesClosed: number;
+  unverifiedClosedTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  tp1Hits: number;
+  tp2Hits: number;
+  tp3Hits: number;
+  slHits: number;
+  trailingHits: number;
+  grossProfit: number;
+  grossLoss: number;
+  totalCommissions: number;
+  netFundingFees: number;
+  netRealizedPnl: number;
+  winRate: number | null;
+}
+
+interface MonthlyBreakdownRow {
+  monthIst: string;
+  totalExecuted: number;
+  tradesClosed: number;
+  unverifiedClosedTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  tp1Hits: number;
+  tp2Hits: number;
+  tp3Hits: number;
+  slHits: number;
+  trailingHits: number;
+  grossProfit: number;
+  grossLoss: number;
+  totalCommissions: number;
+  netFundingFees: number;
+  netRealizedPnl: number;
+  winRate: number | null;
 }
 
 interface StrategyStats {
@@ -114,6 +161,7 @@ interface AnalyticsResult {
   summary: SummaryCardsData;
   dailySeries: Array<{ dateIst: string; netRealizedPnl: number; cumulativePnl: number }>;
   weeklySeries: Array<{ weekLabel: string; netRealizedPnl: number; tradeCount: number }>;
+  monthlySeries: Array<{ monthLabel: string; netRealizedPnl: number; tradeCount: number }>;
   strategyComparison: {
     standard: StrategyStats;
     highRisk: StrategyStats;
@@ -125,6 +173,8 @@ interface AnalyticsResult {
   symbolRanking: SymbolProfitability[];
   customerPerformance: CustomerPerformance[];
   dailyBreakdown: DailyBreakdownRow[];
+  weeklyBreakdown: WeeklyBreakdownRow[];
+  monthlyBreakdown: MonthlyBreakdownRow[];
   totalAvailableClosed: number;
   totalAvailableOpen: number;
 }
@@ -157,6 +207,7 @@ interface ExecutionRecord {
   unrealizedPnl: number;
   binanceOrderId: string | null;
   reconciliationStatus: string;
+  hasVerifiedFinancials?: boolean;
   metadata?: Record<string, unknown>;
 }
 
@@ -199,11 +250,12 @@ type PresetType =
 
 export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
   // Filters State
+  const [environment, setEnvironment] = useState<'DEMO' | 'LIVE'>('DEMO');
   const [dateFilter, setDateFilter] = useState<PresetType>('ALL_TIME');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
   const [specificDate, setSpecificDate] = useState('');
-  const [periodMode, setPeriodMode] = useState<'opened' | 'closed'>('opened');
+  const [periodMode, setPeriodMode] = useState<'opened' | 'closed' | 'both'>('opened');
   const [customerId, setCustomerId] = useState('ALL');
   const [strategy, setStrategy] = useState<'ALL' | 'STANDARD' | 'HIGH_RISK_SCALPING'>('ALL');
   const [symbol, setSymbol] = useState('ALL');
@@ -267,6 +319,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
   // Build Query String for API
   const buildQueryParams = useCallback(() => {
     const params = new URLSearchParams();
+    params.set('environment', environment);
     params.set('dateFilter', dateFilter);
     if (dateFilter === 'CUSTOM' && customFrom && customTo) {
       params.set('customFrom', customFrom);
@@ -282,7 +335,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
     if (direction !== 'ALL') params.set('direction', direction);
     if (status !== 'ALL') params.set('status', status);
     return params;
-  }, [dateFilter, customFrom, customTo, specificDate, periodMode, customerId, strategy, symbol, direction, status]);
+  }, [environment, dateFilter, customFrom, customTo, specificDate, periodMode, customerId, strategy, symbol, direction, status]);
 
   // Trigger on-demand reconciliation
   const handleReconcile = async (fullBackfill = false) => {
@@ -353,7 +406,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
           }
 
           const transformed: AnalyticsResult = {
-            filterRange: raw.dateRange || { startUtc: null, endUtc: null, label: 'All Available Demo Executions' },
+            filterRange: raw.dateRange || { startUtc: null, endUtc: null, label: `All Available ${environment} Executions` },
             summary: raw.summary,
             dailySeries: (raw.charts?.dailyPnl || []).map((d: { date: string; netPnl: number; count: number }) => ({
               dateIst: d.date,
@@ -365,84 +418,110 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
               netRealizedPnl: w.netPnl,
               tradeCount: w.count,
             })),
+            monthlySeries: (raw.charts?.monthlyPnl || []).map((m: { month: string; netPnl: number; count: number }) => ({
+              monthLabel: m.month,
+              netRealizedPnl: m.netPnl,
+              tradeCount: m.count,
+            })),
             strategyComparison: {
               standard: {
                 strategy: 'STANDARD',
                 totalTrades: raw.charts?.strategies?.standard?.count || 0,
-                closedTrades: raw.charts?.strategies?.standard?.count || 0,
-                winningTrades: 0,
-                losingTrades: 0,
+                closedTrades: raw.charts?.strategies?.standard?.closedTrades ?? 0,
+                winningTrades: raw.charts?.strategies?.standard?.winningTrades ?? 0,
+                losingTrades: raw.charts?.strategies?.standard?.losingTrades ?? 0,
                 winRate: raw.charts?.strategies?.standard?.winRate || 0,
                 netRealizedPnl: raw.charts?.strategies?.standard?.netPnl || 0,
-                grossProfit: 0,
-                grossLoss: 0,
-                totalCommissions: 0,
-                fundingFees: 0,
+                grossProfit: raw.charts?.strategies?.standard?.grossProfit ?? 0,
+                grossLoss: raw.charts?.strategies?.standard?.grossLoss ?? 0,
+                totalCommissions: raw.charts?.strategies?.standard?.commissions ?? 0,
+                fundingFees: raw.charts?.strategies?.standard?.fundingFees ?? 0,
               },
               highRisk: {
                 strategy: 'HIGH_RISK_SCALPING',
                 totalTrades: raw.charts?.strategies?.highRisk?.count || 0,
-                closedTrades: raw.charts?.strategies?.highRisk?.count || 0,
-                winningTrades: 0,
-                losingTrades: 0,
+                closedTrades: raw.charts?.strategies?.highRisk?.closedTrades ?? 0,
+                winningTrades: raw.charts?.strategies?.highRisk?.winningTrades ?? 0,
+                losingTrades: raw.charts?.strategies?.highRisk?.losingTrades ?? 0,
                 winRate: raw.charts?.strategies?.highRisk?.winRate || 0,
                 netRealizedPnl: raw.charts?.strategies?.highRisk?.netPnl || 0,
-                grossProfit: 0,
-                grossLoss: 0,
-                totalCommissions: 0,
-                fundingFees: 0,
+                grossProfit: raw.charts?.strategies?.highRisk?.grossProfit ?? 0,
+                grossLoss: raw.charts?.strategies?.highRisk?.grossLoss ?? 0,
+                totalCommissions: raw.charts?.strategies?.highRisk?.commissions ?? 0,
+                fundingFees: raw.charts?.strategies?.highRisk?.fundingFees ?? 0,
               },
             },
             directionComparison: {
               long: {
                 direction: 'LONG',
                 totalTrades: raw.charts?.directions?.long?.count || 0,
-                closedTrades: raw.charts?.directions?.long?.count || 0,
-                winningTrades: 0,
-                losingTrades: 0,
+                closedTrades: raw.charts?.directions?.long?.closedTrades ?? 0,
+                winningTrades: raw.charts?.directions?.long?.winningTrades ?? 0,
+                losingTrades: raw.charts?.directions?.long?.losingTrades ?? 0,
                 winRate: raw.charts?.directions?.long?.winRate || 0,
                 netRealizedPnl: raw.charts?.directions?.long?.netPnl || 0,
               },
               short: {
                 direction: 'SHORT',
                 totalTrades: raw.charts?.directions?.short?.count || 0,
-                closedTrades: raw.charts?.directions?.short?.count || 0,
-                winningTrades: 0,
-                losingTrades: 0,
+                closedTrades: raw.charts?.directions?.short?.closedTrades ?? 0,
+                winningTrades: raw.charts?.directions?.short?.winningTrades ?? 0,
+                losingTrades: raw.charts?.directions?.short?.losingTrades ?? 0,
                 winRate: raw.charts?.directions?.short?.winRate || 0,
                 netRealizedPnl: raw.charts?.directions?.short?.netPnl || 0,
               },
             },
-            symbolRanking: (raw.charts?.symbols || []).map((s: { symbol: string; count: number; winRate: number; netPnl: number }) => ({
+            symbolRanking: (raw.charts?.symbols || []).map((s: {
+              symbol: string;
+              count: number;
+              closedTrades?: number;
+              winningTrades?: number;
+              losingTrades?: number;
+              commissions?: number;
+              winRate: number;
+              netPnl: number;
+            }) => ({
               symbol: s.symbol,
               totalTrades: s.count,
-              closedTrades: s.count,
-              winningTrades: 0,
-              losingTrades: 0,
+              closedTrades: s.closedTrades ?? 0,
+              winningTrades: s.winningTrades ?? 0,
+              losingTrades: s.losingTrades ?? 0,
               winRate: s.winRate,
               netRealizedPnl: s.netPnl,
               grossProfit: 0,
               grossLoss: 0,
-              totalCommissions: 0,
+              totalCommissions: s.commissions ?? 0,
             })),
-            customerPerformance: (raw.charts?.customers || []).map((c: { userId: number; email: string; count: number; winRate: number; netPnl: number }) => ({
+            customerPerformance: (raw.charts?.customers || []).map((c: {
+              userId: number;
+              email: string;
+              count: number;
+              closedTrades?: number;
+              winningTrades?: number;
+              losingTrades?: number;
+              commissions?: number;
+              fundingFees?: number;
+              winRate: number;
+              netPnl: number;
+            }) => ({
               userId: c.userId,
               userEmail: c.email,
               totalTrades: c.count,
-              closedTrades: c.count,
-              winningTrades: 0,
-              losingTrades: 0,
+              closedTrades: c.closedTrades ?? 0,
+              winningTrades: c.winningTrades ?? 0,
+              losingTrades: c.losingTrades ?? 0,
               winRate: c.winRate,
               netRealizedPnl: c.netPnl,
               grossProfit: 0,
               grossLoss: 0,
-              totalCommissions: 0,
-              fundingFees: 0,
+              totalCommissions: c.commissions ?? 0,
+              fundingFees: c.fundingFees ?? 0,
             })),
             dailyBreakdown: (raw.dailyBreakdown || []).map((d: {
               dateIst: string;
               totalTrades: number;
               closedTrades: number;
+              unverifiedClosedTrades?: number;
               winningTrades: number;
               losingTrades: number;
               tp1Hits: number;
@@ -455,26 +534,111 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
               commissions: number;
               fundingFees: number;
               netRealizedPnl: number;
-            }) => ({
-              dateIst: d.dateIst,
-              totalExecuted: d.totalTrades,
-              tradesOpened: d.totalTrades,
-              tradesClosed: d.closedTrades,
-              winningTrades: d.winningTrades,
-              losingTrades: d.losingTrades,
-              breakevenTrades: 0,
-              tp1Hits: d.tp1Hits,
-              tp2Hits: d.tp2Hits,
-              tp3Hits: d.tp3Hits,
-              slHits: d.slHits,
-              trailingHits: d.trailingStopHits,
-              grossProfit: d.grossRealizedProfit,
-              grossLoss: d.grossRealizedLoss,
-              totalCommissions: d.commissions,
-              netFundingFees: d.fundingFees,
-              netRealizedPnl: d.netRealizedPnl,
-              winRate: d.closedTrades > 0 ? (d.winningTrades / d.closedTrades) * 100 : 0,
-            })),
+            }) => {
+              const unverified = d.unverifiedClosedTrades ?? 0;
+              const verified = Math.max(0, d.closedTrades - unverified);
+              return {
+                dateIst: d.dateIst,
+                totalExecuted: d.totalTrades,
+                tradesOpened: d.totalTrades,
+                tradesClosed: d.closedTrades,
+                unverifiedClosedTrades: unverified,
+                winningTrades: d.winningTrades,
+                losingTrades: d.losingTrades,
+                breakevenTrades: 0,
+                tp1Hits: d.tp1Hits,
+                tp2Hits: d.tp2Hits,
+                tp3Hits: d.tp3Hits,
+                slHits: d.slHits,
+                trailingHits: d.trailingStopHits,
+                grossProfit: d.grossRealizedProfit,
+                grossLoss: d.grossRealizedLoss,
+                totalCommissions: d.commissions,
+                netFundingFees: d.fundingFees,
+                netRealizedPnl: d.netRealizedPnl,
+                winRate: verified > 0 ? (d.winningTrades / verified) * 100 : null,
+              };
+            }),
+            weeklyBreakdown: (raw.weeklyBreakdown || []).map((w: {
+              weekStartIst: string;
+              totalTrades: number;
+              closedTrades: number;
+              unverifiedClosedTrades?: number;
+              winningTrades: number;
+              losingTrades: number;
+              tp1Hits: number;
+              tp2Hits: number;
+              tp3Hits: number;
+              slHits: number;
+              trailingStopHits: number;
+              grossRealizedProfit: number;
+              grossRealizedLoss: number;
+              commissions: number;
+              fundingFees: number;
+              netRealizedPnl: number;
+            }) => {
+              const unverified = w.unverifiedClosedTrades ?? 0;
+              const verified = Math.max(0, w.closedTrades - unverified);
+              return {
+                weekStartIst: w.weekStartIst,
+                totalExecuted: w.totalTrades,
+                tradesClosed: w.closedTrades,
+                unverifiedClosedTrades: unverified,
+                winningTrades: w.winningTrades,
+                losingTrades: w.losingTrades,
+                tp1Hits: w.tp1Hits,
+                tp2Hits: w.tp2Hits,
+                tp3Hits: w.tp3Hits,
+                slHits: w.slHits,
+                trailingHits: w.trailingStopHits,
+                grossProfit: w.grossRealizedProfit,
+                grossLoss: w.grossRealizedLoss,
+                totalCommissions: w.commissions,
+                netFundingFees: w.fundingFees,
+                netRealizedPnl: w.netRealizedPnl,
+                winRate: verified > 0 ? (w.winningTrades / verified) * 100 : null,
+              };
+            }),
+            monthlyBreakdown: (raw.monthlyBreakdown || []).map((m: {
+              monthIst: string;
+              totalTrades: number;
+              closedTrades: number;
+              unverifiedClosedTrades?: number;
+              winningTrades: number;
+              losingTrades: number;
+              tp1Hits: number;
+              tp2Hits: number;
+              tp3Hits: number;
+              slHits: number;
+              trailingStopHits: number;
+              grossRealizedProfit: number;
+              grossRealizedLoss: number;
+              commissions: number;
+              fundingFees: number;
+              netRealizedPnl: number;
+            }) => {
+              const unverified = m.unverifiedClosedTrades ?? 0;
+              const verified = Math.max(0, m.closedTrades - unverified);
+              return {
+                monthIst: m.monthIst,
+                totalExecuted: m.totalTrades,
+                tradesClosed: m.closedTrades,
+                unverifiedClosedTrades: unverified,
+                winningTrades: m.winningTrades,
+                losingTrades: m.losingTrades,
+                tp1Hits: m.tp1Hits,
+                tp2Hits: m.tp2Hits,
+                tp3Hits: m.tp3Hits,
+                slHits: m.slHits,
+                trailingHits: m.trailingStopHits,
+                grossProfit: m.grossRealizedProfit,
+                grossLoss: m.grossRealizedLoss,
+                totalCommissions: m.commissions,
+                netFundingFees: m.fundingFees,
+                netRealizedPnl: m.netRealizedPnl,
+                winRate: verified > 0 ? (m.winningTrades / verified) * 100 : null,
+              };
+            }),
             totalAvailableClosed: raw.summary?.closedTrades || 0,
             totalAvailableOpen: raw.summary?.currentlyOpenTrades || 0,
           };
@@ -597,21 +761,52 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
               <span className="table-badge table-badge-ready" style={{ fontSize: 11, letterSpacing: '0.05em' }}>
                 ADMIN-ONLY REPORTING
               </span>
-              <span className="table-badge" style={{ background: '#3b82f620', border: '1px solid #3b82f6', color: '#60a5fa', fontSize: 11 }}>
-                BINANCE USDⓈ-M FUTURES DEMO
+              <span
+                className="table-badge"
+                style={{
+                  background: environment === 'LIVE' ? '#ef444420' : '#3b82f620',
+                  border: `1px solid ${environment === 'LIVE' ? '#ef4444' : '#3b82f6'}`,
+                  color: environment === 'LIVE' ? '#f87171' : '#60a5fa',
+                  fontSize: 11,
+                }}
+              >
+                BINANCE USDⓈ-M FUTURES {environment}
               </span>
               <span className="table-badge table-badge-diag-error" style={{ fontSize: 11 }}>
-                REAL LIVE TRADING: STRICTLY DISABLED
+                {environment === 'DEMO' ? 'STRICTLY ISOLATED FROM LIVE' : 'LIVE ENVIRONMENT VIEW'}
               </span>
             </div>
             <h1 style={{ margin: 0, fontSize: 26, fontWeight: 700 }}>Trade Performance & Exchange Reconciliation</h1>
             <p className="muted" style={{ margin: '6px 0 0', maxWidth: 840, fontSize: 13 }}>
-              Audit-grade trading performance reporting for genuine Binance USDⓈ-M Demo executions. Reconciles exchange fills,
+              Audit-grade trading performance reporting for genuine Binance USDⓈ-M {environment} executions. Reconciles exchange fills,
               realized P&L, trading fees, and funding income. Calendar boundaries computed strictly in <strong>Asia/Kolkata (IST = UTC+5:30)</strong>.
             </p>
           </div>
 
           <div className="perf-no-print" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ display: 'inline-flex', borderRadius: 6, overflow: 'hidden', border: '1px solid var(--surface-border)' }}>
+              {(['DEMO', 'LIVE'] as const).map((envOption) => (
+                <button
+                  key={envOption}
+                  type="button"
+                  onClick={() => {
+                    setEnvironment(envOption);
+                    setPage(1);
+                  }}
+                  style={{
+                    padding: '7px 12px',
+                    fontSize: 12,
+                    fontWeight: environment === envOption ? 700 : 500,
+                    background: environment === envOption ? (envOption === 'LIVE' ? '#dc2626' : 'var(--accent)') : 'var(--surface-raised)',
+                    color: environment === envOption ? '#fff' : 'var(--text-secondary)',
+                    border: 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {envOption}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               className="button-secondary"
@@ -632,7 +827,8 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
               type="button"
               className="button-secondary"
               onClick={() => void handleReconcile(false)}
-              disabled={reconciling || refreshing}
+              disabled={reconciling || refreshing || environment !== 'DEMO'}
+              title={environment !== 'DEMO' ? 'Demo reconciliation runs only for DEMO environment' : undefined}
               style={{ fontSize: 12, padding: '8px 14px' }}
             >
               {reconciling ? 'Syncing Binance…' : '⚡ Reconcile Exchange'}
@@ -675,21 +871,30 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
               display: 'inline-block',
             }} />
             <span>
-              {isStale ? (
-                <strong style={{ color: '#ef4444' }}>Sync Notice: </strong>
+              {environment === 'LIVE' ? (
+                <>
+                  <strong style={{ color: '#60a5fa' }}>Live Environment Isolated: </strong>
+                  Reporting strictly scoped to Binance Live executions
+                </>
               ) : (
-                <strong style={{ color: 'var(--text-success)' }}>Exchange Sync Active: </strong>
+                <>
+                  {isStale ? (
+                    <strong style={{ color: '#ef4444' }}>Sync Notice: </strong>
+                  ) : (
+                    <strong style={{ color: 'var(--text-success)' }}>Exchange Sync Active: </strong>
+                  )}
+                  {lastSyncTime
+                    ? `Last synchronized with Binance Demo at ${fmtDate(lastSyncTime)}`
+                    : 'Initial sync pending…'}
+                </>
               )}
-              {lastSyncTime
-                ? `Last synchronized with Binance Demo at ${fmtDate(lastSyncTime)}`
-                : 'Initial sync pending…'}
             </span>
-            {syncCheckpoint?.reconciledCount !== undefined && (
+            {s && (
               <span className="mono" style={{ color: 'var(--text-muted)' }}>
-                ({syncCheckpoint.reconciledCount} executions reconciled · {syncCheckpoint.openPositionsCount} positions open)
+                ({s.verifiedClosedTrades ?? (s.closedTrades - s.unverifiedClosedTrades)}/{s.closedTrades} closed verified · {s.reconciliationCoveragePct ?? (s.closedTrades > 0 ? Number((((s.closedTrades - s.unverifiedClosedTrades) / s.closedTrades) * 100).toFixed(1)) : 0)}% coverage · {s.unverifiedClosedTrades} missing evidence · {s.currentlyOpenTrades} open)
               </span>
             )}
-            {syncCheckpoint?.error && (
+            {environment === 'DEMO' && syncCheckpoint?.error && (
               <span style={{ color: '#f87171', fontSize: 11 }}>
                 [{syncCheckpoint.error}]
               </span>
@@ -747,7 +952,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
             <select
               value={periodMode}
               onChange={(e) => {
-                setPeriodMode(e.target.value as 'opened' | 'closed');
+                setPeriodMode(e.target.value as 'opened' | 'closed' | 'both');
                 setPage(1);
               }}
               style={{
@@ -761,6 +966,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
             >
               <option value="opened">Trades Opened During Period</option>
               <option value="closed">Trades Closed During Period</option>
+              <option value="both">Opened or Closed During Period</option>
             </select>
           </div>
         </div>
@@ -953,6 +1159,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
                 {[
                   { id: 'daily', label: 'Daily Trade Report' },
                   { id: 'weekly', label: 'Weekly Summary Report' },
+                  { id: 'monthly', label: 'Monthly Summary Report' },
                   { id: 'custom', label: 'Date Range Report' },
                   { id: 'executions', label: 'Detailed Execution Ledger' },
                   { id: 'customer', label: 'Customer-wise Breakdown' },
@@ -993,19 +1200,19 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
         </div>
       )}
 
-      {/* 23 Dashboard Summary Cards */}
+      {/* Dashboard Summary Cards */}
       <section>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-          <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Executive Performance Scorecard (23 Key Metrics)</h2>
+          <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Executive Performance Scorecard</h2>
           <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            Filtered Window: {analytics?.filterRange.label || 'All Available Demo Executions'}
+            Filtered Window: {analytics?.filterRange.label || `All Available ${environment} Executions`}
           </span>
         </div>
 
         {Boolean(s?.unverifiedClosedTrades) && (
-          <p role="status" style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-            {s?.unverifiedClosedTrades} closed trades lack complete verified financial evidence.
-            Net P&amp;L and win rate cover only verified trades. Other financial totals can be partial.
+          <p role="status" style={{ color: '#f59e0b', fontSize: 12 }}>
+            {s?.unverifiedClosedTrades} closed trades lack complete verified financial evidence ({s?.reconciliationCoveragePct ?? 0}% verified coverage).
+            Net P&amp;L, profit factor, win rate, expectancy, and max drawdown cover only verified closed trades.
           </p>
         )}
         {/* 4 Groups of Summary Cards */}
@@ -1206,6 +1413,45 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
               </div>
               <small style={{ color: 'var(--text-muted)', fontSize: 10 }}>Losing trades average</small>
             </div>
+
+            {/* Card 17b: Expectancy */}
+            <div className="card" style={{ padding: '14px 18px' }}>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>EXPECTANCY / TRADE</span>
+              <div style={{
+                fontSize: 18,
+                fontWeight: 700,
+                marginTop: 4,
+                color: (s?.expectancy ?? 0) >= 0 ? 'var(--text-success)' : 'var(--text-danger)',
+              }}>
+                {loading ? '…' : fmtUsdt(s?.expectancy ?? 0, true)}
+              </div>
+              <small style={{ color: 'var(--text-muted)', fontSize: 10 }}>Net PnL / verified closed</small>
+            </div>
+
+            {/* Card 17c: Max Drawdown */}
+            <div className="card" style={{ padding: '14px 18px' }}>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>MAX DRAWDOWN</span>
+              <div style={{ fontSize: 18, fontWeight: 700, marginTop: 4, color: 'var(--text-danger)' }}>
+                {loading ? '…' : fmtUsdt(s?.maxDrawdown ? -s.maxDrawdown : 0)}
+              </div>
+              <small style={{ color: 'var(--text-muted)', fontSize: 10 }}>Peak-to-trough (verified)</small>
+            </div>
+
+            {/* Card 17d: Reconciliation Coverage */}
+            <div className="card" style={{ padding: '14px 18px' }}>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>RECON COVERAGE</span>
+              <div style={{
+                fontSize: 18,
+                fontWeight: 700,
+                marginTop: 4,
+                color: (s?.unverifiedClosedTrades ?? 0) === 0 ? 'var(--text-success)' : '#f59e0b',
+              }}>
+                {loading ? '…' : `${s?.reconciliationCoveragePct ?? 0}%`}
+              </div>
+              <small style={{ color: 'var(--text-muted)', fontSize: 10 }}>
+                {s?.verifiedClosedTrades ?? 0} verified · {s?.unverifiedClosedTrades ?? 0} missing
+              </small>
+            </div>
           </div>
 
           {/* Group 4: Milestone Hits & Exit Types */}
@@ -1275,7 +1521,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
       <div style={{ display: 'flex', gap: 4, borderBottom: '1px solid var(--surface-border)', paddingBottom: 0 }}>
         {[
           { id: 'overview', label: '📊 Charts & Analytics' },
-          { id: 'breakdown', label: '📅 Daily & Weekly Breakdown' },
+          { id: 'breakdown', label: '📅 Daily, Weekly & Monthly' },
           { id: 'executions', label: `📋 Execution History (${executionsTotal})` },
           { id: 'lifecycle', label: '🔬 SmartExit Lifecycle Audit' },
           { id: 'quality', label: '🛡️ Signal Quality' },
@@ -1634,82 +1880,115 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
         </div>
       )}
 
-      {/* Tab 2: Daily & Weekly Breakdown Table */}
+      {/* Tab 2: Daily, Weekly & Monthly Breakdown Tables */}
       {activeTab === 'breakdown' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div className="card" style={{ padding: '18px 20px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <h3 style={{ fontSize: 14, fontWeight: 700, margin: 0 }}>Daily Performance Breakdown (Asia/Kolkata Calendar)</h3>
-              <button
-                type="button"
-                className="button-secondary"
-                onClick={() => handleExport('daily')}
-                style={{ fontSize: 11, padding: '4px 10px' }}
-              >
-                Export Daily CSV
-              </button>
-            </div>
+          {[
+            {
+              title: 'Daily Performance Breakdown (Asia/Kolkata Calendar)',
+              periodHeader: 'Date (IST)',
+              reportType: 'daily',
+              exportLabel: 'Export Daily CSV',
+              emptyLabel: 'No daily breakdown records in selected window.',
+              rows: (analytics?.dailyBreakdown || []).map((r) => ({ key: r.dateIst, label: r.dateIst, ...r })),
+            },
+            {
+              title: 'Weekly Performance Breakdown (Monday-Start IST)',
+              periodHeader: 'Week Start (IST)',
+              reportType: 'weekly',
+              exportLabel: 'Export Weekly CSV',
+              emptyLabel: 'No weekly breakdown records in selected window.',
+              rows: (analytics?.weeklyBreakdown || []).map((r) => ({ key: r.weekStartIst, label: r.weekStartIst, ...r })),
+            },
+            {
+              title: 'Monthly Performance Breakdown (IST Calendar)',
+              periodHeader: 'Month (IST)',
+              reportType: 'monthly',
+              exportLabel: 'Export Monthly CSV',
+              emptyLabel: 'No monthly breakdown records in selected window.',
+              rows: (analytics?.monthlyBreakdown || []).map((r) => ({ key: r.monthIst, label: r.monthIst, ...r })),
+            },
+          ].map((section) => (
+            <div key={section.reportType} className="card" style={{ padding: '18px 20px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <h3 style={{ fontSize: 14, fontWeight: 700, margin: 0 }}>{section.title}</h3>
+                <button
+                  type="button"
+                  className="button-secondary"
+                  onClick={() => handleExport(section.reportType)}
+                  style={{ fontSize: 11, padding: '4px 10px' }}
+                >
+                  {section.exportLabel}
+                </button>
+              </div>
 
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-                <thead>
-                  <tr style={{ borderBottom: '1px solid var(--surface-border)', textAlign: 'left', color: 'var(--text-muted)' }}>
-                    <th style={{ padding: '8px' }}>Date (IST)</th>
-                    <th style={{ padding: '8px' }}>Executed</th>
-                    <th style={{ padding: '8px' }}>Opened</th>
-                    <th style={{ padding: '8px' }}>Closed</th>
-                    <th style={{ padding: '8px' }}>Wins</th>
-                    <th style={{ padding: '8px' }}>Losses</th>
-                    <th style={{ padding: '8px' }}>TP1</th>
-                    <th style={{ padding: '8px' }}>TP2</th>
-                    <th style={{ padding: '8px' }}>TP3</th>
-                    <th style={{ padding: '8px' }}>SL</th>
-                    <th style={{ padding: '8px' }}>Gross Profit</th>
-                    <th style={{ padding: '8px' }}>Gross Loss</th>
-                    <th style={{ padding: '8px' }}>Commissions</th>
-                    <th style={{ padding: '8px' }}>Net Funding</th>
-                    <th style={{ padding: '8px' }}>Net Realized P&L</th>
-                    <th style={{ padding: '8px', textAlign: 'right' }}>Win Rate</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {analytics?.dailyBreakdown.map((row) => (
-                    <tr key={row.dateIst} style={{ borderBottom: '1px solid var(--surface-border-subtle)' }}>
-                      <td style={{ padding: '8px', fontWeight: 600 }}>{row.dateIst}</td>
-                      <td style={{ padding: '8px' }}>{row.totalExecuted}</td>
-                      <td style={{ padding: '8px' }}>{row.tradesOpened}</td>
-                      <td style={{ padding: '8px' }}>{row.tradesClosed}</td>
-                      <td style={{ padding: '8px', color: 'var(--text-success)' }}>{row.winningTrades}</td>
-                      <td style={{ padding: '8px', color: 'var(--text-danger)' }}>{row.losingTrades}</td>
-                      <td style={{ padding: '8px' }}>{row.tp1Hits}</td>
-                      <td style={{ padding: '8px' }}>{row.tp2Hits}</td>
-                      <td style={{ padding: '8px' }}>{row.tp3Hits}</td>
-                      <td style={{ padding: '8px', color: 'var(--text-danger)' }}>{row.slHits}</td>
-                      <td style={{ padding: '8px', color: 'var(--text-success)' }}>{fmtUsdt(row.grossProfit)}</td>
-                      <td style={{ padding: '8px', color: 'var(--text-danger)' }}>{fmtUsdt(row.grossLoss ? -row.grossLoss : 0)}</td>
-                      <td style={{ padding: '8px', color: 'var(--text-warning)' }}>{fmtUsdt(row.totalCommissions)}</td>
-                      <td style={{ padding: '8px' }}>{fmtUsdt(row.netFundingFees, true)}</td>
-                      <td style={{
-                        padding: '8px',
-                        fontWeight: 700,
-                        color: row.netRealizedPnl >= 0 ? 'var(--text-success)' : 'var(--text-danger)',
-                      }}>
-                        {fmtUsdt(row.netRealizedPnl, true)}
-                      </td>
-                      <td style={{ padding: '8px', textAlign: 'right', fontWeight: 600 }}>{fmtPercent(row.winRate)}</td>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid var(--surface-border)', textAlign: 'left', color: 'var(--text-muted)' }}>
+                      <th style={{ padding: '8px' }}>{section.periodHeader}</th>
+                      <th style={{ padding: '8px' }}>Executed</th>
+                      <th style={{ padding: '8px' }}>Closed</th>
+                      <th style={{ padding: '8px' }}>Missing Evid.</th>
+                      <th style={{ padding: '8px' }}>Wins</th>
+                      <th style={{ padding: '8px' }}>Losses</th>
+                      <th style={{ padding: '8px' }}>TP1</th>
+                      <th style={{ padding: '8px' }}>TP2</th>
+                      <th style={{ padding: '8px' }}>TP3</th>
+                      <th style={{ padding: '8px' }}>SL</th>
+                      <th style={{ padding: '8px' }}>Trailing</th>
+                      <th style={{ padding: '8px' }}>Gross Profit</th>
+                      <th style={{ padding: '8px' }}>Gross Loss</th>
+                      <th style={{ padding: '8px' }}>Commissions</th>
+                      <th style={{ padding: '8px' }}>Net Funding</th>
+                      <th style={{ padding: '8px' }}>Net Realized P&L</th>
+                      <th style={{ padding: '8px', textAlign: 'right' }}>Win Rate</th>
                     </tr>
-                  ))}
-                  {(!analytics?.dailyBreakdown || analytics.dailyBreakdown.length === 0) && (
-                    <tr>
-                      <td colSpan={16} style={{ padding: 16, textAlign: 'center', color: 'var(--text-muted)' }}>
-                        No daily breakdown records in selected window.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {section.rows.map((row) => (
+                      <tr key={row.key} style={{ borderBottom: '1px solid var(--surface-border-subtle)' }}>
+                        <td style={{ padding: '8px', fontWeight: 600 }}>{row.label}</td>
+                        <td style={{ padding: '8px' }}>{row.totalExecuted}</td>
+                        <td style={{ padding: '8px' }}>{row.tradesClosed}</td>
+                        <td style={{ padding: '8px', color: row.unverifiedClosedTrades > 0 ? '#f59e0b' : 'var(--text-muted)' }}>
+                          {row.unverifiedClosedTrades}
+                        </td>
+                        <td style={{ padding: '8px', color: 'var(--text-success)' }}>{row.winningTrades}</td>
+                        <td style={{ padding: '8px', color: 'var(--text-danger)' }}>{row.losingTrades}</td>
+                        <td style={{ padding: '8px' }}>{row.tp1Hits}</td>
+                        <td style={{ padding: '8px' }}>{row.tp2Hits}</td>
+                        <td style={{ padding: '8px' }}>{row.tp3Hits}</td>
+                        <td style={{ padding: '8px', color: 'var(--text-danger)' }}>{row.slHits}</td>
+                        <td style={{ padding: '8px', color: 'var(--text-warning)' }}>{row.trailingHits}</td>
+                        <td style={{ padding: '8px', color: 'var(--text-success)' }}>{fmtUsdt(row.grossProfit)}</td>
+                        <td style={{ padding: '8px', color: 'var(--text-danger)' }}>{fmtUsdt(row.grossLoss ? -row.grossLoss : 0)}</td>
+                        <td style={{ padding: '8px', color: 'var(--text-warning)' }}>{fmtUsdt(row.totalCommissions)}</td>
+                        <td style={{ padding: '8px' }}>{row.unverifiedClosedTrades > 0 && row.tradesClosed === row.unverifiedClosedTrades ? '—' : fmtUsdt(row.netFundingFees, true)}</td>
+                        <td style={{
+                          padding: '8px',
+                          fontWeight: 700,
+                          color: row.unverifiedClosedTrades > 0 && row.tradesClosed === row.unverifiedClosedTrades
+                            ? 'var(--text-muted)'
+                            : row.netRealizedPnl >= 0 ? 'var(--text-success)' : 'var(--text-danger)',
+                        }}>
+                          {row.unverifiedClosedTrades > 0 && row.tradesClosed === row.unverifiedClosedTrades ? 'Pending' : fmtUsdt(row.netRealizedPnl, true)}
+                        </td>
+                        <td style={{ padding: '8px', textAlign: 'right', fontWeight: 600 }}>{fmtPercent(row.winRate)}</td>
+                      </tr>
+                    ))}
+                    {section.rows.length === 0 && (
+                      <tr>
+                        <td colSpan={17} style={{ padding: 16, textAlign: 'center', color: 'var(--text-muted)' }}>
+                          {section.emptyLabel}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
+          ))}
         </div>
       )}
 
@@ -1860,9 +2139,13 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
                     <td style={{
                       padding: '8px',
                       fontWeight: 700,
-                      color: e.netRealizedPnl >= 0 ? 'var(--text-success)' : 'var(--text-danger)',
+                      color: e.hasVerifiedFinancials === false
+                        ? 'var(--text-muted)'
+                        : e.netRealizedPnl >= 0 ? 'var(--text-success)' : 'var(--text-danger)',
                     }}>
-                      {fmtUsdt(e.netRealizedPnl, true)}
+                      {e.hasVerifiedFinancials === false ? (
+                        <span title="Reconciliation pending or incomplete financial evidence">Pending</span>
+                      ) : fmtUsdt(e.netRealizedPnl, true)}
                     </td>
                     <td style={{ padding: '8px' }}>
                       <span className={`table-badge ${
@@ -2014,6 +2297,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
       {/* Tab 5: SmartExit Lifecycle Audit */}
       {activeTab === 'lifecycle' && (
         <LifecycleAuditTab
+          environment={environment}
           dateFilter={dateFilter}
           customFrom={customFrom}
           customTo={customTo}
@@ -2083,12 +2367,14 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
               background: 'var(--surface-raised)',
               border: '1px solid var(--surface-border)',
             }}>
-              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>FINANCIAL RECONCILIATION SUMMARY</span>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                FINANCIAL RECONCILIATION SUMMARY {selectedExecution.hasVerifiedFinancials === false ? '(PENDING EVIDENCE)' : ''}
+              </span>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 10, marginTop: 10 }}>
                 <div>
                   <small style={{ color: 'var(--text-muted)' }}>Gross Realized P&L</small>
-                  <div style={{ fontWeight: 700, color: selectedExecution.grossRealizedPnl >= 0 ? 'var(--text-success)' : 'var(--text-danger)' }}>
-                    {fmtUsdt(selectedExecution.grossRealizedPnl, true)}
+                  <div style={{ fontWeight: 700, color: selectedExecution.hasVerifiedFinancials === false ? 'var(--text-muted)' : selectedExecution.grossRealizedPnl >= 0 ? 'var(--text-success)' : 'var(--text-danger)' }}>
+                    {selectedExecution.hasVerifiedFinancials === false ? 'Pending' : fmtUsdt(selectedExecution.grossRealizedPnl, true)}
                   </div>
                 </div>
                 <div>
@@ -2100,13 +2386,13 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
                 <div>
                   <small style={{ color: 'var(--text-muted)' }}>Net Funding Fees</small>
                   <div style={{ fontWeight: 700 }}>
-                    {fmtUsdt(selectedExecution.fundingFeeUsdt, true)}
+                    {selectedExecution.hasVerifiedFinancials === false ? 'Pending' : fmtUsdt(selectedExecution.fundingFeeUsdt, true)}
                   </div>
                 </div>
                 <div>
                   <small style={{ color: 'var(--text-muted)' }}>Net Realized P&L</small>
-                  <div style={{ fontWeight: 700, fontSize: 16, color: selectedExecution.netRealizedPnl >= 0 ? 'var(--text-success)' : 'var(--text-danger)' }}>
-                    {fmtUsdt(selectedExecution.netRealizedPnl, true)}
+                  <div style={{ fontWeight: 700, fontSize: 16, color: selectedExecution.hasVerifiedFinancials === false ? 'var(--text-muted)' : selectedExecution.netRealizedPnl >= 0 ? 'var(--text-success)' : 'var(--text-danger)' }}>
+                    {selectedExecution.hasVerifiedFinancials === false ? 'Pending' : fmtUsdt(selectedExecution.netRealizedPnl, true)}
                   </div>
                 </div>
               </div>
@@ -2212,7 +2498,7 @@ export function TradePerformanceView({ adminEmail }: { adminEmail: string }) {
             <div style={{ fontSize: 12, color: 'var(--text-muted)', borderTop: '1px solid var(--surface-border)', paddingTop: 12 }}>
               <div>Trader Account: {selectedExecution.userEmail} (ID: {selectedExecution.userId})</div>
               <div>Reconciliation Status: {selectedExecution.reconciliationStatus}</div>
-              <div>Environment: Binance USDⓈ-M Futures (Demo)</div>
+              <div>Environment: Binance USDⓈ-M Futures ({environment})</div>
             </div>
           </div>
         </div>

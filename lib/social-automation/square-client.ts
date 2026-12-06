@@ -12,9 +12,28 @@ export interface SquarePublishResult {
 }
 
 export class SquareApiError extends Error {
-  constructor(readonly code: string, readonly status: number) {
+  constructor(
+    readonly code: string,
+    readonly status: number,
+    readonly retryAfterSeconds: number | null = null,
+  ) {
     super(`Square API request failed (${code}, HTTP ${status}).`);
   }
+}
+
+function parseRetryAfterSeconds(headerValue: string | null): number | null {
+  if (!headerValue) return null;
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds > 0 ? Math.min(3600, seconds) : null;
+  }
+  const timestampMs = Date.parse(trimmed);
+  if (Number.isFinite(timestampMs)) {
+    const deltaSeconds = Math.ceil((timestampMs - Date.now()) / 1000);
+    return deltaSeconds > 0 ? Math.min(3600, deltaSeconds) : null;
+  }
+  return null;
 }
 
 export function validateSquareText(text: string): void {
@@ -45,14 +64,17 @@ async function squareApi(
     if (endpoint === '/content/add' && response.status === 504) {
       return { id: null, shareLink: null, publishStatus: 'success_without_post_id' };
     }
+    const retryAfterSeconds = response.status === 429
+      ? parseRetryAfterSeconds(response.headers.get('retry-after'))
+      : null;
     const raw = await response.text();
     let json: { code?: string; message?: string; data?: unknown };
     try { json = JSON.parse(raw); } catch {
-      throw new SquareApiError('NON_JSON', response.status);
+      throw new SquareApiError('NON_JSON', response.status, retryAfterSeconds);
     }
     if (json.code !== '000000') {
       const safeCode = typeof json.code === 'string' && /^\d{6}$/.test(json.code) ? json.code : 'API_ERROR';
-      throw new SquareApiError(safeCode, response.status);
+      throw new SquareApiError(safeCode, response.status, retryAfterSeconds);
     }
     return json.data;
   } catch (error) {

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import type { LifecycleAuditResponse, LifecycleAuditItem } from '@/lib/trade-performance-analytics';
 
 interface LifecycleAuditTabProps {
+  environment?: 'DEMO' | 'LIVE';
   dateFilter: string;
   customFrom?: string;
   customTo?: string;
@@ -20,6 +21,7 @@ interface LifecycleAuditTabProps {
 }
 
 export function LifecycleAuditTab({
+  environment = 'DEMO',
   dateFilter,
   customFrom,
   customTo,
@@ -45,6 +47,7 @@ export function LifecycleAuditTab({
     setLoading(true);
     try {
       const params = new URLSearchParams();
+      params.set('environment', environment);
       params.set('dateFilter', dateFilter);
       if (dateFilter === 'CUSTOM' && customFrom && customTo) {
         params.set('customFrom', customFrom);
@@ -73,7 +76,7 @@ export function LifecycleAuditTab({
     } finally {
       setLoading(false);
     }
-  }, [dateFilter, customFrom, customTo, specificDate, periodMode, customerId, strategy, symbol, direction, status, page, pageSize, search, refreshIndex]);
+  }, [environment, dateFilter, customFrom, customTo, specificDate, periodMode, customerId, strategy, symbol, direction, status, page, pageSize, search, refreshIndex]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -94,8 +97,8 @@ export function LifecycleAuditTab({
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ fontSize: 18 }}>🔬</span>
               <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>SmartExit TP1 → TP2 → TP3 Execution Lifecycle Audit</h3>
-              <span className="badge" style={{ background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.3)', fontSize: 11 }}>
-                LIVE BINANCE DEMO
+              <span className="badge" style={{ background: environment === 'LIVE' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(56, 189, 248, 0.15)', color: environment === 'LIVE' ? '#ef4444' : '#38bdf8', border: `1px solid ${environment === 'LIVE' ? 'rgba(239, 68, 68, 0.3)' : 'rgba(56, 189, 248, 0.3)'}`, fontSize: 11 }}>
+                BINANCE {environment}
               </span>
             </div>
             <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--text-secondary)' }}>
@@ -179,20 +182,27 @@ export function LifecycleAuditTab({
             <small style={{ color: 'var(--text-secondary)', fontSize: 11 }}>Zero unauthorized exits verified</small>
           </div>
 
-          <div className="card" style={{ padding: 14, borderLeft: '3px solid var(--text-success)' }}>
-            <span className="mono" style={{ fontSize: 10, color: 'var(--text-success)' }}>MISSING LIFECYCLE EVENTS</span>
-            <div style={{ fontSize: 22, fontWeight: 700, margin: '4px 0 2px', color: 'var(--text-success)' }}>
-              {summary.missingEventsCount} <span style={{ fontSize: 12, fontWeight: 400 }}>(PASS)</span>
+          <div className="card" style={{ padding: 14, borderLeft: `3px solid ${summary.missingEventsCount === 0 ? 'var(--text-success)' : '#f59e0b'}` }}>
+            <span className="mono" style={{ fontSize: 10, color: summary.missingEventsCount === 0 ? 'var(--text-success)' : '#f59e0b' }}>MISSING LIFECYCLE EVENTS</span>
+            <div style={{ fontSize: 22, fontWeight: 700, margin: '4px 0 2px', color: summary.missingEventsCount === 0 ? 'var(--text-success)' : '#f59e0b' }}>
+              {summary.missingEventsCount}{' '}
+              <span style={{ fontSize: 12, fontWeight: 400 }}>
+                ({summary.missingEventsCount === 0 ? 'PASS' : 'INCOMPLETE'})
+              </span>
             </div>
-            <small style={{ color: 'var(--text-secondary)', fontSize: 11 }}>All lifecycle states persisted</small>
+            <small style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
+              {summary.missingEventsCount === 0 ? 'All lifecycle states persisted' : 'Missing events across filtered trades'}
+            </small>
           </div>
 
-          <div className="card" style={{ padding: 14, borderLeft: '3px solid #38bdf8' }}>
+          <div className="card" style={{ padding: 14, borderLeft: `3px solid ${summary.verifiedExchangeCount === summary.totalTrades && summary.totalTrades > 0 ? '#22c55e' : summary.verifiedExchangeCount > 0 ? '#38bdf8' : '#f59e0b'}` }}>
             <span className="mono" style={{ fontSize: 10, color: '#38bdf8' }}>EXCHANGE VERIFICATION</span>
-            <div style={{ fontSize: 22, fontWeight: 700, margin: '4px 0 2px', color: '#38bdf8' }}>
-              PASS
+            <div style={{ fontSize: 22, fontWeight: 700, margin: '4px 0 2px', color: summary.verifiedExchangeCount === summary.totalTrades && summary.totalTrades > 0 ? '#22c55e' : summary.verifiedExchangeCount > 0 ? '#38bdf8' : '#f59e0b' }}>
+              {summary.verifiedExchangeCount} / {summary.totalTrades}
             </div>
-            <small style={{ color: 'var(--text-secondary)', fontSize: 11 }}>Genuine Binance USDⓈ-M Demo</small>
+            <small style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
+              {summary.totalTrades > 0 ? `${((summary.verifiedExchangeCount / summary.totalTrades) * 100).toFixed(1)}% reconciled` : 'No trades'} · Binance {environment}
+            </small>
           </div>
         </div>
       )}
@@ -353,15 +363,28 @@ export function LifecycleAuditTab({
 
                     {/* Realized Net P&L */}
                     <td style={{ padding: '10px 8px' }}>
-                      <div className="mono" style={{
-                        fontWeight: 700,
-                        color: item.netRealizedPnl > 0 ? 'var(--text-success)' : item.netRealizedPnl < 0 ? 'var(--text-danger)' : 'var(--text-muted)'
-                      }}>
-                        {fmtUsdt(item.netRealizedPnl, true)}
-                      </div>
-                      <small style={{ color: 'var(--text-muted)', fontSize: 10 }}>
-                        Gross: {fmtUsdt(item.realizedPnl, true)}
-                      </small>
+                      {item.hasVerifiedFinancials ? (
+                        <>
+                          <div className="mono" style={{
+                            fontWeight: 700,
+                            color: item.netRealizedPnl > 0 ? 'var(--text-success)' : item.netRealizedPnl < 0 ? 'var(--text-danger)' : 'var(--text-muted)'
+                          }}>
+                            {fmtUsdt(item.netRealizedPnl, true)}
+                          </div>
+                          <small style={{ color: 'var(--text-muted)', fontSize: 10 }}>
+                            Gross: {fmtUsdt(item.realizedPnl, true)}
+                          </small>
+                        </>
+                      ) : (
+                        <>
+                          <div className="mono" style={{ fontWeight: 600, color: 'var(--text-muted)' }}>
+                            Pending
+                          </div>
+                          <small style={{ color: '#f59e0b', fontSize: 10 }}>
+                            Evidence incomplete
+                          </small>
+                        </>
+                      )}
                     </td>
 
                     {/* Binance Status */}
@@ -369,11 +392,11 @@ export function LifecycleAuditTab({
                       <span className="badge" style={{
                         fontSize: 10,
                         padding: '2px 8px',
-                        background: 'rgba(34, 197, 94, 0.15)',
-                        color: '#22c55e',
-                        border: '1px solid rgba(34, 197, 94, 0.3)',
+                        background: item.binanceVerificationStatus === 'EXCHANGE_VERIFIED' ? 'rgba(34, 197, 94, 0.15)' : 'rgba(245, 158, 11, 0.15)',
+                        color: item.binanceVerificationStatus === 'EXCHANGE_VERIFIED' ? '#22c55e' : '#f59e0b',
+                        border: `1px solid ${item.binanceVerificationStatus === 'EXCHANGE_VERIFIED' ? 'rgba(34, 197, 94, 0.3)' : 'rgba(245, 158, 11, 0.3)'}`,
                       }}>
-                        EXCHANGE VERIFIED
+                        {item.binanceVerificationStatus === 'EXCHANGE_VERIFIED' ? 'EXCHANGE VERIFIED' : 'PENDING'}
                       </span>
                     </td>
 

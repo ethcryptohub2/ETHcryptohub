@@ -415,6 +415,25 @@ export function roundQtyToStep(qty: number, stepSize: string): string {
 
 const PROTECTED_UNTOUCHED_EXECUTION_IDS = new Set(['259']);
 
+function assertNotGuardedExecution(
+  symbol: string,
+  position: PositionSnapshot,
+  executionId?: string | number | null,
+): string | null {
+  const execIdStr = executionId !== undefined && executionId !== null ? String(executionId) : null;
+  if (execIdStr && PROTECTED_UNTOUCHED_EXECUTION_IDS.has(execIdStr)) {
+    throw new Error(`Refusing remediation proposal: execution #${execIdStr} (${symbol}) is explicitly guarded and must not be modified.`);
+  }
+  if (symbol.trim().toUpperCase() === 'USDCUSDT' && execIdStr === null) {
+    // Allow only explicit non-#259 symbols unless explicitly verified; guard #259 USDCUSDT explicitly.
+    const posAmt = num(position.positionAmt);
+    if (Math.abs(posAmt) === 99) {
+      throw new Error('Refusing remediation proposal: #259 USDCUSDT must not be modified.');
+    }
+  }
+  return execIdStr;
+}
+
 export type StopLossRemediationProposal = {
   environment: 'DEMO';
   orderPlaced: false;
@@ -453,6 +472,8 @@ export type StopLossRemediationProposal = {
     tickSize: string;
     stepSize: string;
     triggerDirection: 'up' | 'down';
+    isProfitLockingStop: boolean;
+    strategy: 'ORIGINAL_SL' | 'MARK_ANCHORED_FALLBACK' | 'MARK_ANCHORED_PROFIT_LOCK';
     note: string;
   };
   validation: { ok: boolean; checks: string[] };
@@ -460,32 +481,25 @@ export type StopLossRemediationProposal = {
 
 // Build a validated Demo-only STOP_MARKET SL remediation proposal. Does NOT
 // place an order. triggerPrice is derived from original stop loss when present,
-// else from current mark + a safe buffer, rounded to tickSize in the safe
-// direction, and verified to sit on the correct side of current mark.
+// or from current mark + a safe buffer (including profit-locking mode when
+// deeply in profit), rounded to tickSize in the safe direction, and verified
+// to sit on the correct side of current mark.
 export function buildStopLossRemediationProposal(input: {
   symbol: string;
   position: PositionSnapshot;
   originalStopLoss?: string | null;
   tickSize: string;
   stepSize: string;
-  /** Fraction buffer applied when no original stop loss exists (e.g. 0.02 = 2%). */
+  /** Fraction buffer applied when no original stop loss exists or profit-locking (e.g. 0.02 = 2%). */
   fallbackBufferPct?: number;
   clientAlgoId?: string;
   executionId?: string | number | null;
   allowFallbackWhenOriginalBreached?: boolean;
+  /** When true and mark is strictly in profit beyond entry, prefer a tighter mark-anchored profit-locking SL over a distant originalStopLoss. */
+  preferMarkAnchoredWhenInProfit?: boolean;
 }): StopLossRemediationProposal {
   const { symbol, position, tickSize, stepSize } = input;
-  const execIdStr = input.executionId !== undefined && input.executionId !== null ? String(input.executionId) : null;
-  if (execIdStr && PROTECTED_UNTOUCHED_EXECUTION_IDS.has(execIdStr)) {
-    throw new Error(`Refusing remediation proposal: execution #${execIdStr} (${symbol}) is explicitly guarded and must not be modified.`);
-  }
-  if (symbol.trim().toUpperCase() === 'USDCUSDT' && execIdStr === null) {
-    // Allow only explicit non-#259 symbols unless explicitly verified; guard #259 USDCUSDT explicitly.
-    const posAmt = num(position.positionAmt);
-    if (Math.abs(posAmt) === 99) {
-      throw new Error('Refusing remediation proposal: #259 USDCUSDT must not be modified.');
-    }
-  }
+  const execIdStr = assertNotGuardedExecution(symbol, position, input.executionId);
 
   const amt = num(position.positionAmt);
   if (!Number.isFinite(amt) || amt === 0) throw new Error('cannot build SL for flat/unknown position');
@@ -503,19 +517,28 @@ export function buildStopLossRemediationProposal(input: {
   if (Number(quantity) <= 0) throw new Error('quantity rounds to zero');
 
   const buffer = input.fallbackBufferPct ?? 0.02;
+  const markAnchoredNum = isShort ? mark * (1 + buffer) : mark * (1 - buffer);
+  const inProfit = isShort ? mark < entry : mark > entry;
+  const markAnchoredInProfit = isShort ? markAnchoredNum < entry : markAnchoredNum > entry;
+
   let triggerPriceNum: number;
-  let usedOriginalSl = false;
+  let strategy: StopLossRemediationProposal['evidence']['strategy'] = 'MARK_ANCHORED_FALLBACK';
   const orig = input.originalStopLoss != null ? num(input.originalStopLoss) : NaN;
-  if (Number.isFinite(orig) && orig > 0) {
-    const origOnCorrectSide = isShort ? orig > mark : orig < mark;
+  const origOnCorrectSide = Number.isFinite(orig) && orig > 0 && (isShort ? orig > mark : orig < mark);
+  const markAnchoredTighterThanOrig = !origOnCorrectSide || (isShort ? markAnchoredNum < orig : markAnchoredNum > orig);
+
+  if (input.preferMarkAnchoredWhenInProfit && inProfit && markAnchoredInProfit && markAnchoredTighterThanOrig) {
+    triggerPriceNum = markAnchoredNum;
+    strategy = 'MARK_ANCHORED_PROFIT_LOCK';
+  } else if (Number.isFinite(orig) && orig > 0) {
     if (origOnCorrectSide || !input.allowFallbackWhenOriginalBreached) {
       triggerPriceNum = orig;
-      usedOriginalSl = origOnCorrectSide;
+      if (origOnCorrectSide) strategy = 'ORIGINAL_SL';
     } else {
-      triggerPriceNum = isShort ? mark * (1 + buffer) : mark * (1 - buffer);
+      triggerPriceNum = markAnchoredNum;
     }
   } else {
-    triggerPriceNum = isShort ? mark * (1 + buffer) : mark * (1 - buffer);
+    triggerPriceNum = markAnchoredNum;
   }
   const triggerPrice = roundTriggerToTick(triggerPriceNum, tickSize, triggerDirection);
 
@@ -526,9 +549,13 @@ export function buildStopLossRemediationProposal(input: {
   checks.push(`trigger ${triggerPrice} on correct side of mark ${position.markPrice}: ${correctSide}`);
   if (!correctSide) throw new Error('SL trigger not on correct side of mark');
 
-  // SL should protect against loss beyond entry for safety where possible.
-  const protectsLoss = isShort ? trig > entry : trig < entry;
-  checks.push(`trigger protects against adverse move beyond entry: ${protectsLoss}`);
+  const isProfitLockingStop = isShort ? trig < entry : trig > entry;
+  if (isProfitLockingStop) {
+    checks.push(`trigger locks in profit inside entry (${triggerPrice} vs entry ${position.entryPrice}): true`);
+  } else {
+    const protectsLoss = isShort ? trig > entry : trig < entry;
+    checks.push(`trigger protects against adverse move beyond entry: ${protectsLoss}`);
+  }
 
   checks.push(`quantity ${quantity} rounded to stepSize ${stepSize}`);
   checks.push(`triggerPrice rounded to tickSize ${tickSize}`);
@@ -575,11 +602,219 @@ export function buildStopLossRemediationProposal(input: {
       tickSize,
       stepSize,
       triggerDirection,
-      note: usedOriginalSl
+      isProfitLockingStop,
+      strategy,
+      note: strategy === 'ORIGINAL_SL'
         ? 'Demo-only SL remediation proposal derived from DB recorded SL; no order placed; requires separate order-specific owner approval; #259 untouched.'
-        : 'Demo-only SL remediation proposal; no order placed; requires separate order-specific owner approval; verify exchange rules + recheck current position before submission; #259 untouched.',
+        : strategy === 'MARK_ANCHORED_PROFIT_LOCK'
+          ? 'Demo-only profit-locking SL remediation proposal anchored to current mark; no order placed; requires separate order-specific owner approval; #259 untouched.'
+          : 'Demo-only SL remediation proposal; no order placed; requires separate order-specific owner approval; verify exchange rules + recheck current position before submission; #259 untouched.',
     },
     validation: { ok: true, checks },
+  };
+}
+
+export type PositionClosureProposal = {
+  environment: 'DEMO';
+  orderPlaced: false;
+  requiresSeparateOrderSpecificOwnerApproval: true;
+  proposalKind: 'POSITION_CLOSURE';
+  symbol: string;
+  type: 'MARKET';
+  side: 'BUY' | 'SELL';
+  reduceOnly: 'true';
+  positionSide: 'BOTH';
+  quantity: string;
+  clientOrderId: string;
+  binanceMarketCloseParameters: {
+    symbol: string;
+    side: 'BUY' | 'SELL';
+    type: 'MARKET';
+    quantity: string;
+    reduceOnly: 'true';
+    positionSide: 'BOTH';
+    newClientOrderId: string;
+  };
+  untouchedExecutionIds: string[];
+  evidence: {
+    executionId: string | null;
+    currentMarkPrice: string;
+    entryPrice: string;
+    currentPositionQty: string;
+    estimatedUnrealizedPnlUsdt: string;
+    inProfit: boolean;
+    stepSize: string;
+    reason: string;
+    note: string;
+  };
+  validation: { ok: boolean; checks: string[] };
+};
+
+/**
+ * Build a validated Demo-only reduce-only MARKET position-closure proposal.
+ * Does NOT place an order; requires separate order-specific owner approval.
+ */
+export function buildPositionClosureProposal(input: {
+  symbol: string;
+  position: PositionSnapshot;
+  stepSize: string;
+  clientOrderId?: string;
+  executionId?: string | number | null;
+  reason?: string;
+}): PositionClosureProposal {
+  const { symbol, position, stepSize } = input;
+  const execIdStr = assertNotGuardedExecution(symbol, position, input.executionId);
+
+  const amt = num(position.positionAmt);
+  if (!Number.isFinite(amt) || amt === 0) throw new Error('cannot build closure proposal for flat/unknown position');
+  const mark = num(position.markPrice);
+  const entry = num(position.entryPrice);
+  if (!Number.isFinite(mark) || mark <= 0) throw new Error('invalid markPrice');
+  if (!Number.isFinite(entry) || entry <= 0) throw new Error('invalid entryPrice');
+
+  const isShort = amt < 0 || position.side === 'SHORT';
+  const exitSide: 'BUY' | 'SELL' = isShort ? 'BUY' : 'SELL';
+  const absAmt = Math.abs(amt);
+  const quantity = roundQtyToStep(absAmt, stepSize);
+  if (Number(quantity) <= 0) throw new Error('quantity rounds to zero');
+
+  const uPnl = isShort ? (entry - mark) * absAmt : (mark - entry) * absAmt;
+  const inProfit = uPnl > 0;
+  const estimatedUnrealizedPnlUsdt = uPnl.toFixed(4);
+  const normalizedSymbol = symbol.trim().toUpperCase();
+  const clientOrderId = (input.clientOrderId ?? `closeprop${execIdStr ?? ''}${Date.now()}`.replace(/[^A-Za-z0-9_-]/g, '')).slice(0, 36);
+
+  const checks = [
+    `exitSide ${exitSide} closes ${isShort ? 'SHORT' : 'LONG'} position`,
+    `quantity ${quantity} rounded to stepSize ${stepSize}`,
+    `estimated uPnL at mark ${position.markPrice}: ${estimatedUnrealizedPnlUsdt} USDT (inProfit=${inProfit})`,
+    'reduceOnly=true; environment=DEMO; order NOT placed; separate order-specific owner approval required',
+    'emergency-stop must be inactive before any order submission',
+    '#259 must not be modified',
+  ];
+
+  return {
+    environment: 'DEMO',
+    orderPlaced: false,
+    requiresSeparateOrderSpecificOwnerApproval: true,
+    proposalKind: 'POSITION_CLOSURE',
+    symbol: normalizedSymbol,
+    type: 'MARKET',
+    side: exitSide,
+    reduceOnly: 'true',
+    positionSide: 'BOTH',
+    quantity,
+    clientOrderId,
+    binanceMarketCloseParameters: {
+      symbol: normalizedSymbol,
+      side: exitSide,
+      type: 'MARKET',
+      quantity,
+      reduceOnly: 'true',
+      positionSide: 'BOTH',
+      newClientOrderId: clientOrderId,
+    },
+    untouchedExecutionIds: ['259'],
+    evidence: {
+      executionId: execIdStr,
+      currentMarkPrice: position.markPrice,
+      entryPrice: position.entryPrice,
+      currentPositionQty: position.positionAmt,
+      estimatedUnrealizedPnlUsdt,
+      inProfit,
+      stepSize,
+      reason: input.reason ?? 'Owner-approved full position closure proposal (alternative to SL remediation).',
+      note: 'Demo-only position closure proposal; no order placed; requires separate order-specific owner approval; #259 untouched.',
+    },
+    validation: { ok: true, checks },
+  };
+}
+
+export type OrphanProtectionDetectionResult = {
+  totalOrphanSymbols: number;
+  totalOrphanOrders: number;
+  symbols: string[];
+  bySymbol: Array<{
+    symbol: string;
+    positionPresentInSnapshot: boolean;
+    orphanCount: number;
+    orphanOrders: NormalizedProtectionOrder[];
+    cancelProposals: Array<{
+      environment: 'DEMO';
+      orderPlaced: false;
+      requiresSeparateOrderSpecificOwnerApproval: true;
+      symbol: string;
+      source: 'ALGO' | 'REGULAR';
+      orderType: string;
+      orderId: string | null;
+      clientId: string | null;
+    }>;
+  }>;
+  adminWarning: string | null;
+};
+
+/**
+ * Scan account-wide openAlgoOrders and openOrders against current positions to
+ * detect orphaned protective orders on flat or absent symbols. Read-only.
+ */
+export function detectOrphanProtectionOrders(input: {
+  positions: readonly PositionSnapshot[];
+  openAlgoOrders: readonly OpenAlgoOrder[];
+  openOrders?: readonly OpenRegularOrder[];
+}): OrphanProtectionDetectionResult {
+  const openOrders = input.openOrders ?? [];
+  const positionBySymbol = new Map<string, PositionSnapshot>();
+  for (const pos of input.positions) {
+    const sym = pos.symbol.trim().toUpperCase();
+    if (sym) positionBySymbol.set(sym, pos);
+  }
+
+  const orderSymbols = new Set<string>();
+  for (const o of [...input.openAlgoOrders, ...openOrders]) {
+    const sym = o.symbol ? o.symbol.trim().toUpperCase() : '';
+    if (sym) orderSymbols.add(sym);
+  }
+
+  const bySymbol: OrphanProtectionDetectionResult['bySymbol'] = [];
+  for (const symbol of [...orderSymbols].sort()) {
+    const existingPos = positionBySymbol.get(symbol);
+    const amt = existingPos ? num(existingPos.positionAmt) : 0;
+    const isFlat = !existingPos || (Number.isFinite(amt) && amt === 0);
+    if (!isFlat) continue;
+
+    const { merged } = mergeActiveOrders(symbol, input.openAlgoOrders, openOrders);
+    const orphans = merged.filter((o) => o.category !== 'OTHER');
+    if (orphans.length === 0) continue;
+
+    bySymbol.push({
+      symbol,
+      positionPresentInSnapshot: Boolean(existingPos),
+      orphanCount: orphans.length,
+      orphanOrders: orphans,
+      cancelProposals: orphans.map((o) => ({
+        environment: 'DEMO',
+        orderPlaced: false,
+        requiresSeparateOrderSpecificOwnerApproval: true,
+        symbol,
+        source: o.source,
+        orderType: o.orderType,
+        orderId: o.orderId,
+        clientId: o.clientId,
+      })),
+    });
+  }
+
+  const totalOrphanOrders = bySymbol.reduce((sum, item) => sum + item.orphanCount, 0);
+  const symbols = bySymbol.map((item) => item.symbol);
+
+  return {
+    totalOrphanSymbols: bySymbol.length,
+    totalOrphanOrders,
+    symbols,
+    bySymbol,
+    adminWarning: bySymbol.length > 0
+      ? `ORPHAN_PROTECTION_DETECTED: ${totalOrphanOrders} active protective order(s) on ${bySymbol.length} flat symbol(s) (${symbols.join(', ')}).`
+      : null,
   };
 }
 

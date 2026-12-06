@@ -8,6 +8,7 @@ import { PanelNotifications } from './panel-notifications';
 import { ThemeToggle } from './theme-toggle';
 import { Breadcrumbs } from './breadcrumbs';
 import { SignalPopupOverlay } from './signal-popup';
+import { FlashAnnouncementModal } from './flash-announcement-modal';
 
 type PanelUser = { id: number; role: 'user' | 'admin'; email: string } | null;
 type Subscription = {
@@ -506,7 +507,10 @@ export function PanelNavigation() {
     <>
       {/* Instant Signal Popup Overlay — appears on any panel page for new signals */}
       {user && (
-        <SignalPopupOverlay key={user.id} userId={user.id} onNewSignalCount={handlePopupSignalCountChange} />
+        <>
+          <SignalPopupOverlay key={user.id} userId={user.id} onNewSignalCount={handlePopupSignalCountChange} />
+          <FlashAnnouncementModal key={`flash-${user.id}`} userId={user.id} />
+        </>
       )}
       {menuOpen && (
         <button

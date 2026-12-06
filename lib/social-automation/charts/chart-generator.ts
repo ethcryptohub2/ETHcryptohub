@@ -87,14 +87,33 @@ export function createSignalChartSvg(
   const background = options.theme === 'light' ? '#f8fafc' : '#07111f';
   const grid = options.theme === 'light' ? '#dbe3ee' : '#1c2a40';
   const text = options.theme === 'light' ? '#0f172a' : '#e5edf7';
+  const biasLabel = payload.side === 'LONG' ? 'BULLISH' : 'BEARISH';
+  const biasColor = payload.side === 'LONG' ? '#22c55e' : '#ef4444';
+  const envBadge = payload.fixtureLabel?.trim()
+    || payload.environmentLabel?.trim()
+    || (payload.demoMode !== false ? 'DEMO / TESTING' : '');
+  const qualityText = typeof payload.qualityScore === 'number' && Number.isFinite(payload.qualityScore)
+    ? `Quality ${Math.round(payload.qualityScore)}/100`
+    : '';
+  const riskRewardVal = typeof payload.riskReward === 'number' && Number.isFinite(payload.riskReward) && payload.riskReward > 0
+    ? payload.riskReward
+    : (() => {
+        const r = payload.side === 'LONG' ? entry - stop : stop - entry;
+        const t = Number(payload.tp3);
+        const rew = payload.side === 'LONG' ? t - entry : entry - t;
+        return r > 0 && rew > 0 ? rew / r : null;
+      })();
+  const rrText = riskRewardVal !== null ? `R:R 1:${riskRewardVal.toFixed(2)}` : '';
+  const techBar = [qualityText, rrText, payload.technicalSummary?.trim() ?? ''].filter(Boolean).join(' · ');
+
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
     <rect width="${width}" height="${height}" fill="${background}"/>
     <text x="${left}" y="48" fill="${text}" font-family="Arial" font-size="34" font-weight="700">ETHcryptohub · SmartExit</text>
-    <text x="${left}" y="82" fill="${text}" font-family="Arial" font-size="22">${escapeXml(payload.symbol)} · ${payload.side} · ${escapeXml(payload.strategy)}</text>
+    <text x="${left}" y="82" fill="${text}" font-family="Arial" font-size="22">${escapeXml(payload.symbol)} · <tspan fill="${biasColor}" font-weight="700">${payload.side} (${biasLabel})</tspan> · ${escapeXml(payload.strategy)}</text>
     <text x="${width-right}" y="82" fill="${text}" font-family="Arial" font-size="15" text-anchor="end">${escapeXml(payload.publicSignalId)}</text>`;
-  svg += `<text x="${left}" y="108" fill="${text}" font-family="Arial" font-size="15">Signal TF: ${escapeXml(payload.timeframe)} · Candle TF: ${escapeXml(options.candleTimeframe ?? payload.timeframe)}</text>`;
-  if (payload.fixtureLabel) {
-    svg += `<text x="${width-right}" y="108" fill="#f59e0b" font-family="Arial" font-size="15" font-weight="700" text-anchor="end">${escapeXml(payload.fixtureLabel)}</text>`;
+  svg += `<text x="${left}" y="108" fill="${text}" font-family="Arial" font-size="15">Signal TF: ${escapeXml(payload.timeframe)} · Candle TF: ${escapeXml(options.candleTimeframe ?? payload.timeframe)}${techBar ? ` · ${escapeXml(techBar.slice(0, 72))}` : ''}</text>`;
+  if (envBadge) {
+    svg += `<text x="${width-right}" y="108" fill="#f59e0b" font-family="Arial" font-size="15" font-weight="700" text-anchor="end">${escapeXml(envBadge)}</text>`;
   }
   svg += `<rect x="${projectionLeft}" y="${top}" width="${plotWidth-historyWidth}" height="${priceHeight}" fill="${options.theme === 'light' ? '#eaf2fb' : '#101e32'}" opacity="0.88"/>
     <text x="${projectionLeft+12}" y="${top+25}" fill="${text}" font-family="Arial" font-size="15">ILLUSTRATIVE PROJECTION</text>`;
@@ -166,6 +185,19 @@ export function createSignalChartSvg(
   }
   for (const item of levelLines) {
     svg += line(item.value, item.color, item.label, item.labelY, item.dashed, item.achieved, item.exactValue);
+  }
+  const tech = payload.technicalIndicators;
+  if (tech) {
+    for (const [techLabel, techValue, techColor] of [
+      ['SUP', tech.support, '#94a3b8'],
+      ['RES', tech.resistance, '#cbd5e1'],
+    ] as const) {
+      if (typeof techValue === 'number' && Number.isFinite(techValue) && techValue > min && techValue < max) {
+        const ty = y(techValue);
+        svg += `<line x1="${left}" y1="${ty}" x2="${projectionLeft}" y2="${ty}" stroke="${techColor}" stroke-width="1.5" stroke-dasharray="4 6" opacity="0.7"/>
+          <text x="${left+6}" y="${Math.max(top + 16, ty - 5)}" fill="${techColor}" font-family="Arial" font-size="12" opacity="0.9">${techLabel} ${priceLabel(techValue)}</text>`;
+      }
+    }
   }
 
   candles.forEach((candle, index) => {

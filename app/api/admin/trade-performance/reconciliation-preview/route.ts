@@ -378,8 +378,8 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json(
-        { error: 'Admin only' },
-        { status: 403, headers: { 'Cache-Control': 'no-store' } },
+        { error: error.message || 'Admin only' },
+        { status: error.status || 403, headers: { 'Cache-Control': 'no-store' } },
       );
     }
     return NextResponse.json(

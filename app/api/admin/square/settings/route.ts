@@ -98,8 +98,9 @@ const schema = z.object({
     });
   }
   const allowedTokens = new Set([
-    'symbol', 'side', 'direction', 'entryPrice', 'entryZoneLow', 'entryZoneHigh',
+    'symbol', 'pair', 'side', 'direction', 'entryPrice', 'entryZoneLow', 'entryZoneHigh',
     'tp1', 'tp2', 'tp3', 'stopLoss', 'strategy', 'timeframe', 'signalId', 'eventType',
+    'qualityScore', 'riskReward', 'technicalSummary', 'environment',
   ]);
   for (const [name, template] of Object.entries(settings.templates.eventTemplates ?? {})) {
     for (const match of template.matchAll(/\{\{([^}]+)\}\}/g)) {

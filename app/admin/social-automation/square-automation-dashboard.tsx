@@ -69,6 +69,11 @@ type QueueItem = {
   next_attempt_at?: string | null;
   signal_status?: string | null;
   signal_expires_at?: string | null;
+  quality_score?: number | null;
+  risk_reward?: string | null;
+  decision_status?: string | null;
+  deterministic_approved?: boolean | null;
+  ai_verdict?: string | null;
   error_reason: string | null;
   chart_url?: string | null;
   chart_asset_id?: string | null;
@@ -126,6 +131,18 @@ type PostPreview = {
   chartError?: string | null;
   chartWidth: number;
   chartHeight: number;
+  eligibility?: {
+    eligible: boolean;
+    reasons: string[];
+    summaryReason: string;
+    qualityScore: number | null;
+    riskReward: number | null;
+    decisionStatus: string | null;
+    deterministicApproved: boolean;
+    aiAssistedRequired: boolean;
+    aiVerdict: string | null;
+    exchangeEvidenceSource: string | null;
+  };
 };
 
 function formatCountdown(targetIso: string | null | undefined, nowMs: number): string {
@@ -654,6 +671,22 @@ export function SquareAutomationDashboard() {
           </div>
         </div>
         {preview.customContentEdited && <p className="mono muted">Custom edited text active</p>}
+        {preview.eligibility && (
+          <div style={{ margin: '10px 0', padding: 10, border: '1px solid rgba(255,255,255,0.16)', borderRadius: 8 }}>
+            <div className="mono" style={{ fontSize: 13 }}>
+              Quality Verdict: <strong>{preview.eligibility.decisionStatus ?? 'UNVERIFIED'}</strong>
+              {preview.eligibility.qualityScore !== null ? ` · Score ${Math.round(preview.eligibility.qualityScore)}/100` : ''}
+              {preview.eligibility.riskReward !== null ? ` · R:R 1:${preview.eligibility.riskReward.toFixed(2)}` : ''}
+              {preview.eligibility.aiVerdict ? ` · AI: ${preview.eligibility.aiVerdict}` : ''}
+              {preview.eligibility.exchangeEvidenceSource ? ` · Evidence: ${preview.eligibility.exchangeEvidenceSource}` : ''}
+            </div>
+            {!preview.eligibility.eligible && (
+              <p className="error" style={{ margin: '6px 0 0' }}>
+                Publishing blocked: {preview.eligibility.summaryReason}
+              </p>
+            )}
+          </div>
+        )}
         <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preview.content}</pre>
         {preview.chartError && <p className="muted">Chart preview unavailable: {preview.chartError}</p>}
         {preview.chartDataUrl && <Image
@@ -914,7 +947,7 @@ export function SquareAutomationDashboard() {
             </label>
             <p className="muted">
               Optional JSON keys: eventTemplates, strategyHashtags, eventHashtags. Template tokens include
-              {' {{symbol}}, {{side}}, {{direction}}, {{entryPrice}}, {{tp1}}, {{tp2}}, {{tp3}}, {{stopLoss}}, {{strategy}}, {{timeframe}}, {{signalId}}, {{eventType}}.'}
+              {' {{symbol}}, {{pair}}, {{side}}, {{direction}}, {{entryPrice}}, {{tp1}}, {{tp2}}, {{tp3}}, {{stopLoss}}, {{strategy}}, {{timeframe}}, {{signalId}}, {{eventType}}, {{qualityScore}}, {{riskReward}}, {{technicalSummary}}, {{environment}}.'}
               Safety disclosures, built-in tags, and the automatic cashtag are appended by the publisher.
             </p>
           </div>
@@ -1030,6 +1063,14 @@ export function SquareAutomationDashboard() {
                   {item.symbol} {item.side}<br/>
                   <span className="mono muted">{item.payload?.publicSignalId ?? `#${item.id}`}</span>
                   {item.signal_status && <div className="muted" style={{ fontSize: 12 }}>Signal: {item.signal_status}</div>}
+                  {(item.decision_status || item.quality_score !== null && item.quality_score !== undefined) && (
+                    <div className="mono muted" style={{ fontSize: 12 }}>
+                      Quality: {item.decision_status ?? 'PENDING'}
+                      {item.quality_score !== null && item.quality_score !== undefined ? ` (${Math.round(item.quality_score)}/100)` : ''}
+                      {item.risk_reward ? ` · R:R 1:${Number(item.risk_reward).toFixed(2)}` : ''}
+                      {item.ai_verdict ? ` · AI ${item.ai_verdict}` : ''}
+                    </div>
+                  )}
                 </td>
                 <td>{item.event_type}</td>
                 <td>
@@ -1068,7 +1109,7 @@ export function SquareAutomationDashboard() {
                       </>
                     )}
                     {item.status === 'AWAITING_APPROVAL' && <button type="button" onClick={() => void approve(item.id)}>Approve</button>}
-                    {['FAILED', 'QUOTA_HOLD', 'STALE', 'CANCELLED'].includes(item.status) && <button type="button" onClick={() => void retry(item.id)}>Retry</button>}
+                    {['FAILED', 'QUOTA_HOLD', 'STALE'].includes(item.status) && <button type="button" onClick={() => void retry(item.id)}>Retry</button>}
                     {!isTerminalOrActive && item.status !== 'CANCELLED' && (
                       confirmCancelId === item.id ? (
                         <>

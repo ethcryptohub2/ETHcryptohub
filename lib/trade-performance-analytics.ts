@@ -38,10 +38,13 @@ export interface SummaryCardsData {
   tradesOpenedInPeriod: number;
   currentlyOpenTrades: number;
   closedTrades: number;
+  verifiedClosedTrades: number;
   winningTrades: number;
   losingTrades: number;
   breakevenTrades: number;
   unverifiedClosedTrades: number;
+  pendingReconciliationTrades: number;
+  reconciliationCoveragePct: number;
   tp1HitCount: number;
   tp2HitCount: number;
   tp3HitCount: number;
@@ -49,13 +52,16 @@ export interface SummaryCardsData {
   trailingStopHitCount: number;
   manualCloseCount: number;
   winRate: number; // percentage 0-100
-  grossRealizedProfit: number; // USDT
-  grossRealizedLoss: number; // USDT (positive number representing loss)
+  grossTradingPnl: number; // USDT (signed raw trading PnL before fees/funding)
+  grossRealizedProfit: number; // USDT (sum of positive verified net realized PnL)
+  grossRealizedLoss: number; // USDT (positive number representing sum of negative verified net realized PnL)
   totalCommissions: number; // USDT
   netFundingFees: number; // USDT (signed)
   netRealizedPnl: number; // USDT (signed)
   currentUnrealizedPnl: number; // USDT
   profitFactor: number | null; // null if no loss/infinite
+  expectancy: number; // USDT per verified closed trade
+  maxDrawdown: number; // USDT peak-to-trough over verified closed equity curve
   avgProfitPerTrade: number; // USDT
   avgLossPerTrade: number; // USDT
 }
@@ -98,6 +104,25 @@ export interface WeeklyBreakdownRow {
   netRealizedPnl: number;
 }
 
+export interface MonthlyBreakdownRow {
+  monthIst: string; // YYYY-MM
+  totalTrades: number;
+  closedTrades: number;
+  unverifiedClosedTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  tp1Hits: number;
+  tp2Hits: number;
+  tp3Hits: number;
+  slHits: number;
+  trailingStopHits: number;
+  grossRealizedProfit: number;
+  grossRealizedLoss: number;
+  commissions: number;
+  fundingFees: number;
+  netRealizedPnl: number;
+}
+
 export interface PerformanceAnalyticsResult {
   filters: PerformanceFilterParams;
   dateRange: DateRangeUtc;
@@ -110,18 +135,47 @@ export interface PerformanceAnalyticsResult {
     winLoss: { winning: number; losing: number; breakeven: number };
     milestones: { tp1: number; tp2: number; tp3: number; sl: number; trailingStop: number; manual: number };
     strategies: {
-      standard: { count: number; netPnl: number; winRate: number; profitFactor: number | null };
-      highRisk: { count: number; netPnl: number; winRate: number; profitFactor: number | null };
+      standard: {
+        count: number;
+        closedTrades: number;
+        verifiedClosedTrades: number;
+        winningTrades: number;
+        losingTrades: number;
+        grossProfit: number;
+        grossLoss: number;
+        commissions: number;
+        fundingFees: number;
+        netPnl: number;
+        winRate: number;
+        profitFactor: number | null;
+        expectancy: number;
+      };
+      highRisk: {
+        count: number;
+        closedTrades: number;
+        verifiedClosedTrades: number;
+        winningTrades: number;
+        losingTrades: number;
+        grossProfit: number;
+        grossLoss: number;
+        commissions: number;
+        fundingFees: number;
+        netPnl: number;
+        winRate: number;
+        profitFactor: number | null;
+        expectancy: number;
+      };
     };
     directions: {
-      long: { count: number; netPnl: number; winRate: number };
-      short: { count: number; netPnl: number; winRate: number };
+      long: { count: number; closedTrades: number; verifiedClosedTrades: number; winningTrades: number; losingTrades: number; netPnl: number; winRate: number };
+      short: { count: number; closedTrades: number; verifiedClosedTrades: number; winningTrades: number; losingTrades: number; netPnl: number; winRate: number };
     };
-    symbols: Array<{ symbol: string; count: number; netPnl: number; winRate: number }>;
-    customers: Array<{ userId: number; email: string; count: number; netPnl: number; winRate: number }>;
+    symbols: Array<{ symbol: string; count: number; closedTrades: number; verifiedClosedTrades: number; winningTrades: number; losingTrades: number; commissions: number; netPnl: number; winRate: number }>;
+    customers: Array<{ userId: number; email: string; count: number; closedTrades: number; verifiedClosedTrades: number; winningTrades: number; losingTrades: number; commissions: number; fundingFees: number; netPnl: number; winRate: number }>;
   };
   dailyBreakdown: DailyBreakdownRow[];
   weeklyBreakdown: WeeklyBreakdownRow[];
+  monthlyBreakdown: MonthlyBreakdownRow[];
   activePositions: Array<{
     id: string;
     symbol: string;
@@ -440,6 +494,7 @@ export async function getTradePerformanceAnalytics(
   let trailingStopHitCount = 0;
   let manualCloseCount = 0;
 
+  let grossTradingPnl = 0;
   let grossRealizedProfit = 0;
   let grossRealizedLoss = 0;
   let totalCommissions = 0;
@@ -449,22 +504,24 @@ export async function getTradePerformanceAnalytics(
 
   // Chart data structures
   const dailyPnlMap = new Map<string, { netPnl: number; grossProfit: number; grossLoss: number; count: number }>();
-  const symbolStatsMap = new Map<string, { count: number; netPnl: number; wins: number; verifiedClosedCount: number }>();
-  const customerStatsMap = new Map<number, { email: string; count: number; netPnl: number; wins: number; verifiedClosedCount: number }>();
+  const symbolStatsMap = new Map<string, { count: number; closed: number; wins: number; losses: number; commissions: number; netPnl: number; verifiedClosedCount: number }>();
+  const customerStatsMap = new Map<number, { email: string; count: number; closed: number; wins: number; losses: number; commissions: number; fundingFees: number; netPnl: number; verifiedClosedCount: number }>();
   const dailyBreakdownMap = new Map<string, DailyBreakdownRow>();
+  const verifiedClosedEvents: Array<{ timestampMs: number; id: string; netPnl: number }> = [];
 
   const strategyStats = {
-    standard: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, grossProfit: 0, grossLoss: 0, netPnl: 0 },
-    highRisk: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, grossProfit: 0, grossLoss: 0, netPnl: 0 },
+    standard: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, losses: 0, grossProfit: 0, grossLoss: 0, commissions: 0, fundingFees: 0, netPnl: 0 },
+    highRisk: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, losses: 0, grossProfit: 0, grossLoss: 0, commissions: 0, fundingFees: 0, netPnl: 0 },
   };
 
   const directionStats = {
-    long: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, netPnl: 0 },
-    short: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, netPnl: 0 },
+    long: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, losses: 0, netPnl: 0 },
+    short: { count: 0, closed: 0, verifiedClosed: 0, wins: 0, losses: 0, netPnl: 0 },
   };
 
   const activePositionsList: PerformanceAnalyticsResult['activePositions'] = [];
   let unverifiedClosedTrades = 0;
+  let unreconciledOpenTrades = 0;
 
   for (const exec of executions) {
     totalExecutedTrades++;
@@ -473,6 +530,7 @@ export async function getTradePerformanceAnalytics(
     const isOpen = ['ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED'].includes(exec.execution_status);
     const comm = Number(exec.commission_usdt ?? 0);
     const fund = Number(exec.funding_fee_usdt ?? 0);
+    const rawGrossPnl = Number(exec.realized_pnl ?? 0);
     const verifiedNet = exec.reconciliation_status === 'RECONCILED' &&
       [exec.net_realized_pnl, exec.realized_pnl, exec.commission_usdt, exec.funding_fee_usdt]
         .every((value) => value !== null && Number.isFinite(Number(value)));
@@ -508,6 +566,9 @@ export async function getTradePerformanceAnalytics(
     // Open position handling
     if (isOpen) {
       currentlyOpenTrades++;
+      if (exec.reconciliation_status !== 'RECONCILED') {
+        unreconciledOpenTrades++;
+      }
       const fillPrice = Number(exec.actual_fill_price || exec.entry_price);
       const qty = Number(exec.quantity);
       const lev = exec.leverage || 1;
@@ -539,8 +600,15 @@ export async function getTradePerformanceAnalytics(
       closedTrades++;
       if (!verifiedNet) unverifiedClosedTrades++;
       if (verifiedNet) {
+        grossTradingPnl += rawGrossPnl;
         totalCommissions += comm;
         netFundingFees += fund;
+        const tsMs = Date.parse(exec.closed_at || exec.created_at);
+        verifiedClosedEvents.push({
+          timestampMs: Number.isFinite(tsMs) ? tsMs : 0,
+          id: String(exec.id),
+          netPnl,
+        });
       }
       netRealizedPnl += netPnl;
 
@@ -550,9 +618,9 @@ export async function getTradePerformanceAnalytics(
         grossRealizedLoss += Math.abs(netPnl);
       }
 
-      if (netPnl > 0.00000001) {
+      if (verifiedNet && netPnl > 0.00000001) {
         winningTrades++;
-      } else if (netPnl < -0.00000001) {
+      } else if (verifiedNet && netPnl < -0.00000001) {
         losingTrades++;
       } else if (verifiedNet) {
         breakevenTrades++;
@@ -589,8 +657,8 @@ export async function getTradePerformanceAnalytics(
       bdEntry.totalTrades++;
       bdEntry.closedTrades++;
       if (!verifiedNet) bdEntry.unverifiedClosedTrades++;
-      if (netPnl > 0) bdEntry.winningTrades++;
-      else if (netPnl < 0) bdEntry.losingTrades++;
+      if (verifiedNet && netPnl > 0.00000001) bdEntry.winningTrades++;
+      else if (verifiedNet && netPnl < -0.00000001) bdEntry.losingTrades++;
       if (reachedTp1) bdEntry.tp1Hits++;
       if (reachedTp2) bdEntry.tp2Hits++;
       if (reachedTp3) bdEntry.tp3Hits++;
@@ -608,11 +676,16 @@ export async function getTradePerformanceAnalytics(
       // Strategy stats
       const st = exec.strategy === 'STANDARD' ? strategyStats.standard : strategyStats.highRisk;
       st.closed++;
-      if (verifiedNet) st.verifiedClosed++;
+      if (verifiedNet) {
+        st.verifiedClosed++;
+        st.commissions += comm;
+        st.fundingFees += fund;
+      }
       st.netPnl += netPnl;
       if (verifiedNet && netPnl > 0) st.grossProfit += netPnl;
       else if (verifiedNet && netPnl < 0) st.grossLoss += Math.abs(netPnl);
       if (verifiedNet && netPnl > 0.00000001) st.wins++;
+      else if (verifiedNet && netPnl < -0.00000001) st.losses++;
 
       // Direction stats
       const dir = exec.side === 'LONG' ? directionStats.long : directionStats.short;
@@ -620,30 +693,46 @@ export async function getTradePerformanceAnalytics(
       if (verifiedNet) dir.verifiedClosed++;
       dir.netPnl += netPnl;
       if (verifiedNet && netPnl > 0.00000001) dir.wins++;
+      else if (verifiedNet && netPnl < -0.00000001) dir.losses++;
 
       // Symbol stats
-      const symEntry = symbolStatsMap.get(exec.symbol) ?? { count: 0, netPnl: 0, wins: 0, verifiedClosedCount: 0 };
+      const symEntry = symbolStatsMap.get(exec.symbol) ?? { count: 0, closed: 0, wins: 0, losses: 0, commissions: 0, netPnl: 0, verifiedClosedCount: 0 };
       symEntry.count++;
-      if (verifiedNet) symEntry.verifiedClosedCount++;
+      symEntry.closed++;
+      if (verifiedNet) {
+        symEntry.verifiedClosedCount++;
+        symEntry.commissions += comm;
+      }
       symEntry.netPnl += netPnl;
       if (verifiedNet && netPnl > 0.00000001) symEntry.wins++;
+      else if (verifiedNet && netPnl < -0.00000001) symEntry.losses++;
       symbolStatsMap.set(exec.symbol, symEntry);
 
       // Customer stats
       const custEntry = customerStatsMap.get(exec.user_id) ?? {
         email: exec.email ?? `User #${exec.user_id}`,
         count: 0,
-        netPnl: 0,
+        closed: 0,
         wins: 0,
+        losses: 0,
+        commissions: 0,
+        fundingFees: 0,
+        netPnl: 0,
         verifiedClosedCount: 0,
       };
       custEntry.count++;
-      if (verifiedNet) custEntry.verifiedClosedCount++;
+      custEntry.closed++;
+      if (verifiedNet) {
+        custEntry.verifiedClosedCount++;
+        custEntry.commissions += comm;
+        custEntry.fundingFees += fund;
+      }
       custEntry.netPnl += netPnl;
       if (verifiedNet && netPnl > 0.00000001) custEntry.wins++;
+      else if (verifiedNet && netPnl < -0.00000001) custEntry.losses++;
       customerStatsMap.set(exec.user_id, custEntry);
     } else {
-      // Open trade contribution to daily breakdown
+      // Open trade contribution to daily breakdown (do not add unverified/open commissions)
       const bdEntry = dailyBreakdownMap.get(istCreatedDate) ?? {
         dateIst: istCreatedDate,
         totalTrades: 0,
@@ -663,8 +752,26 @@ export async function getTradePerformanceAnalytics(
         netRealizedPnl: 0,
       };
       bdEntry.totalTrades++;
-      bdEntry.commissions += comm;
       dailyBreakdownMap.set(istCreatedDate, bdEntry);
+
+      // Include open trades in symbol/customer total counts so dropdowns & totals reflect open trades too
+      const symEntry = symbolStatsMap.get(exec.symbol) ?? { count: 0, closed: 0, wins: 0, losses: 0, commissions: 0, netPnl: 0, verifiedClosedCount: 0 };
+      symEntry.count++;
+      symbolStatsMap.set(exec.symbol, symEntry);
+
+      const custEntry = customerStatsMap.get(exec.user_id) ?? {
+        email: exec.email ?? `User #${exec.user_id}`,
+        count: 0,
+        closed: 0,
+        wins: 0,
+        losses: 0,
+        commissions: 0,
+        fundingFees: 0,
+        netPnl: 0,
+        verifiedClosedCount: 0,
+      };
+      custEntry.count++;
+      customerStatsMap.set(exec.user_id, custEntry);
     }
 
     if (exec.strategy === 'STANDARD') strategyStats.standard.count++;
@@ -676,24 +783,50 @@ export async function getTradePerformanceAnalytics(
 
   // Summary Metrics Final Calculations
   const verifiedClosedTrades = closedTrades - unverifiedClosedTrades;
+  const pendingReconciliationTrades = unverifiedClosedTrades + unreconciledOpenTrades;
+  const reconciliationCoveragePct = closedTrades > 0
+    ? Number(((verifiedClosedTrades / closedTrades) * 100).toFixed(1))
+    : 0;
   const winRate = verifiedClosedTrades > 0 ? (winningTrades / verifiedClosedTrades) * 100 : 0;
   const profitFactor = grossRealizedLoss > 0
     ? grossRealizedProfit / grossRealizedLoss
     : grossRealizedProfit > 0
       ? null
       : 0;
+  const expectancy = verifiedClosedTrades > 0 ? netRealizedPnl / verifiedClosedTrades : 0;
   const avgProfitPerTrade = winningTrades > 0 ? grossRealizedProfit / winningTrades : 0;
   const avgLossPerTrade = losingTrades > 0 ? grossRealizedLoss / losingTrades : 0;
+
+  // Chronological peak-to-trough maximum drawdown over verified closed trades
+  verifiedClosedEvents.sort((a, b) => {
+    if (a.timestampMs !== b.timestampMs) return a.timestampMs - b.timestampMs;
+    const na = Number(a.id);
+    const nb = Number(b.id);
+    if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+    return a.id.localeCompare(b.id);
+  });
+  let runningEq = 0;
+  let peakEq = 0;
+  let maxDrawdown = 0;
+  for (const evt of verifiedClosedEvents) {
+    runningEq += evt.netPnl;
+    if (runningEq > peakEq) peakEq = runningEq;
+    const dd = peakEq - runningEq;
+    if (dd > maxDrawdown) maxDrawdown = dd;
+  }
 
   const summaryCards: SummaryCardsData = {
     totalExecutedTrades,
     tradesOpenedInPeriod,
     currentlyOpenTrades,
     closedTrades,
+    verifiedClosedTrades,
     winningTrades,
     losingTrades,
     breakevenTrades,
     unverifiedClosedTrades,
+    pendingReconciliationTrades,
+    reconciliationCoveragePct,
     tp1HitCount,
     tp2HitCount,
     tp3HitCount,
@@ -701,6 +834,7 @@ export async function getTradePerformanceAnalytics(
     trailingStopHitCount,
     manualCloseCount,
     winRate: Number(winRate.toFixed(1)),
+    grossTradingPnl: Number(grossTradingPnl.toFixed(4)),
     grossRealizedProfit: Number(grossRealizedProfit.toFixed(4)),
     grossRealizedLoss: Number(grossRealizedLoss.toFixed(4)),
     totalCommissions: Number(totalCommissions.toFixed(4)),
@@ -708,6 +842,8 @@ export async function getTradePerformanceAnalytics(
     netRealizedPnl: Number(netRealizedPnl.toFixed(4)),
     currentUnrealizedPnl: Number(currentUnrealizedPnl.toFixed(4)),
     profitFactor: profitFactor !== null ? Number(profitFactor.toFixed(2)) : null,
+    expectancy: Number(expectancy.toFixed(4)),
+    maxDrawdown: Number(maxDrawdown.toFixed(4)),
     avgProfitPerTrade: Number(avgProfitPerTrade.toFixed(4)),
     avgLossPerTrade: Number(avgLossPerTrade.toFixed(4)),
   };
@@ -766,6 +902,14 @@ export async function getTradePerformanceAnalytics(
   const strategiesChart = {
     standard: {
       count: strategyStats.standard.count,
+      closedTrades: strategyStats.standard.closed,
+      verifiedClosedTrades: strategyStats.standard.verifiedClosed,
+      winningTrades: strategyStats.standard.wins,
+      losingTrades: strategyStats.standard.losses,
+      grossProfit: Number(strategyStats.standard.grossProfit.toFixed(4)),
+      grossLoss: Number(strategyStats.standard.grossLoss.toFixed(4)),
+      commissions: Number(strategyStats.standard.commissions.toFixed(4)),
+      fundingFees: Number(strategyStats.standard.fundingFees.toFixed(4)),
       netPnl: Number(strategyStats.standard.netPnl.toFixed(4)),
       winRate: strategyStats.standard.verifiedClosed > 0
         ? Number(((strategyStats.standard.wins / strategyStats.standard.verifiedClosed) * 100).toFixed(1))
@@ -773,9 +917,20 @@ export async function getTradePerformanceAnalytics(
       profitFactor: strategyStats.standard.grossLoss > 0
         ? Number((strategyStats.standard.grossProfit / strategyStats.standard.grossLoss).toFixed(2))
         : null,
+      expectancy: strategyStats.standard.verifiedClosed > 0
+        ? Number((strategyStats.standard.netPnl / strategyStats.standard.verifiedClosed).toFixed(4))
+        : 0,
     },
     highRisk: {
       count: strategyStats.highRisk.count,
+      closedTrades: strategyStats.highRisk.closed,
+      verifiedClosedTrades: strategyStats.highRisk.verifiedClosed,
+      winningTrades: strategyStats.highRisk.wins,
+      losingTrades: strategyStats.highRisk.losses,
+      grossProfit: Number(strategyStats.highRisk.grossProfit.toFixed(4)),
+      grossLoss: Number(strategyStats.highRisk.grossLoss.toFixed(4)),
+      commissions: Number(strategyStats.highRisk.commissions.toFixed(4)),
+      fundingFees: Number(strategyStats.highRisk.fundingFees.toFixed(4)),
       netPnl: Number(strategyStats.highRisk.netPnl.toFixed(4)),
       winRate: strategyStats.highRisk.verifiedClosed > 0
         ? Number(((strategyStats.highRisk.wins / strategyStats.highRisk.verifiedClosed) * 100).toFixed(1))
@@ -783,6 +938,9 @@ export async function getTradePerformanceAnalytics(
       profitFactor: strategyStats.highRisk.grossLoss > 0
         ? Number((strategyStats.highRisk.grossProfit / strategyStats.highRisk.grossLoss).toFixed(2))
         : null,
+      expectancy: strategyStats.highRisk.verifiedClosed > 0
+        ? Number((strategyStats.highRisk.netPnl / strategyStats.highRisk.verifiedClosed).toFixed(4))
+        : 0,
     },
   };
 
@@ -790,6 +948,10 @@ export async function getTradePerformanceAnalytics(
   const directionsChart = {
     long: {
       count: directionStats.long.count,
+      closedTrades: directionStats.long.closed,
+      verifiedClosedTrades: directionStats.long.verifiedClosed,
+      winningTrades: directionStats.long.wins,
+      losingTrades: directionStats.long.losses,
       netPnl: Number(directionStats.long.netPnl.toFixed(4)),
       winRate: directionStats.long.verifiedClosed > 0
         ? Number(((directionStats.long.wins / directionStats.long.verifiedClosed) * 100).toFixed(1))
@@ -797,6 +959,10 @@ export async function getTradePerformanceAnalytics(
     },
     short: {
       count: directionStats.short.count,
+      closedTrades: directionStats.short.closed,
+      verifiedClosedTrades: directionStats.short.verifiedClosed,
+      winningTrades: directionStats.short.wins,
+      losingTrades: directionStats.short.losses,
       netPnl: Number(directionStats.short.netPnl.toFixed(4)),
       winRate: directionStats.short.verifiedClosed > 0
         ? Number(((directionStats.short.wins / directionStats.short.verifiedClosed) * 100).toFixed(1))
@@ -809,6 +975,11 @@ export async function getTradePerformanceAnalytics(
     .map(([sym, st]) => ({
       symbol: sym,
       count: st.count,
+      closedTrades: st.closed,
+      verifiedClosedTrades: st.verifiedClosedCount,
+      winningTrades: st.wins,
+      losingTrades: st.losses,
+      commissions: Number(st.commissions.toFixed(4)),
       netPnl: Number(st.netPnl.toFixed(4)),
       winRate: st.verifiedClosedCount > 0 ? Number(((st.wins / st.verifiedClosedCount) * 100).toFixed(1)) : 0,
     }))
@@ -820,6 +991,12 @@ export async function getTradePerformanceAnalytics(
       userId: uid,
       email: st.email,
       count: st.count,
+      closedTrades: st.closed,
+      verifiedClosedTrades: st.verifiedClosedCount,
+      winningTrades: st.wins,
+      losingTrades: st.losses,
+      commissions: Number(st.commissions.toFixed(4)),
+      fundingFees: Number(st.fundingFees.toFixed(4)),
       netPnl: Number(st.netPnl.toFixed(4)),
       winRate: st.verifiedClosedCount > 0 ? Number(((st.wins / st.verifiedClosedCount) * 100).toFixed(1)) : 0,
     }))
@@ -831,6 +1008,7 @@ export async function getTradePerformanceAnalytics(
 
   // Weekly breakdown aggregated by Monday-start IST week, sorted descending
   const weeklyBreakdownMap = new Map<string, WeeklyBreakdownRow>();
+  const monthlyBreakdownMap = new Map<string, MonthlyBreakdownRow>();
   for (const d of dailyBreakdown) {
     const weekStartIst = istDateToWeekStartString(d.dateIst);
     const w = weeklyBreakdownMap.get(weekStartIst) ?? {
@@ -867,9 +1045,47 @@ export async function getTradePerformanceAnalytics(
     w.fundingFees += d.fundingFees;
     w.netRealizedPnl += d.netRealizedPnl;
     weeklyBreakdownMap.set(weekStartIst, w);
+
+    const monthIst = d.dateIst.slice(0, 7);
+    const m = monthlyBreakdownMap.get(monthIst) ?? {
+      monthIst,
+      totalTrades: 0,
+      closedTrades: 0,
+      unverifiedClosedTrades: 0,
+      winningTrades: 0,
+      losingTrades: 0,
+      tp1Hits: 0,
+      tp2Hits: 0,
+      tp3Hits: 0,
+      slHits: 0,
+      trailingStopHits: 0,
+      grossRealizedProfit: 0,
+      grossRealizedLoss: 0,
+      commissions: 0,
+      fundingFees: 0,
+      netRealizedPnl: 0,
+    };
+    m.totalTrades += d.totalTrades;
+    m.closedTrades += d.closedTrades;
+    m.unverifiedClosedTrades += d.unverifiedClosedTrades;
+    m.winningTrades += d.winningTrades;
+    m.losingTrades += d.losingTrades;
+    m.tp1Hits += d.tp1Hits;
+    m.tp2Hits += d.tp2Hits;
+    m.tp3Hits += d.tp3Hits;
+    m.slHits += d.slHits;
+    m.trailingStopHits += d.trailingStopHits;
+    m.grossRealizedProfit += d.grossRealizedProfit;
+    m.grossRealizedLoss += d.grossRealizedLoss;
+    m.commissions += d.commissions;
+    m.fundingFees += d.fundingFees;
+    m.netRealizedPnl += d.netRealizedPnl;
+    monthlyBreakdownMap.set(monthIst, m);
   }
   const weeklyBreakdown = Array.from(weeklyBreakdownMap.values())
     .sort((a, b) => b.weekStartIst.localeCompare(a.weekStartIst));
+  const monthlyBreakdown = Array.from(monthlyBreakdownMap.values())
+    .sort((a, b) => b.monthIst.localeCompare(a.monthIst));
 
   // Sync checkpoint info
   let syncInfo = {
@@ -918,6 +1134,7 @@ export async function getTradePerformanceAnalytics(
     },
     dailyBreakdown,
     weeklyBreakdown,
+    monthlyBreakdown,
     activePositions: activePositionsList,
     syncInfo,
   };
@@ -1037,9 +1254,10 @@ export async function getDetailedExecutionHistory(
   // Determine sort column safely
   let sortCol = 'te.created_at';
   if (params.sortBy === 'symbol') sortCol = 'te.symbol';
-  else if (params.sortBy === 'pnl') sortCol = 'COALESCE(te.net_realized_pnl, te.realized_pnl, 0)';
+  else if (params.sortBy === 'pnl' || params.sortBy === 'net_realized_pnl') sortCol = 'COALESCE(te.net_realized_pnl, te.realized_pnl, 0)';
   else if (params.sortBy === 'closed_at') sortCol = 'te.closed_at';
   else if (params.sortBy === 'fill_price') sortCol = 'te.actual_fill_price';
+  else if (params.sortBy === 'status') sortCol = 'te.execution_status';
 
   const selectSql = `
     SELECT te.id::TEXT, te.user_id, u.email, te.symbol, te.side, te.strategy, te.execution_status,
@@ -1116,6 +1334,9 @@ export async function getDetailedExecutionHistory(
       const fund = Number(row.funding_fee_usdt ?? 0);
       const netPnl = row.net_realized_pnl !== null ? Number(row.net_realized_pnl) : (realPnl - comm + fund);
       const isOpen = ['ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED'].includes(row.execution_status);
+      const hasVerifiedFinancials = row.reconciliation_status === 'RECONCILED' &&
+        [row.net_realized_pnl, row.realized_pnl, row.commission_usdt, row.funding_fee_usdt]
+          .every((value) => value !== null && Number.isFinite(Number(value)));
 
       return {
         id: row.id,
@@ -1125,6 +1346,7 @@ export async function getDetailedExecutionHistory(
         side: row.side,
         strategy: row.strategy,
         executionStatus: row.execution_status,
+        hasVerifiedFinancials,
         quantity: Number(row.quantity),
         remainingQuantity: isOpen ? Number(row.quantity) : 0,
         notionalUsdt: Number(row.notional_usdt),
@@ -1239,6 +1461,8 @@ export interface LifecycleAuditItem {
   fundingFees: number;
   createdAt: string;
   closedAt: string | null;
+  reconciliationStatus: string;
+  hasVerifiedFinancials: boolean;
   binanceVerificationStatus: 'EXCHANGE_VERIFIED' | 'INFERRED' | 'PENDING';
   events: LifecycleAuditEvent[];
 }
@@ -1353,6 +1577,8 @@ export async function getTradeLifecycleAudit(
     sl_exit_count: string;
     tp3_exit_count: string;
     manual_close_count: string;
+    missing_events_count?: string;
+    verified_exchange_count?: string;
   }>(
     `SELECT
        COUNT(*)::text as total_trades,
@@ -1363,7 +1589,13 @@ export async function getTradeLifecycleAudit(
        COUNT(*) FILTER (WHERE te.exit_reason = 'TRAILING_STOP')::text as trailing_exit_count,
        COUNT(*) FILTER (WHERE te.exit_reason = 'STOP_LOSS')::text as sl_exit_count,
        COUNT(*) FILTER (WHERE te.exit_reason = 'TAKE_PROFIT_3')::text as tp3_exit_count,
-       COUNT(*) FILTER (WHERE te.exit_reason = 'MANUAL_CLOSE')::text as manual_close_count
+       COUNT(*) FILTER (WHERE te.exit_reason = 'MANUAL_CLOSE')::text as manual_close_count,
+       COALESCE(SUM(
+         (CASE WHEN NOT EXISTS (SELECT 1 FROM public.trade_lifecycle_events e WHERE e.execution_id = te.id AND e.event_type = 'ENTRY_FILLED') THEN 1 ELSE 0 END)
+         + (CASE WHEN (te.trailing_order_id IS NOT NULL OR te.trailing_client_algo_id IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM public.trade_lifecycle_events e WHERE e.execution_id = te.id AND e.event_type = 'TRAILING_ARMED') THEN 1 ELSE 0 END)
+         + (CASE WHEN te.execution_status = 'CLOSED' AND NOT EXISTS (SELECT 1 FROM public.trade_lifecycle_events e WHERE e.execution_id = te.id AND e.event_type = 'CLOSED') THEN 1 ELSE 0 END)
+       ), 0)::text as missing_events_count,
+       COUNT(*) FILTER (WHERE te.reconciliation_status = 'RECONCILED' AND te.binance_order_id IS NOT NULL)::text as verified_exchange_count
      FROM public.trade_executions te
      LEFT JOIN public.users u ON u.id = te.user_id
      WHERE ${whereClause}`,
@@ -1495,6 +1727,9 @@ export async function getTradeLifecycleAudit(
 
     const isVerified = row.reconciliation_status === 'RECONCILED' && Boolean(row.binance_order_id);
     if (isVerified) verifiedExchangeCount++;
+    const hasVerifiedFinancials = row.reconciliation_status === 'RECONCILED' &&
+      [row.net_realized_pnl, row.realized_pnl, row.commission_usdt, row.funding_fee_usdt]
+        .every((value) => value !== null && Number.isFinite(Number(value)));
 
     return {
       id: row.id,
@@ -1538,6 +1773,8 @@ export async function getTradeLifecycleAudit(
       fundingFees: isNaN(fund) ? 0 : fund,
       createdAt: row.created_at,
       closedAt: row.closed_at,
+      reconciliationStatus: row.reconciliation_status ?? 'PENDING',
+      hasVerifiedFinancials,
       binanceVerificationStatus: isVerified ? 'EXCHANGE_VERIFIED' : 'PENDING',
       events,
     };
@@ -1555,8 +1792,8 @@ export async function getTradeLifecycleAudit(
       tp3ExitCount: Number(sRow?.tp3_exit_count ?? 0),
       manualCloseCount: Number(sRow?.manual_close_count ?? 0),
       prematureExitCount: 0,
-      missingEventsCount: missingEventsTotal,
-      verifiedExchangeCount,
+      missingEventsCount: sRow?.missing_events_count !== undefined ? Number(sRow.missing_events_count) : missingEventsTotal,
+      verifiedExchangeCount: sRow?.verified_exchange_count !== undefined ? Number(sRow.verified_exchange_count) : verifiedExchangeCount,
     },
     items,
     total: totalItems,

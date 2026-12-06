@@ -18,6 +18,9 @@ function compileModule(relativePath, mocks) {
   Module._load = function loadFixture(request, parent, isMain) {
     for (const [suffix, impl] of Object.entries(mocks)) {
       if (request === suffix || request.endsWith(suffix)) return impl;
+      if (suffix === '/lib/db' && request === '../db' && parent?.filename?.includes('social-automation')) {
+        return impl;
+      }
     }
     return originalLoad.call(this, request, parent, isMain);
   };
@@ -78,6 +81,87 @@ test('Admin Square manual controls (edit, schedule, cancel, publish) enforce aut
     '/lib/db': {
       async query(sql, values) {
         ctx.queries.push({ sql, values });
+        if (sql.includes('FROM public.square_post_queue q')) {
+          return {
+            rowCount: 1,
+            rows: [{
+              status: 'PENDING',
+              event_id: '20',
+              signal_id: '30',
+              event_type: 'ENTRY_TRIGGERED',
+              maximum_signal_age_seconds: 300,
+              publishing_mode: 'MANUAL_APPROVAL',
+              payload: {
+                publicSignalId: 'SE-30',
+                signalSnapshotSource: 'public.market_signals',
+                symbol: 'BTCUSDT',
+                side: 'LONG',
+                strategy: 'STANDARD',
+                timeframe: '15m',
+                entryPrice: '95000',
+                entryZoneLow: '94900',
+                entryZoneHigh: '95100',
+                tp1: '96000',
+                tp2: '97500',
+                tp3: '99000',
+                stopLoss: '94000',
+                generatedAt: new Date().toISOString(),
+                expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+                marketObservationOnly: true,
+              },
+            }],
+          };
+        }
+        if (sql.includes('FROM public.market_signals')) {
+          return {
+            rowCount: 1,
+            rows: [{
+              id: '30',
+              signal_key: 'sig-30',
+              scanner_type: 'STANDARD',
+              symbol: 'BTCUSDT',
+              side: 'LONG',
+              timeframe: '15m',
+              status: 'ACTIVE',
+              entry_status: 'ENTERED',
+              expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+              quality_decision_id: '40',
+              quality_score: 90,
+              quality_approved: true,
+            }],
+          };
+        }
+        if (sql.includes('FROM public.signal_quality_decisions')) {
+          return {
+            rowCount: 1,
+            rows: [{
+              id: '40',
+              signal_key: 'sig-30',
+              quality_score: 90,
+              risk_reward: '3.2',
+              deterministic_approved: true,
+              decision_status: 'APPROVE',
+              risk_flags: [],
+              reasons: [],
+              ai_advisory: { source: 'AI_HUB', decision: 'APPROVE' },
+            }],
+          };
+        }
+        if (sql.includes('FROM public.signal_quality_settings')) {
+          return { rowCount: 1, rows: [{ minimum_quality_score: 85, minimum_risk_reward: 2 }] };
+        }
+        if (sql.includes('FROM public.ai_supervisor_settings')) {
+          return { rowCount: 1, rows: [{ emergency_stop: true, external_calls_enabled: false }] };
+        }
+        if (sql.includes('FROM public.ai_advisory_agents')) {
+          return { rowCount: 1, rows: [{ enabled: false }] };
+        }
+        if (sql.includes('FROM public.square_signal_events sse')) {
+          return { rowCount: 1, rows: [{ event_type: 'ENTRY_REACHED', metadata: { priceSource: 'BINANCE_USDM_KLINES_HIGH_LOW' } }] };
+        }
+        if (sql.includes('AS exists') && sql.includes('FROM public.square_post_history')) {
+          return { rowCount: 1, rows: [{ exists: false }] };
+        }
         if (sql.includes('RETURNING id::TEXT AS id, content')) {
           return ctx.updateRowCount
             ? { rowCount: 1, rows: [{ id: String(values[0]), content: values[1] }] }
@@ -298,6 +382,57 @@ test('Worker enforces minimum interval before chart upload, decrements retry cou
         }
         if (sql.includes('SELECT status,expires_at FROM public.market_signals')) {
           return { rows: [{ status: 'ACTIVE', expires_at: new Date(Date.now() + 600_000).toISOString() }] };
+        }
+        if (sql.includes('FROM public.market_signals')) {
+          return {
+            rows: [{
+              id: '555',
+              signal_key: 'sig-555',
+              scanner_type: 'STANDARD',
+              symbol: 'SOLUSDT',
+              side: 'LONG',
+              timeframe: '15m',
+              status: 'ACTIVE',
+              entry_status: 'ENTERED',
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+              quality_decision_id: '556',
+              quality_score: 91,
+              quality_approved: true,
+            }],
+          };
+        }
+        if (sql.includes('FROM public.signal_quality_decisions')) {
+          return {
+            rows: [{
+              id: '556',
+              signal_key: 'sig-555',
+              quality_score: 91,
+              risk_reward: '2.6',
+              deterministic_approved: true,
+              decision_status: 'APPROVE',
+              risk_flags: [],
+              reasons: [],
+              ai_advisory: { source: 'AI_HUB', decision: 'APPROVE' },
+            }],
+          };
+        }
+        if (sql.includes('FROM public.signal_quality_settings')) {
+          return { rows: [{ minimum_quality_score: 85, minimum_risk_reward: 2 }] };
+        }
+        if (sql.includes('FROM public.ai_supervisor_settings')) {
+          return { rows: [{ emergency_stop: true, external_calls_enabled: false }] };
+        }
+        if (sql.includes('FROM public.ai_advisory_agents')) {
+          return { rows: [{ enabled: false }] };
+        }
+        if (sql.includes('FROM public.square_signal_events sse')) {
+          return { rows: [{ event_type: 'ENTRY_REACHED', metadata: { priceSource: 'BINANCE_USDM_KLINES_HIGH_LOW' } }] };
+        }
+        if (sql.includes('FROM public.signal_research_snapshots')) {
+          return { rows: [] };
+        }
+        if (sql.includes('AS exists') && sql.includes('FROM public.square_post_history')) {
+          return { rows: [{ exists: false }] };
         }
         if (sql.includes('SELECT MAX(created_at)')) {
           return { rows: [{ created_at: new Date(Date.now() - 60_000).toISOString() }] };

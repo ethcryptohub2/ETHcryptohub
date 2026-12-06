@@ -14,6 +14,7 @@ import { AdminNewsSettings } from './news-settings';
 import { AdminWorkerDashboard } from './worker-dashboard';
 import { AdminLiveTradingAccess } from './live-trading-access';
 import { AdminAiControlCenter } from './ai-control-center';
+import { AdminFlashMessagingPanel } from './flash-messaging-panel';
 
 export const dynamic = 'force-dynamic';
 
@@ -86,6 +87,9 @@ export default async function AdminPage() {
           <a href="#ai-control-center" className="button-secondary" style={{ padding: '6px 12px', fontSize: 12, border: '1px solid #3b82f6', color: '#3b82f6', fontWeight: 600 }}>
             🤖 AI Control Center
           </a>
+          <a href="#admin-flash-messaging" className="button-secondary" style={{ padding: '6px 12px', fontSize: 12 }}>
+            Flash Messaging
+          </a>
         </div>
       </section>
 
@@ -95,6 +99,7 @@ export default async function AdminPage() {
         <AdminDiagnostics />
         <AdminAiControlCenter />
         <AdminSubscriptions />
+        <AdminFlashMessagingPanel />
         <AdminNotifications />
         <AdminNewsSettings />
         <AdminScannerManagement />

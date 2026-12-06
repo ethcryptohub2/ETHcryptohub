@@ -11,6 +11,19 @@ export interface SquareTemplateSettings {
 
 export type SquarePublishingMode = 'DRY_RUN' | 'MANUAL_APPROVAL' | 'AUTOMATIC_PUBLIC_POSTING';
 
+export interface SquareSignalTechnicalIndicators {
+  rsi?: number | null;
+  adx?: number | null;
+  supertrend?: string | null;
+  emaDirection?: string | null;
+  btcRegime?: string | null;
+  vwap?: number | null;
+  support?: number | null;
+  resistance?: number | null;
+  relativeVolume?: number | null;
+  quoteVolume24h?: number | null;
+}
+
 export interface SquareSignalPayload {
   publicSignalId: string;
   symbol: string;
@@ -31,4 +44,15 @@ export interface SquareSignalPayload {
   fixtureLabel?: string;
   eventPrice?: number | string | null;
   marketObservationOnly: boolean;
+  qualityScore?: number | null;
+  riskReward?: number | null;
+  decisionStatus?: 'APPROVE' | 'REJECT' | 'WAIT' | null;
+  aiVerdict?: 'APPROVE' | 'REJECT' | 'WAIT' | 'UNVERIFIED' | 'SKIPPED' | null;
+  technicalSummary?: string | null;
+  technicalIndicators?: SquareSignalTechnicalIndicators | null;
+  demoMode?: boolean;
+  environmentLabel?: string | null;
+  exchangeEvidenceSource?: string | null;
+  triggerPrice?: number | string | null;
+  sourceEventType?: string | null;
 }

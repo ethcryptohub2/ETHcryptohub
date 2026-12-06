@@ -32,8 +32,16 @@ export async function GET(request: NextRequest) {
 
     const [analytics, syncCheckpoint, unmatchedTrades] = await Promise.all([
       getTradePerformanceAnalytics(filterParams),
-      getSyncCheckpoint(),
-      getUnmatchedExchangeTrades(30),
+      environment === 'DEMO'
+        ? getSyncCheckpoint()
+        : Promise.resolve({
+            syncedAt: null,
+            status: 'OK' as const,
+            reconciledCount: 0,
+            openPositionsCount: 0,
+            updatedAt: null,
+          }),
+      environment === 'DEMO' ? getUnmatchedExchangeTrades(30) : Promise.resolve([]),
     ]);
 
     return NextResponse.json(

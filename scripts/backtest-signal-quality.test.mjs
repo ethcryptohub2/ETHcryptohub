@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chronologicalFoldRanges, resolveStructureAlignment } from './backtest-signal-quality.mjs';
+import {
+  chronologicalFoldRanges,
+  resolveStructureAlignment,
+  summarizeZeroOosDiagnosis,
+} from './backtest-signal-quality.mjs';
 
 test('historical replay requires timestamp-aligned directional structure evidence', () => {
   const evidence = {
@@ -70,4 +74,29 @@ test('chronological folds cover the forward window exactly five times without ov
   for (let index = 1; index < ranges.length; index += 1) {
     assert.equal(ranges[index - 1].end, ranges[index].start);
   }
+});
+
+test('zero-OOS diagnosis reports circuit breaker deadlock and keeps live trading blocked', () => {
+  const deadlocked = summarizeZeroOosDiagnosis({
+    outOfSampleBaseline: { verifiedTrades: 0 },
+    outOfSampleProposed: { verifiedTrades: 0, profitFactor: null, expectancy: null },
+    deadlockSignalIndex: 514,
+    deadlockAt: '2026-11-28T09:00:00.000Z',
+    rejectedByCircuitBreaker: 9422,
+    statelessOosApprovals: { STANDARD: 40, HIGH_RISK: 264 },
+  });
+  assert.equal(deadlocked.circuitBreakerDeadlocked, true);
+  assert.equal(deadlocked.deadlockSignalIndex, 514);
+  assert.equal(deadlocked.liveTradingAuthorized, false);
+
+  const insufficient = summarizeZeroOosDiagnosis({
+    outOfSampleBaseline: { verifiedTrades: 20 },
+    outOfSampleProposed: { verifiedTrades: 20, profitFactor: 1.5, expectancy: 0.4 },
+    deadlockSignalIndex: null,
+    deadlockAt: null,
+    rejectedByCircuitBreaker: 0,
+    statelessOosApprovals: { STANDARD: 10, HIGH_RISK: 10 },
+  });
+  assert.equal(insufficient.circuitBreakerDeadlocked, false);
+  assert.equal(insufficient.liveTradingAuthorized, false);
 });

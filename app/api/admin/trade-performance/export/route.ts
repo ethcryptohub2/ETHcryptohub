@@ -7,6 +7,7 @@ import {
   PerformanceFilterParams,
   DailyBreakdownRow,
   WeeklyBreakdownRow,
+  MonthlyBreakdownRow,
 } from '@/lib/trade-performance-analytics';
 
 export const runtime = 'nodejs';
@@ -171,6 +172,50 @@ export async function GET(request: NextRequest) {
       ]);
 
       csvContent = [toCsvRow(headers), ...rows.map(toCsvRow)].join('\r\n');
+    } else if (reportType === 'monthly') {
+      const analytics = await getTradePerformanceAnalytics(filterParams);
+
+      const headers = [
+        'Month (IST)',
+        'Total Trades',
+        'Closed Trades',
+        'Winning Trades',
+        'Losing Trades',
+        'TP1 Hits',
+        'TP2 Hits',
+        'TP3 Hits',
+        'SL Hits',
+        'Trailing Stop Hits',
+        'Gross Realized Profit (USDT)',
+        'Gross Realized Loss (USDT)',
+        'Trading Commissions (USDT)',
+        'Net Funding Fees (USDT)',
+        'Net Realized PnL (USDT)',
+        'Closed Trades Missing Verified Financial Evidence',
+        'Win Rate (%)',
+      ];
+
+      const rows = analytics.monthlyBreakdown.map((m: MonthlyBreakdownRow) => [
+        m.monthIst,
+        m.totalTrades,
+        m.closedTrades,
+        m.winningTrades,
+        m.losingTrades,
+        m.tp1Hits,
+        m.tp2Hits,
+        m.tp3Hits,
+        m.slHits,
+        m.trailingStopHits,
+        m.grossRealizedProfit.toFixed(4),
+        m.grossRealizedLoss.toFixed(4),
+        m.commissions.toFixed(4),
+        m.unverifiedClosedTrades > 0 ? '' : m.fundingFees.toFixed(4),
+        m.unverifiedClosedTrades > 0 ? '' : m.netRealizedPnl.toFixed(4),
+        m.unverifiedClosedTrades,
+        m.unverifiedClosedTrades > 0 ? '' : m.closedTrades > 0 ? ((m.winningTrades / m.closedTrades) * 100).toFixed(1) : '0.0',
+      ]);
+
+      csvContent = [toCsvRow(headers), ...rows.map(toCsvRow)].join('\r\n');
     } else if (reportType === 'daily' || reportType === 'custom') {
       const analytics = await getTradePerformanceAnalytics(filterParams);
 
@@ -265,7 +310,7 @@ export async function GET(request: NextRequest) {
 
       csvContent = [toCsvRow(headers), ...rows.map(toCsvRow)].join('\r\n');
     } else {
-      return NextResponse.json({ error: 'Invalid reportType. Supported: daily, weekly, custom, executions, customer, strategy.' }, { status: 400 });
+      return NextResponse.json({ error: 'Invalid reportType. Supported: daily, weekly, monthly, custom, executions, customer, strategy.' }, { status: 400 });
     }
 
     return new NextResponse(csvContent, {

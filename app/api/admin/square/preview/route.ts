@@ -3,8 +3,12 @@ import { AuthError, requireAdmin } from '../../../../../lib/auth';
 import { query } from '../../../../../lib/db';
 import { fetchSignalCandles } from '../../../../../lib/social-automation/chart-data';
 import { generateSignalChart } from '../../../../../lib/social-automation/charts/chart-generator';
+import {
+  enrichPayloadWithEligibility,
+  verifySquareSignalEligibility,
+} from '../../../../../lib/social-automation/signal-eligibility';
 import { renderSquareTemplate } from '../../../../../lib/social-automation/templates';
-import type { SquareEventType, SquareSignalPayload } from '../../../../../lib/social-automation/types';
+import type { SquareEventType, SquarePublishingMode, SquareSignalPayload } from '../../../../../lib/social-automation/types';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -14,8 +18,12 @@ type PreviewData = {
   content: string | null;
   custom_content_edited: boolean;
   scheduled_for: string | null;
+  event_id: string;
+  signal_id: string;
   event_type: SquareEventType;
   payload: SquareSignalPayload;
+  publishing_mode: SquarePublishingMode;
+  maximum_signal_age_seconds: number;
   custom_hashtags: string[];
   custom_hashtags_enabled: boolean;
   watermark_text: string;
@@ -39,7 +47,9 @@ export async function GET(request: NextRequest) {
     }
     const result = await query<PreviewData>(
       `SELECT q.status,q.content,COALESCE(q.custom_content_edited,FALSE) AS custom_content_edited,q.scheduled_for,
-              e.event_type,e.payload,s.custom_hashtags,s.custom_hashtags_enabled,s.watermark_text,s.automatic_cashtags,
+              e.id::TEXT AS event_id,e.signal_id::TEXT AS signal_id,e.event_type,e.payload,
+              s.publishing_mode,s.maximum_signal_age_seconds,
+              s.custom_hashtags,s.custom_hashtags_enabled,s.watermark_text,s.automatic_cashtags,
               s.chart_attachment_enabled,s.arrows_enabled,s.chart_timeframe,s.candle_count,
               s.image_width,s.image_height,s.chart_theme,s.templates
          FROM public.square_post_queue q
@@ -51,8 +61,19 @@ export async function GET(request: NextRequest) {
     const item = result.rows[0];
     if (!item) return NextResponse.json({ error: 'Queued post was not found.' }, { status: 404 });
 
+    const eligibility = await verifySquareSignalEligibility({
+      queueId,
+      signalId: item.signal_id,
+      eventId: item.event_id,
+      eventType: item.event_type,
+      payload: item.payload,
+      maximumSignalAgeSeconds: item.maximum_signal_age_seconds,
+      allowFixtureInDryRun: item.publishing_mode === 'DRY_RUN',
+    });
+    const enrichedPayload = enrichPayloadWithEligibility(item.payload, eligibility);
+
     const rendered = renderSquareTemplate(
-      item.payload,
+      enrichedPayload,
       item.event_type,
       item.custom_hashtags_enabled ? item.custom_hashtags ?? [] : [],
       item.automatic_cashtags,
@@ -65,16 +86,16 @@ export async function GET(request: NextRequest) {
     let chartError: string | null = null;
     if (item.chart_attachment_enabled) {
       try {
-        const eventAt = Date.parse(item.payload.eventTimestamp ?? item.payload.generatedAt);
+        const eventAt = Date.parse(enrichedPayload.eventTimestamp ?? enrichedPayload.generatedAt);
         if (!Number.isFinite(eventAt)) throw new Error('Queued event timestamp is invalid.');
         const candles = await fetchSignalCandles(
-          item.payload.symbol,
+          enrichedPayload.symbol,
           item.chart_timeframe,
           item.candle_count,
           eventAt,
         );
         if (candles.length < 2) throw new Error('Insufficient historical candles for this signal timestamp.');
-        const image = await generateSignalChart(item.payload, candles, {
+        const image = await generateSignalChart(enrichedPayload, candles, {
           width: item.image_width,
           height: item.image_height,
           theme: item.chart_theme,
@@ -101,6 +122,18 @@ export async function GET(request: NextRequest) {
       chartError,
       chartWidth: item.image_width,
       chartHeight: item.image_height,
+      eligibility: {
+        eligible: eligibility.eligible,
+        reasons: eligibility.reasons,
+        summaryReason: eligibility.summaryReason,
+        qualityScore: eligibility.qualityScore,
+        riskReward: eligibility.riskReward,
+        decisionStatus: eligibility.decisionStatus,
+        deterministicApproved: eligibility.deterministicApproved,
+        aiAssistedRequired: eligibility.aiAssistedRequired,
+        aiVerdict: eligibility.aiVerdict,
+        exchangeEvidenceSource: eligibility.exchangeEvidenceSource,
+      },
       previewOnly: true,
       publicPostCreated: false,
     }, { headers: { 'Cache-Control': 'no-store' } });

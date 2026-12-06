@@ -92,11 +92,54 @@ function createState() {
     candleEventTime: null,
     settingsReadError: null,
     failNextDegradedHeartbeat: false,
+    signalRecord: {
+      id: '701',
+      signal_key: 'sig-701',
+      scanner_type: 'STANDARD',
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      timeframe: '15m',
+      status: 'TP1_HIT',
+      entry_status: 'ENTERED',
+      generated_at: timestamp,
+      expires_at: '2099-01-01T00:00:00.000Z',
+      entry_price: '100.12345678',
+      initial_stop: '98.87654321',
+      tp1: '102.00000001',
+      tp2: '104.11111111',
+      tp3: '106.22222222',
+      setup_score: 92,
+      quality_decision_id: '801',
+      quality_score: 92,
+      quality_approved: true,
+    },
+    qualityDecision: {
+      id: '801',
+      signal_key: 'sig-701',
+      quality_score: 92,
+      risk_reward: '4.2',
+      deterministic_approved: true,
+      effective_approved: true,
+      shadow_mode: false,
+      decision_status: 'APPROVE',
+      risk_flags: [],
+      reasons: [],
+      components: { trend: 20, structure: 15, volume: 15, volatility: 10, btcRegime: 10, freshness: 10, riskReward: 15, setup: 5 },
+      ai_advisory: { source: 'AI_HUB', decision: 'APPROVE', quality_score: 92 },
+      input_snapshot: {},
+    },
+    sourceEvent: {
+      event_type: 'TP1_HIT',
+      event_price: '102.00000001',
+      metadata: { priceSource: 'BINANCE_USDM_KLINES_HIGH_LOW' },
+    },
+    aiSupervisorSettings: { emergency_stop: true, external_calls_enabled: false },
+    squareAgent: { enabled: false },
   };
 }
 
 Module._load = function loadWorkerFixture(request, parent, isMain) {
-  if (request.endsWith('/lib/db')) {
+  if (request.endsWith('/lib/db') || (request === '../db' && parent?.filename?.includes('social-automation'))) {
     return {
       async query(sql, values = []) {
         state.queries.push({ sql, values });
@@ -108,6 +151,30 @@ Module._load = function loadWorkerFixture(request, parent, isMain) {
           throw new Error('Mock heartbeat failure');
         }
         if (sql.includes('SELECT * FROM public.square_settings')) return { rows: [state.config], rowCount: 1 };
+        if (sql.includes('FROM public.market_signals')) {
+          return { rows: state.signalRecord ? [state.signalRecord] : [], rowCount: state.signalRecord ? 1 : 0 };
+        }
+        if (sql.includes('FROM public.signal_quality_decisions')) {
+          return { rows: state.qualityDecision ? [state.qualityDecision] : [], rowCount: state.qualityDecision ? 1 : 0 };
+        }
+        if (sql.includes('FROM public.signal_quality_settings')) {
+          return { rows: [{ minimum_quality_score: 85, minimum_risk_reward: 2 }], rowCount: 1 };
+        }
+        if (sql.includes('FROM public.ai_supervisor_settings')) {
+          return { rows: [state.aiSupervisorSettings], rowCount: 1 };
+        }
+        if (sql.includes('FROM public.ai_advisory_agents')) {
+          return { rows: [state.squareAgent], rowCount: 1 };
+        }
+        if (sql.includes('FROM public.square_signal_events sse')) {
+          return { rows: state.sourceEvent ? [state.sourceEvent] : [], rowCount: state.sourceEvent ? 1 : 0 };
+        }
+        if (sql.includes('FROM public.signal_research_snapshots')) {
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql.includes('AS exists') && sql.includes('FROM public.square_post_history')) {
+          return { rows: [{ exists: false }], rowCount: 1 };
+        }
         if (sql.includes('SELECT MAX(created_at)')) return { rows: [{ created_at: null }], rowCount: 1 };
         if (sql.includes('SET submission_started_at=NOW()')) return { rows: state.allowSubmission ? [{ id: '501' }] : [], rowCount: state.allowSubmission ? 1 : 0 };
         if (sql.includes('INSERT INTO public.square_media_assets')) return { rows: [{ id: '901' }], rowCount: 1 };
@@ -119,6 +186,7 @@ Module._load = function loadWorkerFixture(request, parent, isMain) {
             return {
               async query(sql, values) {
                 state.historyQueries.push({ sql, values });
+                if (sql.includes('pg_try_advisory_xact_lock')) return { rows: [{ locked: true }], rowCount: 1 };
                 return { rows: [], rowCount: 1 };
               },
               release() {},

@@ -72,6 +72,7 @@ export async function GET(request: NextRequest) {
       unrealizedPnl: item.unrealizedPnl ?? 0,
       binanceOrderId: item.binanceOrderId,
       reconciliationStatus: item.reconciliationStatus,
+      hasVerifiedFinancials: item.hasVerifiedFinancials,
     }));
 
     return NextResponse.json(

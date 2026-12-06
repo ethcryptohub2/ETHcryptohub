@@ -26,10 +26,29 @@ export async function GET(request: NextRequest) {
               q.error_code,q.error_reason,q.created_at,q.updated_at,
               e.event_type,e.payload,e.signal_id::TEXT AS signal_id,
               s.symbol,s.scanner_type,s.side,s.status AS signal_status,s.expires_at AS signal_expires_at,
+              COALESCE(d.quality_score, s.quality_score) AS quality_score,
+              d.risk_reward::TEXT AS risk_reward,
+              d.decision_status,
+              d.deterministic_approved,
+              COALESCE(
+                NULLIF(d.ai_advisory->>'decision',''),
+                NULLIF(d.ai_advisory->>'ai_verdict',''),
+                NULLIF(d.ai_advisory->>'verdict',''),
+                NULLIF(d.ai_advisory->>'status','')
+              ) AS ai_verdict,
               h.post_id,h.public_url,h.chart_url,q.chart_asset_id::TEXT AS chart_asset_id
          FROM public.square_post_queue q
          JOIN public.square_signal_events e ON e.id=q.signal_event_id
          JOIN public.market_signals s ON s.id=e.signal_id
+         LEFT JOIN LATERAL (
+           SELECT quality_score,risk_reward,decision_status,deterministic_approved,ai_advisory
+             FROM public.signal_quality_decisions
+            WHERE (s.quality_decision_id IS NOT NULL AND id=s.quality_decision_id)
+               OR signal_id=s.id
+               OR signal_key=s.signal_key
+            ORDER BY (s.quality_decision_id IS NOT NULL AND id=s.quality_decision_id) DESC, created_at DESC, id DESC
+            LIMIT 1
+         ) d ON TRUE
          LEFT JOIN LATERAL (
            SELECT post_id,public_url,chart_url FROM public.square_post_history
             WHERE queue_id=q.id ORDER BY created_at DESC LIMIT 1

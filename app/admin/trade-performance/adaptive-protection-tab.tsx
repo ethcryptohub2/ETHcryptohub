@@ -751,8 +751,22 @@ export function AdaptiveProtectionTab({
               </div>
               <div className="card" style={{ padding: '10px 12px' }}>
                 <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Net Realized PnL</span>
-                <div className="mono" style={{ fontSize: 14, fontWeight: 700, color: Number(selectedExecution.net_realized_pnl) > 0 ? '#22c55e' : '#ef4444' }}>
-                  {fmtUsdt(Number(selectedExecution.net_realized_pnl), true)}
+                <div
+                  className="mono"
+                  style={{
+                    fontSize: 14,
+                    fontWeight: 700,
+                    color:
+                      selectedExecution.net_realized_pnl == null
+                        ? 'var(--text-muted)'
+                        : Number(selectedExecution.net_realized_pnl) > 0
+                          ? '#22c55e'
+                          : Number(selectedExecution.net_realized_pnl) < 0
+                            ? '#ef4444'
+                            : 'var(--text-muted)',
+                  }}
+                >
+                  {selectedExecution.net_realized_pnl != null ? fmtUsdt(Number(selectedExecution.net_realized_pnl), true) : 'Pending'}
                 </div>
               </div>
             </div>
