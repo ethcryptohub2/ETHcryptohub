@@ -479,12 +479,24 @@ async function loadSymbolRangesForAdmin(adminId: number): Promise<
   }>(
     `SELECT symbol,
             MIN(created_at)::TEXT AS min_time,
-            MAX(COALESCE(closed_at, NOW()))::TEXT AS max_time
+            MAX(
+              CASE
+                WHEN execution_status IN ('ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED')
+                  THEN COALESCE(closed_at, NOW())
+                WHEN execution_status = 'CLOSED'
+                  THEN COALESCE(closed_at, created_at + INTERVAL '24 hours')
+                ELSE created_at + INTERVAL '1 hour'
+              END
+            )::TEXT AS max_time
        FROM public.trade_executions
       WHERE user_id = $1
         AND exchange = 'BINANCE'
         AND environment = 'DEMO'
-        AND execution_status IN ('CLOSED', 'FAILED', 'PROTECTION_FAILED', 'ENTRY_FILLED', 'PROTECTED')
+        AND (
+          (execution_status IN ('CLOSED', 'FAILED', 'PROTECTION_FAILED')
+            AND COALESCE(reconciliation_status, 'PENDING') <> 'RECONCILED')
+          OR execution_status IN ('ENTRY_FILLED', 'PROTECTED')
+        )
       GROUP BY symbol
       ORDER BY MAX(created_at) DESC`,
     [adminId],
@@ -689,15 +701,17 @@ function parseAuditPostRequest(
   jobId?: string;
   expectedBatchSeq?: number;
   maxRequests: number;
+  resumePrior: boolean;
 } {
   const searchParams = getSearchParams(request);
   const queryMode = searchParams.get('mode');
   const queryJobId = searchParams.get('jobId') ?? undefined;
   const queryMaxReq = searchParams.get('maxRequests');
+  const queryResumePrior = searchParams.get('resumePrior') === '1' || searchParams.get('resumePrior') === 'true';
 
   if (rawBody.trim() === '') {
     if (!queryMode) {
-      return { mode: 'CLASSIC_SNAPSHOT', maxRequests: 4 };
+      return { mode: 'CLASSIC_SNAPSHOT', maxRequests: 4, resumePrior: false };
     }
     if (queryMode === 'audit-start') {
       const parsedMax = queryMaxReq ? Number(queryMaxReq) : DEFAULT_BATCH_REQUEST_BUDGET;
@@ -706,6 +720,7 @@ function parseAuditPostRequest(
         maxRequests: Number.isFinite(parsedMax)
           ? Math.max(4, Math.min(Math.floor(parsedMax), MAX_BATCH_REQUEST_BUDGET))
           : DEFAULT_BATCH_REQUEST_BUDGET,
+        resumePrior: queryResumePrior,
       };
     }
     if (queryMode === 'audit-resume') {
@@ -716,6 +731,7 @@ function parseAuditPostRequest(
         maxRequests: Number.isFinite(parsedMax)
           ? Math.max(1, Math.min(Math.floor(parsedMax), MAX_BATCH_REQUEST_BUDGET))
           : DEFAULT_BATCH_REQUEST_BUDGET,
+        resumePrior: false,
       };
     }
     throw new AdminDemoRequestValidationError('Invalid Demo read mode.');
@@ -756,6 +772,7 @@ function parseAuditPostRequest(
     jobId: typeof obj.jobId === 'string' ? obj.jobId.trim() : queryJobId,
     expectedBatchSeq: typeof obj.expectedBatchSeq === 'number' ? obj.expectedBatchSeq : undefined,
     maxRequests: maxReq,
+    resumePrior: obj.resumePrior === true || queryResumePrior,
   };
 }
 
@@ -965,6 +982,26 @@ export async function POST(request: NextRequest, { params }: AdminDemoRouteConte
       const adminAccount = accountScopeKey(admin.id, provider, 'DEMO');
       const nowIso = new Date().toISOString();
 
+      const carriedBySymbol = new Map<string, SymbolEvidenceCheckpoint>();
+      if (parsedReq.resumePrior) {
+        const priorRes = await query<{ value_json: StoredAuditJobState }>(
+          `SELECT value_json
+             FROM public.app_settings
+            WHERE key LIKE $1
+            ORDER BY updated_at DESC
+            LIMIT 1`,
+          [`admin_demo_audit_job:%:${provider}:${admin.id}`],
+        ).catch(() => ({ rows: [] as Array<{ value_json: StoredAuditJobState }> }));
+        const priorJob = priorRes.rows[0]?.value_json;
+        if (priorJob && Array.isArray(priorJob.symbolCheckpoints)) {
+          for (const cp of priorJob.symbolCheckpoints) {
+            if (cp && cp.stage === 'DONE' && cp.account === adminAccount) {
+              carriedBySymbol.set(cp.symbol, cp);
+            }
+          }
+        }
+      }
+
       job = {
         jobId: randomUUID(),
         claimId: claim.id,
@@ -982,14 +1019,22 @@ export async function POST(request: NextRequest, { params }: AdminDemoRouteConte
         dbCounts,
         liveSnapshot: null,
         normalizedPositions: [],
-        symbolCheckpoints: symbolRanges.map((sr) =>
-          createSymbolEvidenceCheckpoint({
+        symbolCheckpoints: symbolRanges.map((sr) => {
+          const carried = carriedBySymbol.get(sr.symbol);
+          if (
+            carried &&
+            carried.startTime <= sr.startTime &&
+            carried.endTime >= sr.endTime
+          ) {
+            return carried;
+          }
+          return createSymbolEvidenceCheckpoint({
             account: adminAccount,
             symbol: sr.symbol,
             startTime: sr.startTime,
             endTime: sr.endTime,
-          }),
-        ),
+          });
+        }),
         previewSummary: null,
       };
 
