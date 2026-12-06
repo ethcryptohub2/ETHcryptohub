@@ -40,7 +40,7 @@ export interface ScalpingSetup {
     vwap: number;
     adx: number;
     supertrend: 'BULLISH' | 'BEARISH';
-    btcDirection: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+    btcDirection: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE';
     breakoutLevel: number;
     structureAligned: boolean | null;
     warning: 'HIGH RISK · informational only; no order is placed.';

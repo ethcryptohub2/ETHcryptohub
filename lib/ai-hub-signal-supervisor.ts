@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { MarketScannerCandidate } from '../smartexit/apps/api/src/services/market-scanner';
+import type { ScalpingSetup } from './high-risk-scalping-types';
 import {
   DEFAULT_SIGNAL_QUALITY_POLICY,
   evaluateSignalQuality,
@@ -9,6 +10,21 @@ import {
 const HUB_ORIGIN = 'https://smartexit-ai-hub.vercel.app';
 const MAX_BATCH_SIZE = 50;
 const MAX_EVIDENCE_AGE_MS = 15 * 60_000;
+
+type HighRiskSupervisorCandidate = ScalpingSetup & { lastCandleCloseAt: string };
+type AiHubSupervisorOptions = {
+  env?: NodeJS.ProcessEnv;
+  fetcher?: typeof fetch;
+  now?: () => number;
+};
+type PreparedSupervisorCandidate = {
+  id: string;
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  timeframe: string;
+  inputFor: (now: number) => SignalQualityInput | null;
+  evidenceFor: (input: SignalQualityInput, riskReward: number) => string[];
+};
 
 const responseSchema = z.object({
   request_id: z.string().min(1).max(100),
@@ -66,6 +82,14 @@ export function getAiHubSignalId(candidate: MarketScannerCandidate): string | nu
   if (!Number.isFinite(timestamp) ||
       (candidate.side !== 'LONG' && candidate.side !== 'SHORT')) return null;
   return `${candidate.symbol}:${candidate.timeframe}:${candidate.side}:${timestamp}`;
+}
+
+export function getAiHubHighRiskSignalId(candidate: HighRiskSupervisorCandidate): string | null {
+  const timestamp = Date.parse(candidate.lastCandleCloseAt);
+  if (!Number.isFinite(timestamp) ||
+      (candidate.side !== 'LONG' && candidate.side !== 'SHORT') ||
+      !candidate.signalKey || candidate.signalKey.length > 80) return null;
+  return `HIGH_RISK:${candidate.signalKey}`;
 }
 
 function waitAdvisory(reason: string): AiHubSignalAdvisory {
@@ -164,49 +188,122 @@ function evidenceFor(candidate: MarketScannerCandidate, input: SignalQualityInpu
   ];
 }
 
-export async function requestAiHubSignalAdvisories(
-  candidates: readonly MarketScannerCandidate[],
-  btcRegime: SignalQualityInput['btcRegime'],
-  options: {
-    env?: NodeJS.ProcessEnv;
-    fetcher?: typeof fetch;
-    now?: () => number;
-  } = {},
+function highRiskQualityInput(candidate: HighRiskSupervisorCandidate, now: number): SignalQualityInput | null {
+  const context = candidate.context;
+  const generatedAtMs = Date.parse(candidate.lastCandleCloseAt);
+  const tp3 = candidate.tp3 ?? candidate.tp2;
+  if (!Number.isFinite(generatedAtMs) ||
+      now < generatedAtMs ||
+      now - generatedAtMs > MAX_EVIDENCE_AGE_MS ||
+      !finite(candidate.score) ||
+      !finite(candidate.entryPrice) ||
+      !finite(candidate.stop) ||
+      !finite(candidate.tp1) ||
+      !finite(candidate.tp2) ||
+      !finite(tp3) ||
+      !finite(context.quoteVolume24h) ||
+      !finite(context.relativeVolume) ||
+      !finite(context.atr) ||
+      !finite(context.rsi) ||
+      !finite(context.macdLine) ||
+      !finite(context.macdSignal) ||
+      !finite(context.macdHistogram) ||
+      !finite(context.adx) ||
+      !finite(context.vwap) ||
+      !finite(context.ema9) ||
+      !finite(context.ema20) ||
+      typeof context.structureAligned !== 'boolean' ||
+      (context.supertrend !== 'BULLISH' && context.supertrend !== 'BEARISH')) return null;
+
+  return {
+    scannerType: 'HIGH_RISK',
+    symbol: candidate.symbol,
+    side: candidate.side,
+    timeframe: candidate.timeframe,
+    generatedAtMs,
+    evaluatedAtMs: now,
+    entryPrice: candidate.entryPrice,
+    stopLoss: candidate.stop,
+    tp1: candidate.tp1,
+    tp2: candidate.tp2,
+    tp3,
+    setupScore: candidate.score,
+    quoteVolume24h: context.quoteVolume24h,
+    relativeVolume: context.relativeVolume,
+    atr: context.atr,
+    supertrend: context.supertrend,
+    emaDirection: context.ema9 > context.ema20 ? 'BULLISH' : 'BEARISH',
+    btcRegime: context.btcDirection,
+    structureAligned: context.structureAligned,
+    rsi: context.rsi,
+    macdLine: context.macdLine,
+    macdSignal: context.macdSignal,
+    macdHistogram: context.macdHistogram,
+    adx: context.adx,
+    vwap: context.vwap,
+    ema9: context.ema9,
+    ema20: context.ema20,
+    duplicate: false,
+    approvedToday: 0,
+    consecutiveLosses: 0,
+  };
+}
+
+function highRiskEvidenceFor(
+  candidate: HighRiskSupervisorCandidate,
+  input: SignalQualityInput,
+  netRiskReward: number,
+): string[] {
+  const direction = input.side === 'LONG' ? 'BULLISH' : 'BEARISH';
+  return [
+    candidate.context.warning,
+    `Trend: EMA 9/20 ${input.ema9}/${input.ema20}; SuperTrend ${input.supertrend}; proposed ${direction}.`,
+    `Market structure: breakout level ${candidate.context.breakoutLevel}; aligned ${input.structureAligned}.`,
+    `RSI-14 ${input.rsi}; MACD line ${input.macdLine}, signal ${input.macdSignal}, histogram ${input.macdHistogram}.`,
+    `ADX-14 ${input.adx}; rolling VWAP-20 ${input.vwap}; entry ${input.entryPrice}.`,
+    `Volume/liquidity: 24h quote volume ${input.quoteVolume24h}; relative volume ${input.relativeVolume}.`,
+    `Volatility: ATR ${input.atr}; stop ${input.stopLoss}; TP1 ${input.tp1}; TP2 ${input.tp2}; TP3 ${input.tp3}.`,
+    `BTC regime: ${input.btcRegime}; net risk/reward ${netRiskReward}.`,
+  ];
+}
+
+async function requestPreparedSupervisorAdvisories(
+  candidates: readonly PreparedSupervisorCandidate[],
+  options: AiHubSupervisorOptions = {},
 ): Promise<Map<string, AiHubSignalAdvisory> | null> {
   const env = options.env ?? process.env;
   if (!isAiHubSignalSupervisorRequested(env)) return null;
 
-  const readyCandidates = candidates.filter(candidate =>
-    candidate.status === 'READY' &&
-    (candidate.side === 'LONG' || candidate.side === 'SHORT'),
-  );
   const decisions = new Map<string, AiHubSignalAdvisory>();
-  const readyIds = readyCandidates
-    .map(candidate => getAiHubSignalId(candidate))
-    .filter((id): id is string => id !== null);
   if (!isAiHubPaidUsageAuthorized(env)) {
-    for (const id of readyIds) decisions.set(id, waitAdvisory('PAID_USAGE_NOT_AUTHORIZED'));
+    for (const candidate of candidates) {
+      decisions.set(candidate.id, waitAdvisory('PAID_USAGE_NOT_AUTHORIZED'));
+    }
     return decisions;
   }
 
-  const inputs = new Map<string, { candidate: MarketScannerCandidate; input: SignalQualityInput }>();
+  const inputs = new Map<string, {
+    candidate: PreparedSupervisorCandidate;
+    input: SignalQualityInput;
+    riskReward: number;
+  }>();
   const now = options.now?.() ?? Date.now();
 
-  for (const candidate of readyCandidates) {
-    const id = getAiHubSignalId(candidate);
-    if (!id) continue;
-    const input = qualityInput(candidate, btcRegime, now);
+  for (const candidate of candidates) {
+    const input = candidate.inputFor(now);
     if (!input) {
-      decisions.set(id, waitAdvisory('TECHNICAL_EVIDENCE_MISSING_OR_STALE'));
+      decisions.set(candidate.id, waitAdvisory('TECHNICAL_EVIDENCE_MISSING_OR_STALE'));
       continue;
     }
     const quality = evaluateSignalQuality(input, DEFAULT_SIGNAL_QUALITY_POLICY);
     if (!quality.approved) {
-      decisions.set(id, waitAdvisory('TECHNICAL_PREFILTER_REJECTED'));
+      decisions.set(candidate.id, waitAdvisory('TECHNICAL_PREFILTER_REJECTED'));
       continue;
     }
-    inputs.set(id, { candidate, input });
+    inputs.set(candidate.id, { candidate, input, riskReward: quality.riskReward ?? 0 });
   }
+
+  if (!inputs.size) return decisions;
 
   const apiKey = env.AI_GATEWAY_API_KEY?.trim();
   const gatewayUrl = env.AI_GATEWAY_URL?.trim();
@@ -229,16 +326,14 @@ export async function requestAiHubSignalAdvisories(
   for (let offset = 0; offset < ids.length; offset += MAX_BATCH_SIZE) {
     const batchIds = ids.slice(offset, offset + MAX_BATCH_SIZE);
     const signals = batchIds.map(id => {
-      const { candidate, input } = inputs.get(id)!;
-      const timestamp = new Date(input.generatedAtMs).toISOString();
-      const quality = evaluateSignalQuality(input);
+      const { candidate, input, riskReward } = inputs.get(id)!;
       return {
         id,
         symbol: candidate.symbol,
-        direction: input.side === 'LONG' ? 'BUY' as const : 'SELL' as const,
+        direction: candidate.side === 'LONG' ? 'BUY' as const : 'SELL' as const,
         timeframe: candidate.timeframe,
-        market_timestamp: timestamp,
-        evidence: evidenceFor(candidate, input, quality.riskReward ?? 0),
+        market_timestamp: new Date(input.generatedAtMs).toISOString(),
+        evidence: candidate.evidenceFor(input, riskReward),
       };
     });
 
@@ -305,4 +400,47 @@ export async function requestAiHubSignalAdvisories(
   }
 
   return decisions;
+}
+
+export async function requestAiHubSignalAdvisories(
+  candidates: readonly MarketScannerCandidate[],
+  btcRegime: SignalQualityInput['btcRegime'],
+  options: AiHubSupervisorOptions = {},
+): Promise<Map<string, AiHubSignalAdvisory> | null> {
+  const prepared: PreparedSupervisorCandidate[] = [];
+  for (const candidate of candidates) {
+    if (candidate.status !== 'READY' ||
+        (candidate.side !== 'LONG' && candidate.side !== 'SHORT')) continue;
+    const id = getAiHubSignalId(candidate);
+    if (!id) continue;
+    prepared.push({
+      id,
+      symbol: candidate.symbol,
+      side: candidate.side,
+      timeframe: candidate.timeframe,
+      inputFor: now => qualityInput(candidate, btcRegime, now),
+      evidenceFor: (input, riskReward) => evidenceFor(candidate, input, riskReward),
+    });
+  }
+  return requestPreparedSupervisorAdvisories(prepared, options);
+}
+
+export async function requestAiHubHighRiskSignalAdvisories(
+  candidates: readonly HighRiskSupervisorCandidate[],
+  options: AiHubSupervisorOptions = {},
+): Promise<Map<string, AiHubSignalAdvisory> | null> {
+  const prepared: PreparedSupervisorCandidate[] = [];
+  for (const candidate of candidates) {
+    const id = getAiHubHighRiskSignalId(candidate);
+    if (!id) continue;
+    prepared.push({
+      id,
+      symbol: candidate.symbol,
+      side: candidate.side,
+      timeframe: candidate.timeframe,
+      inputFor: now => highRiskQualityInput(candidate, now),
+      evidenceFor: (input, riskReward) => highRiskEvidenceFor(candidate, input, riskReward),
+    });
+  }
+  return requestPreparedSupervisorAdvisories(prepared, options);
 }

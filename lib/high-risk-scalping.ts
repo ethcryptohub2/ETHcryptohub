@@ -27,6 +27,11 @@ import {
   type MarketCandle,
 } from '../smartexit/apps/api/src/services/market-scanner';
 import { attachSignalToQualityDecision, evaluateSharedSignalApproval } from './signal-quality-gate';
+import {
+  getAiHubHighRiskSignalId,
+  requestAiHubHighRiskSignalAdvisories,
+  type AiHubSignalAdvisory,
+} from './ai-hub-signal-supervisor';
 
 export { SCALPING_TIMEFRAMES } from './high-risk-scalping-types';
 export type {
@@ -204,6 +209,7 @@ export function analyzeHighRiskScalpingSetup(input: {
   if (!Number.isFinite(input.price) || input.price <= 0 || !input.candles.length) return null;
   const now = input.now ?? Date.now();
   const candles = input.candles.filter((candle) => candle.closeTime < now);
+  if (input.btcDirection === 'UNAVAILABLE') return null;
   if (candles.length < 60) return null;
   const latest = candles.at(-1)!;
   const ageLimit = (Number(input.timeframe.slice(0, -1)) * 60_000) * 3 + 5 * 60_000;
@@ -336,6 +342,7 @@ export async function insertHighRiskSignal(
   client: PoolClient,
   setup: NonNullable<ReturnType<typeof analyzeHighRiskScalpingSetup>>,
   settings: HighRiskScalpingSettings,
+  aiAdvisory?: AiHubSignalAdvisory,
 ) {
   const { symbol, timeframe } = setup;
   const qualityKey = `HIGH_RISK:${setup.signalKey}`;
@@ -359,6 +366,7 @@ export async function insertHighRiskSignal(
     btcRegime: setup.context.btcDirection,
     structureAligned: setup.context.structureAligned,
     structureReversalConfirmed: setup.context.structureAligned,
+    aiAdvisory,
     duplicate: false,
     inputSnapshot: setup,
   });
@@ -459,7 +467,6 @@ export async function runHighRiskScalpingScan(
 ) {
   const settings = await getHighRiskScalpingSettings();
   const snapshot = await markets.list();
-  const prices = new Map(snapshot.symbols.map((market) => [market.symbol, market.lastPrice]));
   await processPersistedSignalLifecycle(snapshot, now, request);
   if (!settings.enabled || settings.enabledTimeframes.length === 0) {
     return { enabled: false, scanned: 0, created: 0, timeframe: null, scannedAt: new Date(now).toISOString() };
@@ -471,15 +478,17 @@ export async function runHighRiskScalpingScan(
   const symbols = Array.from({ length: Math.min(DEFAULT_BATCH_SIZE, enabled.length) }, (_, index) =>
     enabled[(offset + index) % enabled.length]!,
   );
-  const btcDirection = (prices.get('BTCUSDT') ?? null) === null
-    ? 'NEUTRAL'
-    : (snapshot.symbols.find((item) => item.symbol === 'BTCUSDT')?.priceChangePercent24h ?? 0) > 0.2
+  const btcChange = snapshot.symbols.find((item) => item.symbol === 'BTCUSDT')?.priceChangePercent24h;
+  const btcDirection = btcChange == null || !Number.isFinite(btcChange)
+    ? 'UNAVAILABLE'
+    : btcChange > 0.2
       ? 'BULLISH'
-      : (snapshot.symbols.find((item) => item.symbol === 'BTCUSDT')?.priceChangePercent24h ?? 0) < -0.2
+      : btcChange < -0.2
         ? 'BEARISH'
         : 'NEUTRAL';
   let created = 0;
   let scanned = 0;
+  const setups: NonNullable<ReturnType<typeof analyzeHighRiskScalpingSetup>>[] = [];
   const candidates = symbols.flatMap((symbol) =>
     settings.enabledTimeframes.map((timeframe) => ({ symbol, timeframe })),
   );
@@ -505,48 +514,7 @@ export async function runHighRiskScalpingScan(
           now,
         });
         if (!setup) continue;
-        let centralId: string | null = null;
-        let legacyId: string | null = null;
-        try {
-          await retryDatabaseWrite(async () => {
-            centralId = null;
-            legacyId = null;
-            const client = await pool().connect();
-            try {
-              await client.query('BEGIN');
-              const persisted = await insertHighRiskSignal(client, setup, settings);
-              centralId = persisted?.centralId ?? null;
-              legacyId = persisted?.legacyId ?? null;
-              if (persisted) {
-                await client.query(
-                  `INSERT INTO public.signal_user_entries (user_id, signal_id, entered_at)
-                   SELECT old.user_id, $1, old.updated_at
-                     FROM public.high_risk_scalping_user_states old
-                    WHERE old.signal_id = $2
-                   ON CONFLICT (user_id, signal_id) DO NOTHING`,
-                  [persisted.centralId, persisted.legacyId],
-                );
-              }
-              await client.query('COMMIT');
-            } catch (error) {
-              try {
-                await client.query('ROLLBACK');
-              } catch (rollbackError) {
-                console.error('High-risk signal persistence rollback failed:', rollbackError instanceof Error ? rollbackError.message : 'Unknown rollback error.');
-              }
-              throw error;
-            } finally {
-              client.release();
-            }
-          });
-        } catch (error) {
-          await recordSignalPersistenceFailure('HIGH_RISK', 'persistHighRiskSignal', error);
-          throw error;
-        }
-        if (centralId && legacyId) {
-          created += 1;
-          if (options.deliverNotifications !== false) await notifyNewSignal(legacyId, setup);
-        }
+        setups.push(setup);
       } catch (error) {
         failed += 1;
         if (error instanceof BinanceCooldownError) {
@@ -559,6 +527,72 @@ export async function runHighRiskScalpingScan(
     }
   };
   await Promise.all(Array.from({ length: Math.min(3, candidates.length) }, () => scanWorker()));
+
+  const aiAdvisories = await requestAiHubHighRiskSignalAdvisories(setups);
+  let nextSetup = 0;
+  const persistWorker = async () => {
+    while (nextSetup < setups.length) {
+      const setup = setups[nextSetup++]!;
+      let centralId: string | null = null;
+      let legacyId: string | null = null;
+      try {
+        await retryDatabaseWrite(async () => {
+          centralId = null;
+          legacyId = null;
+          const client = await pool().connect();
+          try {
+            await client.query('BEGIN');
+            const hubSignalId = getAiHubHighRiskSignalId(setup);
+            const persisted = await insertHighRiskSignal(
+              client,
+              setup,
+              settings,
+              hubSignalId ? aiAdvisories?.get(hubSignalId) : undefined,
+            );
+            centralId = persisted?.centralId ?? null;
+            legacyId = persisted?.legacyId ?? null;
+            if (persisted) {
+              await client.query(
+                `INSERT INTO public.signal_user_entries (user_id, signal_id, entered_at)
+                 SELECT old.user_id, $1, old.updated_at
+                   FROM public.high_risk_scalping_user_states old
+                  WHERE old.signal_id = $2
+                 ON CONFLICT (user_id, signal_id) DO NOTHING`,
+                [persisted.centralId, persisted.legacyId],
+              );
+            }
+            await client.query('COMMIT');
+          } catch (error) {
+            try {
+              await client.query('ROLLBACK');
+            } catch (rollbackError) {
+              console.error('High-risk signal persistence rollback failed:', rollbackError instanceof Error ? rollbackError.message : 'Unknown rollback error.');
+            }
+            throw error;
+          } finally {
+            client.release();
+          }
+        });
+      } catch (error) {
+        failed += 1;
+        await recordSignalPersistenceFailure('HIGH_RISK', 'persistHighRiskSignal', error);
+        console.error(`High-risk scalping persistence failed for ${setup.symbol} ${setup.timeframe}:`, error instanceof Error ? error.message : 'Unknown persistence error.');
+        continue;
+      }
+      if (centralId && legacyId) {
+        created += 1;
+        if (options.deliverNotifications !== false) {
+          try {
+            await notifyNewSignal(legacyId, setup);
+          } catch (error) {
+            failed += 1;
+            console.error(`High-risk scalping notification failed for ${setup.symbol} ${setup.timeframe}:`, error instanceof Error ? error.message : 'Unknown notification error.');
+          }
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, setups.length) }, () => persistWorker()));
   return { enabled: true, scanned, created, failed, timeframes: settings.enabledTimeframes, batchSize: symbols.length, enabledPairs: enabled.length, scannedAt: new Date(now).toISOString() };
 }
 

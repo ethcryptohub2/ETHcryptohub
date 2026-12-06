@@ -11,6 +11,10 @@ import {
   getHighRiskScalpingSettings,
   insertHighRiskSignal,
 } from './high-risk-scalping';
+import {
+  getAiHubHighRiskSignalId,
+  requestAiHubHighRiskSignalAdvisories,
+} from './ai-hub-signal-supervisor';
 import { pool } from './db';
 import { getStoredMarketDataSettings, resolveCoinApiKey } from './market-data/settings';
 import { syncProviderTrackersWithConfig, fetchCandlesWithFailover } from './market-data/provider-manager';
@@ -447,11 +451,12 @@ async function executeCoordinatedV2Cycle(options: {
     let failoverUsedCount = 0;
 
     const btcMarket = marketSnapshot.symbols.find((m) => m.symbol === 'BTCUSDT');
-    const btcDirection = !btcMarket?.priceChangePercent24h
-      ? ('NEUTRAL' as const)
-      : btcMarket.priceChangePercent24h > 0.2
+    const btcChange = btcMarket?.priceChangePercent24h;
+    const btcDirection = btcChange == null || !Number.isFinite(btcChange)
+      ? ('UNAVAILABLE' as const)
+      : btcChange > 0.2
         ? ('BULLISH' as const)
-        : btcMarket.priceChangePercent24h < -0.2
+        : btcChange < -0.2
           ? ('BEARISH' as const)
           : ('NEUTRAL' as const);
 
@@ -583,35 +588,49 @@ async function executeCoordinatedV2Cycle(options: {
           (timeframe === '5m' || timeframe === '15m') &&
           highRiskSettings.enabledTimeframes.includes(timeframe)
         ) {
-          const client = await pool().connect().catch(() => null);
+          const highRiskSetups = [];
+          for (const sym of batchSymbols) {
+            const mkt = marketSnapshot.symbols.find((m) => m.symbol === sym);
+            if (!mkt?.lastPrice || mkt.quoteVolume24h < highRiskSettings.minimumQuoteVolume) continue;
+            const assessed = sharedCandleCache.assess('BINANCE', sym, timeframe, Date.now(), false);
+            if (assessed.status !== 'FRESH_LIVE' && assessed.status !== 'VALID_CACHED') continue;
+            const setup = analyzeHighRiskScalpingSetup({
+              symbol: sym,
+              timeframe,
+              candles: assessed.candles,
+              price: mkt.lastPrice,
+              quoteVolume24h: mkt.quoteVolume24h,
+              btcDirection,
+              settings: highRiskSettings,
+              now: Date.now(),
+            });
+            if (setup) highRiskSetups.push(setup);
+          }
+          const aiAdvisories = await requestAiHubHighRiskSignalAdvisories(highRiskSetups);
+          const client = await pool().connect().catch((error) => {
+            console.error('High-risk signal database connection failed:', error instanceof Error ? error.message : 'Unknown database error.');
+            return null;
+          });
           if (client) {
             try {
-              for (const sym of batchSymbols) {
-                const mkt = marketSnapshot.symbols.find((m) => m.symbol === sym);
-                if (!mkt?.lastPrice || mkt.quoteVolume24h < highRiskSettings.minimumQuoteVolume) continue;
-                const assessed = sharedCandleCache.assess('BINANCE', sym, timeframe, Date.now(), false);
-                if (assessed.status !== 'FRESH_LIVE' && assessed.status !== 'VALID_CACHED') continue;
-                const setup = analyzeHighRiskScalpingSetup({
-                  symbol: sym,
-                  timeframe,
-                  candles: assessed.candles,
-                  price: mkt.lastPrice,
-                  quoteVolume24h: mkt.quoteVolume24h,
-                  btcDirection,
-                  settings: highRiskSettings,
-                  now: Date.now(),
-                });
-                if (!setup) continue;
+              for (const setup of highRiskSetups) {
                 await client.query('BEGIN');
-                const hrRes = await insertHighRiskSignal(client, setup, highRiskSettings);
+                const hubSignalId = getAiHubHighRiskSignalId(setup);
+                const hrRes = await insertHighRiskSignal(
+                  client,
+                  setup,
+                  highRiskSettings,
+                  hubSignalId ? aiAdvisories?.get(hubSignalId) : undefined,
+                );
                 await client.query('COMMIT');
                 if (hrRes) {
                   hrCreated += 1;
                   batchCreatedIds.push(hrRes.centralId);
                 }
               }
-            } catch {
+            } catch (error) {
               await client.query('ROLLBACK').catch(() => {});
+              console.error('High-risk signal batch persistence failed:', error instanceof Error ? error.message : 'Unknown persistence error.');
             } finally {
               client.release();
             }

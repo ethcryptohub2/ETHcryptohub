@@ -80,7 +80,7 @@ export async function qualifyHistoricalSignal(input: HistoricalInput) {
 
   if (effectiveStrategy === 'HIGH_RISK') {
     const { highRiskSettings } = input;
-    const btcDirection = btcRegime === 'UNAVAILABLE' ? 'NEUTRAL' : btcRegime;
+    const btcDirection = btcRegime;
     const setup = highRiskSettings.enabled && highRiskSettings.enabledTimeframes.includes(timeframe) &&
       instrument.quoteVolume24h >= highRiskSettings.minimumQuoteVolume
       ? analyzeHighRiskScalpingSetup({ symbol: instrument.symbol, timeframe, candles: closed,

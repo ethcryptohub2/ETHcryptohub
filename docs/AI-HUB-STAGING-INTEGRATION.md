@@ -10,6 +10,7 @@
 ## Existing implementation retained
 
 - The scanner and deterministic signal-quality gate already run server-side. The gate scores trend, EMA, SuperTrend, RSI, MACD, ADX, VWAP, structure, volume/liquidity, ATR/volatility, BTC regime, net risk/reward, and signal freshness.
+- An unavailable BTC regime is no longer treated as NEUTRAL in Standard or High-Risk scanner paths or historical High-Risk qualification; absent evidence fails closed.
 - Existing scanner coverage evidence records 522/522 eligible USDT perpetuals across 15 batches on 2026-11-24. This is historical coverage, not a live Staging verification for this change.
 - Provider API keys are encrypted in server-side configuration. Runtime dispatch is guarded by environment and database controls, durable budgets, provider limits, and failover; paid calls require explicit authorization and a positive approved spend limit.
 - Multiple Gemini provider rows are supported independently. Do not merge or replace the primary/secondary keys. Their actual Staging account ownership and configured budgets still require an authenticated Admin review.
@@ -19,7 +20,7 @@
 ## AI Hub Supervisor gateway
 
 - The local Hub contract was read from `C:\Users\91797\SmartExit-AI-Hub`: `POST /api/v1/signals/supervisor`, application scope `signal-quality-supervisor` + `agents.run`, batches up to 50, exactly one APPROVE/REJECT/WAIT decision per signal, `shadow_mode: true`, and a 15-minute evidence-age limit.
-- `lib/ai-hub-signal-supervisor.ts` is a server-only adapter called from standard scanner persistence. It has a fixed HTTPS Hub origin, rejects redirects and unexpected response shapes, keeps the API key in a server environment variable, and never lets an AI decision change deterministic approval or exchange execution.
+- `lib/ai-hub-signal-supervisor.ts` is a server-only adapter called from Standard and High-Risk scanner persistence. Each scanner batches qualifying candidates before database writes. It has a fixed HTTPS Hub origin, rejects redirects and unexpected response shapes, keeps the API key in a server environment variable, and never lets an AI decision change deterministic approval or exchange execution.
 - Only fresh, technically complete candidates that pass the existing strict quality evaluator are sent. Technical pre-filter failures, unavailable BTC regime data, stale evidence, missing configuration, and request/response failures remain WAIT and fail closed. Requests are bounded to 50 signals.
 - Calls require `VERCEL_ENV=preview` or explicit Staging mode, `SMARTEXIT_AI_HUB_SIGNAL_SUPERVISOR_ENABLED=true`, `SMARTEXIT_AI_HUB_PAID_CALLS_AUTHORIZED=true`, and a positive `SMARTEXIT_AI_HUB_DAILY_SPEND_LIMIT_USD`. All flags default off/unset. No paid call is enabled until owner-approved, per-provider Gemini budgets are configured in the Hub and approved for Staging.
 - `AI_GATEWAY_URL` and `AI_GATEWAY_API_KEY` are server-only. Configure the key only in the verified Staging/Preview server environment after owner-authorized key creation; never use `NEXT_PUBLIC_*`.
