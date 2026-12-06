@@ -1,6 +1,20 @@
 import type { QueryResultRow } from 'pg';
 import { pool, query } from './db';
 import type { SubscriptionStatus } from './subscription-utils';
+import {
+  ALLOWED_CTA_DESTINATIONS,
+  BODY_MAX_LENGTH,
+  CTA_LABEL_MAX_LENGTH,
+  CTA_PATH_MAX_LENGTH,
+  TITLE_MAX_LENGTH,
+} from './flash-messaging-constants';
+export {
+  ALLOWED_CTA_DESTINATIONS,
+  BODY_MAX_LENGTH,
+  CTA_LABEL_MAX_LENGTH,
+  CTA_PATH_MAX_LENGTH,
+  TITLE_MAX_LENGTH,
+};
 
 export const ANNOUNCEMENT_CATEGORIES = [
   'SPECIAL_OFFER',
@@ -30,30 +44,9 @@ export const RECEIPT_EVENTS = [
 ] as const;
 export type ReceiptEvent = (typeof RECEIPT_EVENTS)[number];
 
-export const TITLE_MAX_LENGTH = 140;
-export const BODY_MAX_LENGTH = 2000;
-export const CTA_LABEL_MAX_LENGTH = 40;
-export const CTA_PATH_MAX_LENGTH = 160;
 export const DEFAULT_EXPIRING_WITHIN_DAYS = 7;
 export const MAX_EXPIRING_WITHIN_DAYS = 30;
 export const MAX_EXPLICIT_RECIPIENTS = 5000;
-
-export const ALLOWED_CTA_DESTINATIONS: ReadonlyArray<{ path: string; label: string }> = [
-  { path: '/dashboard#subscription-management', label: 'Subscription & Renewal' },
-  { path: '/dashboard', label: 'Trading Dashboard' },
-  { path: '/scanner', label: 'Market Scanner' },
-  { path: '/scanner/history', label: 'Signal History' },
-  { path: '/scanner/performance', label: 'Signal Performance' },
-  { path: '/positions', label: 'Active Trades' },
-  { path: '/trades', label: 'Trade History' },
-  { path: '/binance', label: 'Exchange Connections' },
-  { path: '/settings#trading-settings', label: 'Trading Settings' },
-  { path: '/settings', label: 'Account Settings' },
-  { path: '/notifications', label: 'Notifications Center' },
-  { path: '/news', label: 'Crypto News' },
-  { path: '/intelligence', label: 'Intelligence Watchlist' },
-  { path: '/profile', label: 'Profile' },
-];
 
 const INTERNAL_CTA_PATH_REGEX =
   /^\/(dashboard|scanner(?:\/(?:history|performance|successful))?|positions|trades|binance|settings|notifications|news|profile|intelligence)(?:#[a-zA-Z0-9_-]+)?$/;

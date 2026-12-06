@@ -14,7 +14,7 @@ import {
   BODY_MAX_LENGTH,
   CTA_LABEL_MAX_LENGTH,
   TITLE_MAX_LENGTH,
-} from '../../lib/flash-messaging';
+} from '../../lib/flash-messaging-constants';
 
 type ListResponse = {
   announcements: AdminAnnouncementRecord[];
