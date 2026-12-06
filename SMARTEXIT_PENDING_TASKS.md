@@ -255,3 +255,20 @@
 - **BLOCKER**: Test environment credentials not available locally.
 
 **Safety**: Production untouched. Real-money trading OFF. Automatic Demo entries OFF. Remote execution locked. Square posting OFF. Trading Emergency Stop remains ON per release boundary (the `emergency_stop=false` observed in `ai_supervisor_settings` is the AI supervisor control only, not the trading kill switch). Customer enforcement OFF. Shadow mode ON. Paid AI OFF ($0.0000 cap). Zero new charges. No credential exposure. No unauthorized financial writes. No unauthorized order modifications. Advisory agents remain advisory-only.
+
+
+---
+
+## 2026-12-07 — Owner-Gated Actions & Remaining Operational Items
+
+1. **Capital Protection (`#1405 BULLAUSDT`) — Owner Approval Required**:
+   - `#1405` is still OPEN SHORT `-1930` at mark `0.00797761` (`+84.66 USDT` unrealized profit) with **0** active protection orders.
+   - Owner must approve either mark-anchored Demo `STOP_MARKET` protection or Demo position closure (`buildPositionClosureProposal` / `preferMarkAnchoredWhenInProfit` in `lib/protection-guardian.ts`) before any exchange order is placed, and optionally approve cleanup of the 4 orphan `TRAILING_STOP_MARKET` orders (`AKEUSDT`, `SOPHUSDT`, `IOSTUSDT`, `HOTUSDT`).
+2. **Financial Reconciliation Writes — Owner Approval Required**:
+   - `969` verified records (`-101.50727429 USDT` net dry-run delta) are ready for transactional reconciliation with local backup verified (`C:\Users\91797\.local-backups\smartexit-staging-finance-backup-20261207\`); `#1407`, `#1406`, `#1405` (unmatched) and `#841`, `#1513`, `#1113` (ambiguous funding) remain excluded pending owner review.
+3. **Independent AI Hub Real-Inference Test — Owner Budget Approval Required**:
+   - `daily_budget_usd=0` remains locked on slot providers; owner approval is required before enabling minimal paid inference on Gemini Primary/Secondary.
+4. **Playwright E2E Follow-up**:
+   - Re-run `Flash Messaging` E2E test after the 15-minute `lib/auth-routes.ts` login rate-limit window clears, and align `e2e/auth.spec.ts:446` `savedScanAt` window check with `v2State` cycle boundary.
+5. **Backtesting & Commercial Data**:
+   - Keep `liveTradingAuthorized: false` and automatic Demo entries OFF until commercial/permitted historical data and positive untouched OOS performance are verified.
