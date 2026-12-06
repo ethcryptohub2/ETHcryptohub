@@ -1170,55 +1170,61 @@ export async function POST(request: NextRequest, { params }: AdminDemoRouteConte
         if (!step.completed) break;
       }
 
-      const { pending, openPositions } = await loadPendingExecutionsForAudit();
-      const preview = buildAuditPreviewFromJob({
-        job,
-        adminId: admin.id,
-        pending,
-        openPositions,
-      });
-
       const completedSymbols = job.symbolCheckpoints.filter((s) => s.stage === 'DONE').length;
       const totalSymbols = job.symbolCheckpoints.length;
       const allCompleted = completedSymbols === totalSymbols;
       const executedBatchSeq = job.nextBatchSeq;
+      const shouldMaterializePreview = allCompleted || executedBatchSeq === 0 || executedBatchSeq % 10 === 0;
+
+      let preview: ReconciliationPreview | null = null;
+      if (shouldMaterializePreview) {
+        const { pending, openPositions } = await loadPendingExecutionsForAudit();
+        preview = buildAuditPreviewFromJob({
+          job,
+          adminId: admin.id,
+          pending,
+          openPositions,
+        });
+        job.previewSummary = {
+          generatedAt: preview.generatedAt,
+          totalRecords: preview.totalRecords,
+          counts: preview.counts,
+          buckets: preview.buckets,
+          openPositionsCount: openPositions.length,
+        };
+      }
 
       job.nextBatchSeq += 1;
       job.updatedAt = new Date().toISOString();
       job.status = allCompleted ? 'COMPLETED' : 'IN_PROGRESS';
       job.singleFlightLock = null;
-      job.previewSummary = {
-        generatedAt: preview.generatedAt,
-        totalRecords: preview.totalRecords,
-        counts: preview.counts,
-        buckets: preview.buckets,
-        openPositionsCount: openPositions.length,
-      };
 
       await saveStoredAuditJob(settingsKey, job);
       lockReleased = true;
 
       // Persist read-only preview snapshot in app_settings for /reconciliation-preview consumption.
-      await query(
-        `INSERT INTO public.app_settings (key, value_json, updated_at)
-         VALUES ($1, $2::jsonb, NOW())
-         ON CONFLICT (key) DO UPDATE
-           SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
-        [
-          latestAuditPreviewKey(provider, 'DEMO'),
-          JSON.stringify({
-            jobId: job.jobId,
-            approvalSha: window.sha,
-            status: job.status,
-            adminUserId: admin.id,
-            dbCounts: job.dbCounts,
-            preview,
-            updatedAt: job.updatedAt,
-          }),
-        ],
-      ).catch(() => undefined);
+      if (preview) {
+        await query(
+          `INSERT INTO public.app_settings (key, value_json, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (key) DO UPDATE
+             SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+          [
+            latestAuditPreviewKey(provider, 'DEMO'),
+            JSON.stringify({
+              jobId: job.jobId,
+              approvalSha: window.sha,
+              status: job.status,
+              adminUserId: admin.id,
+              dbCounts: job.dbCounts,
+              preview,
+              updatedAt: job.updatedAt,
+            }),
+          ],
+        ).catch(() => undefined);
+      }
 
-      if (allCompleted) {
+      if (allCompleted && preview) {
         await query(
           `UPDATE public.admin_demo_read_claims
               SET consumed_at = NOW(),
@@ -1278,8 +1284,9 @@ export async function POST(request: NextRequest, { params }: AdminDemoRouteConte
         totalSymbols,
         remainingSymbols: totalSymbols - completedSymbols,
         dbCounts: job.dbCounts,
-        liveSnapshot: job.liveSnapshot,
-        preview,
+        liveSnapshot: executedBatchSeq === 0 || allCompleted ? job.liveSnapshot : null,
+        previewSummary: job.previewSummary,
+        ...(preview ? { preview } : {}),
         note: 'Read-only signed historical audit. Zero financial writes performed.',
       };
     } finally {
