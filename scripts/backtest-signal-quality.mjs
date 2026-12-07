@@ -274,6 +274,147 @@ function mappedInput(row, approvedToday, consecutiveLosses, lastLossAtMs = null,
   };
 }
 
+function runStatefulSimulation(normalized, policy = DEFAULT_SIGNAL_QUALITY_POLICY) {
+  const approved = [];
+  const approvedById = new Map();
+  const statelessApproved = [];
+  const approvedClosures = [];
+  const rejectionReasonCounts = new Map();
+  const rejectionReasonCountsByScanner = new Map();
+  const oosStatelessRejectedReasons = new Map();
+  const warmup = Math.floor(normalized.length * 0.3);
+  let consecutiveLosses = 0;
+  let lastLossAtMs = null;
+  let day = '';
+  let approvedToday = 0;
+  let lastBreakerTripIndex = null;
+  let lastBreakerTripAt = null;
+  let statelessApprovedUnexecuted = 0;
+  let statelessApprovedVerified = 0;
+  let statelessOosVerified = 0;
+  let statefulOosVerified = 0;
+  const circuitBreakerStats = {
+    trips: 0,
+    cooldownBlocks: 0,
+    halfOpenProbes: 0,
+    recoveryWins: 0,
+    recoveryLosses: 0,
+  };
+  for (let index = 0; index < normalized.length; index += 1) {
+    const row = normalized[index];
+    const signalAt = timestampMs(row.generated_at);
+    const signalDay = new Date(signalAt).toISOString().slice(0, 10);
+    if (signalDay !== day) {
+      day = signalDay;
+      approvedToday = 0;
+    }
+    while (approvedClosures.length > 0 && approvedClosures[0].at <= signalAt) {
+      const event = approvedClosures.shift();
+      if (event.pnl < 0) {
+        consecutiveLosses += 1;
+        lastLossAtMs = event.at;
+        if (event.isRecovery) circuitBreakerStats.recoveryLosses += 1;
+        if (consecutiveLosses === policy.maximumConsecutiveLosses) {
+          circuitBreakerStats.trips += 1;
+          lastBreakerTripIndex = index;
+          lastBreakerTripAt = row.generated_at instanceof Date ? row.generated_at.toISOString() : String(row.generated_at);
+        }
+      } else {
+        if (event.isRecovery) circuitBreakerStats.recoveryWins += 1;
+        consecutiveLosses = 0;
+        lastLossAtMs = null;
+      }
+    }
+    const recoveryProbeActive =
+      consecutiveLosses >= policy.maximumConsecutiveLosses &&
+      lastLossAtMs !== null &&
+      approvedClosures.some((c) => c.openedAt > lastLossAtMs && c.at > signalAt);
+    const baseInput = mappedInput(row, approvedToday, consecutiveLosses, lastLossAtMs, recoveryProbeActive);
+    const decision = evaluateSignalQuality(baseInput, policy);
+    const statelessDecision = evaluateSignalQuality(
+      { ...baseInput, approvedToday: 0, consecutiveLosses: 0, lastLossAtMs: null, recoveryProbeActive: false },
+      policy,
+    );
+    const hasVerifiedExec = row.closed_at && row.netPnl !== null && Number.isFinite(row.netPnl);
+    if (statelessDecision.approved) {
+      statelessApproved.push({ ...row, qualityScore: statelessDecision.score });
+      if (hasVerifiedExec) {
+        statelessApprovedVerified += 1;
+        if (index >= warmup) {
+          statelessOosVerified += 1;
+          if (!decision.approved) {
+            const key = decision.reasons.join('+');
+            oosStatelessRejectedReasons.set(key, (oosStatelessRejectedReasons.get(key) ?? 0) + 1);
+          }
+        }
+      } else {
+        statelessApprovedUnexecuted += 1;
+      }
+    }
+    if (decision.reasons.includes('CONSECUTIVE_LOSS_CIRCUIT_BREAKER')) {
+      circuitBreakerStats.cooldownBlocks += 1;
+    }
+    for (const reason of decision.reasons) {
+      rejectionReasonCounts.set(reason, (rejectionReasonCounts.get(reason) ?? 0) + 1);
+      const strategyCounts = rejectionReasonCountsByScanner.get(row.scanner_type) ?? new Map();
+      strategyCounts.set(reason, (strategyCounts.get(reason) ?? 0) + 1);
+      rejectionReasonCountsByScanner.set(row.scanner_type, strategyCounts);
+    }
+    if (decision.approved) {
+      if (decision.circuitBreakerState === 'HALF_OPEN') {
+        circuitBreakerStats.halfOpenProbes += 1;
+      }
+      const approvedRow = {
+        ...row,
+        qualityScore: decision.score,
+        riskMultiplier: decision.riskMultiplier,
+        circuitBreakerState: decision.circuitBreakerState,
+      };
+      approved.push(approvedRow);
+      approvedById.set(row.id, approvedRow);
+      // Only count executed trades toward daily cap & closure breaker so unexecuted/missed signals
+      // do not starve verified trades of daily capacity.
+      if (hasVerifiedExec) {
+        approvedToday += 1;
+        if (index >= warmup) statefulOosVerified += 1;
+        const closureAt = timestampMs(row.closed_at);
+        const closurePnl = row.netPnl * decision.riskMultiplier;
+        if (Number.isFinite(closureAt) && Number.isFinite(closurePnl)) {
+          approvedClosures.push({
+            openedAt: signalAt,
+            at: closureAt,
+            pnl: closurePnl,
+            isRecovery: decision.circuitBreakerState === 'HALF_OPEN',
+          });
+          approvedClosures.sort((a, b) => a.at - b.at);
+        }
+      }
+    }
+  }
+  return {
+    approved,
+    approvedById,
+    statelessApproved,
+    rejectionReasonCounts,
+    rejectionReasonCountsByScanner,
+    oosStatelessRejectedReasons,
+    lastBreakerTripIndex,
+    lastBreakerTripAt,
+    circuitBreakerStats,
+    statelessVsStatefulDiagnosis: {
+      statelessApprovedTotal: statelessApproved.length,
+      statelessApprovedUnexecuted,
+      statelessApprovedVerified,
+      statelessOosVerified,
+      statefulOosVerified,
+      oosRejectedCount: statelessOosVerified - statefulOosVerified,
+      oosRejectedReasons: Object.fromEntries(
+        [...oosStatelessRejectedReasons.entries()].sort(([a], [b]) => a.localeCompare(b)),
+      ),
+    },
+  };
+}
+
 async function main() {
   assertVerifiedStagingTarget();
   queryStarted = true;
@@ -350,99 +491,39 @@ async function main() {
     fundingFeeUsdt: row.funding_fee_usdt === null ? null : Number(row.funding_fee_usdt),
     lifecycleOutcome: computeLifecycleOutcome(row, 1),
   }));
-  const approved = [];
-  const approvedById = new Map();
-  const statelessApproved = [];
-  const approvedClosures = [];
-  const rejectionReasonCounts = new Map();
-  const rejectionReasonCountsByScanner = new Map();
-  let consecutiveLosses = 0; let lastLossAtMs = null; let day = ''; let approvedToday = 0;
-  let lastBreakerTripIndex = null; let lastBreakerTripAt = null;
-  const circuitBreakerStats = {
-    trips: 0,
-    cooldownBlocks: 0,
-    halfOpenProbes: 0,
-    recoveryWins: 0,
-    recoveryLosses: 0,
-  };
-  for (let index = 0; index < normalized.length; index += 1) {
-    const row = normalized[index];
-    const signalAt = timestampMs(row.generated_at);
-    const signalDay = new Date(signalAt).toISOString().slice(0, 10);
-    if (signalDay !== day) {
-      day = signalDay;
-      approvedToday = 0;
-    }
-    while (approvedClosures.length > 0 && approvedClosures[0].at <= signalAt) {
-      const event = approvedClosures.shift();
-      if (event.pnl < 0) {
-        consecutiveLosses += 1;
-        lastLossAtMs = event.at;
-        if (event.isRecovery) circuitBreakerStats.recoveryLosses += 1;
-        if (consecutiveLosses === DEFAULT_SIGNAL_QUALITY_POLICY.maximumConsecutiveLosses) {
-          circuitBreakerStats.trips += 1;
-          lastBreakerTripIndex = index;
-          lastBreakerTripAt = row.generated_at instanceof Date ? row.generated_at.toISOString() : String(row.generated_at);
-        }
-      } else {
-        if (event.isRecovery) circuitBreakerStats.recoveryWins += 1;
-        consecutiveLosses = 0;
-        lastLossAtMs = null;
-      }
-    }
-    const recoveryProbeActive =
-      consecutiveLosses >= DEFAULT_SIGNAL_QUALITY_POLICY.maximumConsecutiveLosses &&
-      lastLossAtMs !== null &&
-      approvedClosures.some((c) => c.openedAt > lastLossAtMs && c.at > signalAt);
-    const baseInput = mappedInput(row, approvedToday, consecutiveLosses, lastLossAtMs, recoveryProbeActive);
-    const decision = evaluateSignalQuality(baseInput);
-    const statelessDecision = evaluateSignalQuality({ ...baseInput, approvedToday: 0, consecutiveLosses: 0, lastLossAtMs: null, recoveryProbeActive: false });
-    if (statelessDecision.approved) {
-      statelessApproved.push({ ...row, qualityScore: statelessDecision.score });
-    }
-    if (decision.reasons.includes('CONSECUTIVE_LOSS_CIRCUIT_BREAKER')) {
-      circuitBreakerStats.cooldownBlocks += 1;
-    }
-    for (const reason of decision.reasons) {
-      rejectionReasonCounts.set(reason, (rejectionReasonCounts.get(reason) ?? 0) + 1);
-      const strategyCounts = rejectionReasonCountsByScanner.get(row.scanner_type) ?? new Map();
-      strategyCounts.set(reason, (strategyCounts.get(reason) ?? 0) + 1);
-      rejectionReasonCountsByScanner.set(row.scanner_type, strategyCounts);
-    }
-    if (decision.approved) {
-      approvedToday += 1;
-      if (decision.circuitBreakerState === 'HALF_OPEN') {
-        circuitBreakerStats.halfOpenProbes += 1;
-      }
-      const approvedRow = {
-        ...row,
-        qualityScore: decision.score,
-        riskMultiplier: decision.riskMultiplier,
-        circuitBreakerState: decision.circuitBreakerState,
-      };
-      approved.push(approvedRow);
-      approvedById.set(row.id, approvedRow);
-      const closureAt = row.closed_at && row.netPnl !== null && Number.isFinite(row.netPnl)
-        ? timestampMs(row.closed_at)
-        : null;
-      const closurePnl = row.closed_at && row.netPnl !== null && Number.isFinite(row.netPnl)
-        ? row.netPnl * decision.riskMultiplier
-        : null;
-      if (closureAt !== null && Number.isFinite(closureAt) && closurePnl !== null && Number.isFinite(closurePnl)) {
-        approvedClosures.push({
-          openedAt: signalAt,
-          at: closureAt,
-          pnl: closurePnl,
-          isRecovery: decision.circuitBreakerState === 'HALF_OPEN',
-        });
-        approvedClosures.sort((a, b) => a.at - b.at);
-      }
-    }
-  }
+  const sim = runStatefulSimulation(normalized, DEFAULT_SIGNAL_QUALITY_POLICY);
+  const {
+    approved,
+    approvedById,
+    statelessApproved,
+    rejectionReasonCounts,
+    rejectionReasonCountsByScanner,
+    lastBreakerTripIndex,
+    lastBreakerTripAt,
+    circuitBreakerStats,
+    statelessVsStatefulDiagnosis,
+  } = sim;
   const warmup = Math.floor(rows.length * 0.3);
   const testRows = normalized.slice(warmup);
   const approvedIds = new Set(approved.map((row) => row.id));
   const statelessApprovedIds = new Set(statelessApproved.map((row) => row.id));
+  const executedDailyCapSensitivity = Object.fromEntries(
+    [5, 8, 10].map((cap) => {
+      const capSim = runStatefulSimulation(normalized, {
+        ...DEFAULT_SIGNAL_QUALITY_POLICY,
+        maximumApprovedDaily: cap,
+      });
+      const capIds = new Set(capSim.approved.map((row) => row.id));
+      return [
+        `maxDaily_${cap}`,
+        {
+          completeHistory: metrics(capSim.approved, capSim.approvedById),
+          outOfSample: metrics(testRows.filter((row) => capIds.has(row.id)), capSim.approvedById),
+          statelessVsStatefulDiagnosis: capSim.statelessVsStatefulDiagnosis,
+        },
+      ];
+    }),
+  );
   const folds = chronologicalFoldRanges(rows.length, warmup).map(({ start, end }) => {
     const test = normalized.slice(start, end);
     return {
@@ -562,6 +643,8 @@ async function main() {
       reducedRiskMultiplier: DEFAULT_SIGNAL_QUALITY_POLICY.reducedRiskMultiplier,
     },
     circuitBreakerStats,
+    statelessVsStatefulDiagnosis,
+    executedDailyCapSensitivity,
     zeroOosDiagnosis,
     completeHistory: metrics(normalized),
     completeHistoryProposed: metrics(approved, approvedById),
