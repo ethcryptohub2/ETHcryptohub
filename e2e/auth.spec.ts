@@ -594,7 +594,7 @@ test('user: Staging notification siren and acknowledgement browser fixture', asy
     });
     await page.route('**/api/notifications/stream', (route) =>
       route.fulfill({ contentType: 'text/event-stream', body: ': fixture heartbeat\n\n' }));
-    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
     const popup = page.getByRole('alertdialog', { name: /FIXTUREUSDT/i });
     await expect(popup).toBeVisible();
     await expect.poll(() => page.evaluate(() => sessionStorage.getItem('fixture-siren-requested'))).toBe('yes');

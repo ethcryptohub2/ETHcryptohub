@@ -118,13 +118,14 @@ function crossedEntry(signal: TrackedSignal, candle: TriggerCandle) {
   return candle.high >= low && candle.low <= high;
 }
 
-async function persistCandleTransitions(
+export async function persistCandleTransitions(
   signal: TrackedSignal,
   candles: TriggerCandle[],
   latestPrice: number | null,
   now: number,
+  dbPool: ReturnType<typeof pool> = pool(),
 ) {
-  const client = await pool().connect();
+  const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
     const locked = await client.query<{
@@ -225,6 +226,38 @@ async function persistCandleTransitions(
       }
       return true;
     };
+
+    if (!terminal && entryStatus === 'OPEN') {
+      const confirmedExec = await client.query<{
+        execution_status: string;
+        created_at: Date | string;
+        entry_price: string | null;
+      }>(
+        `SELECT execution_status, created_at, entry_price::TEXT
+           FROM public.trade_executions
+          WHERE signal_id = $1
+            AND execution_status IN ('ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED', 'CLOSED')
+          ORDER BY created_at ASC
+          LIMIT 1`,
+        [signal.id],
+      );
+      if (confirmedExec.rowCount) {
+        const execRow = confirmedExec.rows[0]!;
+        const execAtMs = Date.parse(String(execRow.created_at));
+        await record(
+          'ENTRY_REACHED',
+          status,
+          execRow.entry_price ? Number(execRow.entry_price) : null,
+          Number.isFinite(execAtMs) ? Math.min(execAtMs, now) : now,
+          {
+            source: 'TRADE_EXECUTION_CONFIRMED',
+            executionStatus: execRow.execution_status,
+            reason: 'Confirmed trade execution entered the position; preventing false MISSED status.',
+          },
+          'ENTERED',
+        );
+      }
+    }
 
     for (const candle of candles) {
       if (terminal) break;

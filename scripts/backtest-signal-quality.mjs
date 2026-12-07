@@ -96,13 +96,29 @@ function summarizeFinancialSeries(items) {
 }
 
 function metrics(rows, approvedById = null) {
-  const realized = rows.map((row) => row.netPnl).filter((value) => typeof value === 'number' && Number.isFinite(value));
+  const verifiedRows = rows.filter((row) => typeof row.netPnl === 'number' && Number.isFinite(row.netPnl));
+  const realized = verifiedRows.map((row) => {
+    const mult = approvedById ? (approvedById.get(row.id)?.riskMultiplier ?? 1) : 1;
+    return row.netPnl * mult;
+  });
   const wins = realized.filter((value) => value > 0);
   const losses = realized.filter((value) => value < 0);
   const grossProfit = wins.reduce((sum, value) => sum + value, 0);
   const grossLoss = Math.abs(losses.reduce((sum, value) => sum + value, 0));
   let equity = 0; let peak = 0; let drawdown = 0;
   for (const value of realized) { equity += value; peak = Math.max(peak, equity); drawdown = Math.max(drawdown, peak - equity); }
+  const verifiedGrossPnl = verifiedRows.reduce((sum, row) => {
+    const mult = approvedById ? (approvedById.get(row.id)?.riskMultiplier ?? 1) : 1;
+    return sum + (row.grossPnl ?? 0) * mult;
+  }, 0);
+  const verifiedCommission = verifiedRows.reduce((sum, row) => {
+    const mult = approvedById ? (approvedById.get(row.id)?.riskMultiplier ?? 1) : 1;
+    return sum + (row.commissionUsdt ?? 0) * mult;
+  }, 0);
+  const verifiedFunding = verifiedRows.reduce((sum, row) => {
+    const mult = approvedById ? (approvedById.get(row.id)?.riskMultiplier ?? 1) : 1;
+    return sum + (row.fundingFeeUsdt ?? 0) * mult;
+  }, 0);
   const lifecycleItems = rows
     .map((row) => {
       const mult = approvedById ? (approvedById.get(row.id)?.riskMultiplier ?? 1) : 1;
@@ -117,6 +133,9 @@ function metrics(rows, approvedById = null) {
     winRate: realized.length ? wins.length / realized.length : null,
     profitFactor: grossLoss > 0 ? grossProfit / grossLoss : null,
     expectancy: realized.length ? equity / realized.length : null,
+    grossPnl: verifiedGrossPnl,
+    commission: verifiedCommission,
+    funding: verifiedFunding,
     netPnl: equity,
     maximumDrawdown: drawdown,
     missed: rows.filter((row) => row.status === 'MISSED').length,
@@ -302,11 +321,19 @@ async function main() {
         THEN snapshot.indicator_snapshot->'supertrend'->>'direction' END AS supertrend_dir,
       CASE WHEN snapshot.derivatives_snapshot->>'source'='BINANCE_USDM_CLOSED_KLINES'
         THEN snapshot.derivatives_snapshot->>'btcRegime' END AS btc_regime,
-      execution.net_realized_pnl::float8 AS net_pnl, execution.closed_at
+      execution.net_realized_pnl::float8 AS net_pnl,
+      execution.realized_pnl::float8 AS gross_pnl,
+      execution.commission_usdt::float8 AS commission_usdt,
+      execution.funding_fee_usdt::float8 AS funding_fee_usdt,
+      execution.closed_at
     FROM public.market_signals s
     LEFT JOIN public.signal_research_snapshots snapshot ON snapshot.signal_id=s.id
     LEFT JOIN LATERAL (
-      SELECT SUM(net_realized_pnl)::numeric AS net_realized_pnl, MAX(closed_at) AS closed_at
+      SELECT SUM(net_realized_pnl)::numeric AS net_realized_pnl,
+             SUM(realized_pnl)::numeric AS realized_pnl,
+             SUM(commission_usdt)::numeric AS commission_usdt,
+             SUM(funding_fee_usdt)::numeric AS funding_fee_usdt,
+             MAX(closed_at) AS closed_at
       FROM public.trade_executions e
       WHERE e.signal_id=s.id AND e.exchange='BINANCE' AND e.environment='DEMO'
         AND e.execution_status='CLOSED' AND e.reconciliation_status='RECONCILED'
@@ -318,6 +345,9 @@ async function main() {
   const normalized = rows.map((row) => ({
     ...row,
     netPnl: row.net_pnl === null ? null : Number(row.net_pnl),
+    grossPnl: row.gross_pnl === null ? null : Number(row.gross_pnl),
+    commissionUsdt: row.commission_usdt === null ? null : Number(row.commission_usdt),
+    fundingFeeUsdt: row.funding_fee_usdt === null ? null : Number(row.funding_fee_usdt),
     lifecycleOutcome: computeLifecycleOutcome(row, 1),
   }));
   const approved = [];
@@ -394,10 +424,10 @@ async function main() {
       approvedById.set(row.id, approvedRow);
       const closureAt = row.closed_at && row.netPnl !== null && Number.isFinite(row.netPnl)
         ? timestampMs(row.closed_at)
-        : row.lifecycleOutcome?.closedAtMs ?? null;
+        : null;
       const closurePnl = row.closed_at && row.netPnl !== null && Number.isFinite(row.netPnl)
-        ? row.netPnl
-        : (row.lifecycleOutcome ? row.lifecycleOutcome.netPnl * decision.riskMultiplier : null);
+        ? row.netPnl * decision.riskMultiplier
+        : null;
       if (closureAt !== null && Number.isFinite(closureAt) && closurePnl !== null && Number.isFinite(closurePnl)) {
         approvedClosures.push({
           openedAt: signalAt,
@@ -460,6 +490,15 @@ async function main() {
         proposed: metrics(strategyVerifiedOos.filter((row) => strategyApprovedIds.has(row.id)), approvedById),
         statelessDiagnostic: metrics(strategyVerifiedOos.filter((row) => statelessApprovedIds.has(row.id))),
       },
+      walkForwardFolds: chronologicalFoldRanges(allSignals.length, Math.floor(allSignals.length * 0.3)).map(({ start, end }) => {
+        const test = allSignals.slice(start, end);
+        return {
+          testStart: test[0]?.generated_at ?? null,
+          testEnd: test.at(-1)?.generated_at ?? null,
+          baseline: metrics(test),
+          proposed: metrics(test.filter((row) => strategyApprovedIds.has(row.id)), approvedById),
+        };
+      }),
     }];
   }));
   const trainEnd = Math.floor(rows.length * 0.5);

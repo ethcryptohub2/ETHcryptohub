@@ -356,6 +356,9 @@ function validateIndicatorConfirmation(input: SignalQualityInput): boolean {
       if (isLong ? input.priceChangePercent24h < 0 : input.priceChangePercent24h > 0) return false;
     }
   }
+  if (isFiniteNumber(input.priceChangePercent24h) && Math.abs(input.priceChangePercent24h) > 35) {
+    return false;
+  }
   if (!Number.isFinite(input.rsi) || input.rsi < 0 || input.rsi > 100) return false;
   if (input.scannerType === 'HIGH_RISK') {
     if (isLong ? (input.rsi < 50 || input.rsi > 75) : (input.rsi > 50 || input.rsi < 25)) return false;
@@ -392,7 +395,13 @@ export function evaluateSignalQuality(
 
     if (isFinitePositive(input.tp1)) {
       const tp1Dist = isLong ? input.tp1 - input.entryPrice : input.entryPrice - input.tp1;
-      if (tp1Dist <= 0 || tp1Dist < risk * 0.8 - 1e-9 || (isLong ? input.tp1 > input.tp3 : input.tp1 < input.tp3)) {
+      const tp1Pct = (tp1Dist / input.entryPrice) * 100;
+      if (
+        tp1Dist <= 0 ||
+        tp1Dist < risk * 0.8 - 1e-9 ||
+        tp1Pct <= costs.winCostBps / 100 ||
+        (isLong ? input.tp1 > input.tp3 : input.tp1 < input.tp3)
+      ) {
         targetsOrdered = false;
       }
       if (isFinitePositive(input.tp2)) {

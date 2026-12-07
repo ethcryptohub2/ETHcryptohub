@@ -87,11 +87,47 @@ export async function qualifyHistoricalSignal(input: HistoricalInput) {
         price: instrument.lastPrice, quoteVolume24h: instrument.quoteVolume24h,
         btcDirection, settings: highRiskSettings, now: asOf }) : null;
 
+    const shadowQuality = setup
+      ? evaluateSignalQuality({
+          scannerType: 'HIGH_RISK',
+          symbol: instrument.symbol,
+          side: setup.side,
+          timeframe,
+          generatedAtMs: asOf - 1,
+          evaluatedAtMs: asOf,
+          entryPrice: setup.entryPrice,
+          stopLoss: setup.stop,
+          tp1: setup.tp1,
+          tp2: setup.tp2,
+          tp3: setup.tp3 ?? setup.tp2,
+          setupScore: setup.score,
+          quoteVolume24h: instrument.quoteVolume24h,
+          relativeVolume: setup.context.relativeVolume,
+          atr: setup.context.atr,
+          supertrend: setup.context.supertrend,
+          emaDirection: setup.context.ema9 > setup.context.ema20 ? 'BULLISH' : setup.context.ema9 < setup.context.ema20 ? 'BEARISH' : 'MIXED',
+          btcRegime,
+          structureAligned: setup.context.structureAligned,
+          rsi: setup.context.rsi,
+          macdLine: setup.context.macdLine,
+          macdSignal: setup.context.macdSignal,
+          macdHistogram: setup.context.macdHistogram,
+          adx: setup.context.adx,
+          vwap: setup.context.vwap,
+          ema9: setup.context.ema9,
+          ema20: setup.context.ema20,
+          priceChangePercent24h: instrument.priceChangePercent24h,
+          duplicate: false,
+          approvedToday: 0,
+          consecutiveLosses: 0,
+        })
+      : null;
+
     if (input.strategy === 'A2_PULLBACK') {
       const a2Plan = setup ? buildA2PlanFromSetup(instrument.symbol, timeframe, 'HIGH_RISK', asOf, size, setup.side, setup.entryPrice, setup.stop, setup.tp1, setup.tp2, setup.tp3 ?? setup.tp2, input.pullbackFraction ?? 0.33) : null;
-      return { strategy: input.strategy, validForMarketPerformanceClaims: !synthetic, setup, a2Plan, btcRegime };
+      return { strategy: input.strategy, validForMarketPerformanceClaims: !synthetic, setup, shadowQuality, a2Plan, btcRegime };
     }
-    return { strategy: input.strategy, validForMarketPerformanceClaims: !synthetic, setup, btcRegime };
+    return { strategy: input.strategy, validForMarketPerformanceClaims: !synthetic, setup, shadowQuality, btcRegime };
   }
 
   const scanner = new BinanceMarketScannerService({ list: async () => market }, async request => {
