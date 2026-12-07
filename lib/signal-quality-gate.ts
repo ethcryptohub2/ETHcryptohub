@@ -244,8 +244,17 @@ export async function evaluateSharedSignalApproval(
   });
   const counts = settings.enabled
     ? await client.query<{ approved: number }>(
-        `SELECT COUNT(*)::int AS approved FROM public.signal_quality_decisions
-          WHERE deterministic_approved=TRUE AND created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
+        `SELECT COUNT(*)::int AS approved
+           FROM public.signal_quality_decisions d
+          WHERE d.deterministic_approved = TRUE
+            AND d.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+            AND d.signal_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM public.trade_executions e
+               WHERE e.signal_id = d.signal_id
+                 AND e.environment = 'DEMO'
+                 AND e.execution_status IN ('PENDING', 'OPEN', 'PROTECTED', 'CLOSED')
+            )`,
       )
     : { rows: [{ approved: 0 }] };
   const duplicateResult = await client.query(
