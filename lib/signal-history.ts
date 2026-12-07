@@ -63,6 +63,12 @@ export async function listSignalHistory(filters: SignalHistoryFilters) {
             s.actual_exit_price::TEXT, s.realized_pnl::TEXT, s.simulated_pnl::TEXT,
             s.generated_at, s.entry_expires_at, s.expires_at, s.entry_status, s.status,
             s.closed_at, s.source_metadata,
+            d.quality_score AS decision_quality_score,
+            d.risk_reward::TEXT AS decision_risk_reward,
+            d.decision_status AS quality_decision_status,
+            d.ai_advisory AS ai_advisory,
+            sq.square_status,
+            sq.square_error_reason,
             COALESCE((
               SELECT jsonb_agg(e.event_type ORDER BY e.event_timestamp, e.id)
                 FROM public.signal_events e WHERE e.signal_id = s.id
@@ -74,6 +80,21 @@ export async function listSignalHistory(filters: SignalHistoryFilters) {
                WHERE e.signal_id = s.id AND e.event_type IN ('TP1_HIT', 'TP2_HIT', 'TP3_HIT')
             ) AS first_target_hit_at
        FROM public.market_signals s
+       LEFT JOIN LATERAL (
+         SELECT quality_score, risk_reward, decision_status, ai_advisory
+           FROM public.signal_quality_decisions qd
+          WHERE qd.signal_id = s.id OR qd.signal_key = s.signal_key
+          ORDER BY qd.id DESC
+          LIMIT 1
+       ) d ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT q.status AS square_status, q.error_reason AS square_error_reason
+           FROM public.square_signal_events sse
+           JOIN public.square_post_queue q ON q.signal_event_id = sse.id
+          WHERE sse.signal_id = s.id
+          ORDER BY sse.id DESC, q.id DESC
+          LIMIT 1
+       ) sq ON TRUE
        ${where}
       ORDER BY s.generated_at DESC, s.id DESC
       LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,

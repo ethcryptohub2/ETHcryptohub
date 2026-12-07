@@ -16,16 +16,41 @@ type NotificationItem = {
   symbol: string;
   timeframe: string;
   side: 'LONG' | 'SHORT';
+  scanner_type?: string;
   setup_score: number;
+  current_market_price?: string | null;
   entry_price: string;
   initial_stop: string;
   tp1: string;
   tp2: string;
   tp3: string;
+  decision_quality_score?: number | null;
+  decision_risk_reward?: string | null;
+  quality_decision_status?: string | null;
+  ai_advisory?: { source?: string; status?: string; decision?: string } | null;
   generated_at: string;
   expires_at: string;
   status: string;
 };
+
+function formatRr(item: NotificationItem) {
+  const rr = Number(item.decision_risk_reward);
+  if (Number.isFinite(rr) && rr > 0) return `1:${rr.toFixed(2)}`;
+  const entry = Number(item.entry_price);
+  const sl = Number(item.initial_stop);
+  const tp3 = Number(item.tp3);
+  const risk = Math.abs(entry - sl);
+  return Number.isFinite(entry) && Number.isFinite(tp3) && risk > 0
+    ? `1:${(Math.abs(tp3 - entry) / risk).toFixed(2)}`
+    : '—';
+}
+
+function aiBadge(item: NotificationItem) {
+  const ai = item.ai_advisory;
+  if (ai?.source === 'AI_HUB' && ai.decision) return `AI_HUB:${ai.decision}`;
+  if (ai?.decision) return ai.decision;
+  return ai?.status ?? item.quality_decision_status ?? 'VERIFIED';
+}
 
 type ClientPreferences = {
   sound_enabled: boolean;
@@ -253,16 +278,24 @@ export function NotificationsCenter() {
     <div className="notification-list">
       {notifications.map((notification) => <article className={`notification-item${notification.read_at ? '' : ' is-unread'}`} key={notification.id}>
         <div className="notification-item-top">
-          <div><span className={`scanner-signal-badge ${notification.side === 'LONG' ? 'is-long' : 'is-short'}`}>{eventLabel(notification)}</span><strong>{notification.symbol} · {notification.timeframe}</strong></div>
+          <div>
+            {!notification.read_at && <span className="scanner-signal-badge is-long">NEW</span>}
+            <span className={`scanner-signal-badge ${notification.side === 'LONG' ? 'is-long' : 'is-short'}`}>{notification.side} · {eventLabel(notification)}</span>
+            {notification.scanner_type && <span className="muted"> {notification.scanner_type}</span>}
+            <strong> {notification.symbol} · {notification.timeframe}</strong>
+          </div>
           <time dateTime={notification.created_at}>{new Date(notification.created_at).toLocaleString()}</time>
         </div>
         <div className="notification-details">
-          <span>Score <strong>{notification.setup_score}/100</strong></span>
+          <span>Now <strong>{formatPrice(notification.current_market_price ?? '')}</strong></span>
           <span>Entry <strong>{formatPrice(notification.entry_price)}</strong></span>
-          <span>Stop <strong>{formatPrice(notification.initial_stop)}</strong></span>
+          <span>SL <strong>{formatPrice(notification.initial_stop)}</strong></span>
           <span>TP1 <strong>{formatPrice(notification.tp1)}</strong></span>
           <span>TP2 <strong>{formatPrice(notification.tp2)}</strong></span>
           <span>TP3 <strong>{formatPrice(notification.tp3)}</strong></span>
+          <span>R:R <strong>{formatRr(notification)}</strong></span>
+          <span>Score <strong>{notification.decision_quality_score ?? notification.setup_score}/100</strong></span>
+          <span>AI <strong>{aiBadge(notification)}</strong></span>
         </div>
         <div className="notification-item-bottom">
           <span className="muted">{notification.status.replaceAll('_', ' ')}</span>

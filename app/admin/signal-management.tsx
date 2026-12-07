@@ -9,9 +9,50 @@ type SignalRow = {
   side: string;
   timeframe: string;
   setup_score: number;
+  entry_price?: string | null;
+  stop_loss?: string | null;
+  take_profit_1?: string | null;
+  take_profit_2?: string | null;
+  take_profit_3?: string | null;
+  current_market_price?: string | null;
+  decision_quality_score?: number | null;
+  decision_risk_reward?: string | null;
+  quality_decision_status?: string | null;
+  ai_advisory?: { source?: string; status?: string; decision?: string; reason?: string } | null;
+  square_status?: string | null;
   generated_at: string;
   status: string;
 };
+
+function fmtPrice(value: string | null | undefined) {
+  const n = Number(value);
+  return value && Number.isFinite(n) ? n.toLocaleString(undefined, { maximumSignificantDigits: 7 }) : '—';
+}
+
+function fmtRr(signal: SignalRow) {
+  const rr = Number(signal.decision_risk_reward);
+  if (Number.isFinite(rr) && rr > 0) return `1:${rr.toFixed(2)}`;
+  const entry = Number(signal.entry_price);
+  const sl = Number(signal.stop_loss);
+  const tp3 = Number(signal.take_profit_3);
+  const risk = Math.abs(entry - sl);
+  return Number.isFinite(entry) && Number.isFinite(tp3) && risk > 0
+    ? `1:${(Math.abs(tp3 - entry) / risk).toFixed(2)}`
+    : '—';
+}
+
+function aiLabel(signal: SignalRow) {
+  const ai = signal.ai_advisory;
+  if (!ai) return signal.quality_decision_status ?? 'PENDING';
+  if (ai.source === 'AI_HUB' && ai.decision) return `AI_HUB:${ai.decision}`;
+  if (ai.decision) return ai.decision;
+  return ai.status ? `${ai.status}${ai.reason ? ` (${ai.reason})` : ''}` : (signal.quality_decision_status ?? 'PENDING');
+}
+
+function isFreshSignal(signal: SignalRow) {
+  const ageMs = Date.now() - Date.parse(signal.generated_at);
+  return signal.status === 'ACTIVE' && Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= 30 * 60_000;
+}
 
 type AdminData = {
   stats: {
@@ -53,7 +94,11 @@ export function AdminSignalManagement() {
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
-    return () => window.clearTimeout(timer);
+    const interval = window.setInterval(() => void load(), 20_000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+    };
   }, [load]);
 
   const summary = data?.stats.summary;
@@ -83,9 +128,9 @@ export function AdminSignalManagement() {
     {error && <p className="error" role="alert">{error}</p>}
     {busy && <p className="muted">Loading persisted signal records…</p>}
     {data && <div className="scanner-table-wrap"><table className="scan-table signal-history-table">
-      <thead><tr><th>ID</th><th>Generated</th><th>Scanner</th><th>Pair</th><th>Direction</th><th>Timeframe</th><th>Score</th><th>Status</th></tr></thead>
-      <tbody>{data.history.items.map((signal) => <tr key={signal.id}><td>{signal.id}</td><td>{new Date(signal.generated_at).toLocaleString()}</td><td>{signal.scanner_type}</td><td>{signal.symbol}</td><td>{signal.side}</td><td>{signal.timeframe}</td><td>{signal.setup_score}</td><td>{signal.status}</td></tr>)}
-        {!data.history.items.length && <tr><td colSpan={8}>No matching signals.</td></tr>}</tbody>
+      <thead><tr><th>ID</th><th>Pair</th><th>Side</th><th>Category</th><th>Now</th><th>Entry</th><th>TP1 / TP2 / TP3</th><th>SL</th><th>R:R</th><th>Score / AI</th><th>Square</th><th>Status</th><th>Generated</th></tr></thead>
+      <tbody>{data.history.items.map((signal) => <tr key={signal.id}><td>{signal.id}{isFreshSignal(signal) && <span className="scanner-signal-badge is-long"> NEW</span>}</td><td>{signal.symbol} ({signal.timeframe})</td><td>{signal.side}</td><td>{signal.scanner_type}</td><td>{fmtPrice(signal.current_market_price)}</td><td>{fmtPrice(signal.entry_price)}</td><td>{fmtPrice(signal.take_profit_1)} / {fmtPrice(signal.take_profit_2)} / {fmtPrice(signal.take_profit_3)}</td><td>{fmtPrice(signal.stop_loss)}</td><td>{fmtRr(signal)}</td><td>{signal.decision_quality_score ?? signal.setup_score}/100 · {aiLabel(signal)}</td><td>{signal.square_status ?? 'NOT_QUEUED'}</td><td>{signal.status}</td><td>{new Date(signal.generated_at).toLocaleString()}</td></tr>)}
+        {!data.history.items.length && <tr><td colSpan={13}>No matching signals.</td></tr>}</tbody>
     </table></div>}
     {data && <div className="signal-history-pagination"><span>{data.history.total} signals · page {page} of {pageCount}</span><button type="button" className="button-secondary" disabled={page <= 1 || busy} onClick={() => setPage((value) => value - 1)}>Previous</button><button type="button" className="button-secondary" disabled={page >= pageCount || busy} onClick={() => setPage((value) => value + 1)}>Next</button></div>}
   </section>;

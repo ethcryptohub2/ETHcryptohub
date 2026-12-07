@@ -15,11 +15,23 @@ export async function GET() {
       query(
         `SELECT n.id, n.read_at, n.created_at, e.event_type, e.payload, s.id AS signal_id,
                 s.symbol, s.timeframe, s.side, s.setup_score, s.entry_price, s.initial_stop,
+                s.latest_price::TEXT AS current_market_price,
                 s.tp1, s.tp2, s.tp3, s.generated_at, s.expires_at, s.status, s.strategy_name,
-                s.scanner_type, s.repeated_scan_count
+                s.scanner_type, s.repeated_scan_count,
+                d.quality_score AS decision_quality_score,
+                d.risk_reward::TEXT AS decision_risk_reward,
+                d.decision_status AS quality_decision_status,
+                d.ai_advisory
            FROM public.user_signal_notifications n
            JOIN public.signal_events e ON e.id = n.event_id
            JOIN public.market_signals s ON s.id = n.signal_id
+           LEFT JOIN LATERAL (
+             SELECT quality_score, risk_reward, decision_status, ai_advisory
+               FROM public.signal_quality_decisions qd
+              WHERE qd.signal_id = s.id OR qd.signal_key = s.signal_key
+              ORDER BY qd.id DESC
+              LIMIT 1
+           ) d ON TRUE
           WHERE n.user_id = $1
              AND (e.event_type NOT IN ('NEW_SIGNAL', 'SIGNAL_GENERATED', 'SIGNAL_UPDATED')
                OR public.signal_quality_allows(s.id))
