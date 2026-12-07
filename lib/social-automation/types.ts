@@ -55,4 +55,6 @@ export interface SquareSignalPayload {
   exchangeEvidenceSource?: string | null;
   triggerPrice?: number | string | null;
   sourceEventType?: string | null;
+  tickSize?: string | null;
+  pricePrecision?: number | null;
 }

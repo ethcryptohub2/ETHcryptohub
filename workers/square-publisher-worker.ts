@@ -14,6 +14,7 @@ import {
   enrichPayloadWithEligibility,
   verifySquareSignalEligibility,
 } from '../lib/social-automation/signal-eligibility';
+import { resolveSymbolPrecision } from '../lib/social-automation/symbol-precision';
 import type {
   SquareEventType,
   SquareSignalPayload,
@@ -341,7 +342,19 @@ export async function processOneSquareJob(): Promise<boolean> {
       await releaseLease(job.id, eligibility.nextStatus ?? 'CANCELLED', eligibility.summaryReason);
       return true;
     }
-    const enrichedPayload = enrichPayloadWithEligibility(payload, eligibility);
+    const baseEnrichedPayload = enrichPayloadWithEligibility(payload, eligibility);
+    const symbolPrecision = (baseEnrichedPayload.tickSize != null || baseEnrichedPayload.pricePrecision != null)
+      ? null
+      : await resolveSymbolPrecision(baseEnrichedPayload.symbol);
+    const enrichedPayload: SquareSignalPayload = symbolPrecision
+      ? {
+          ...baseEnrichedPayload,
+          tickSize: symbolPrecision.tickSize !== undefined && symbolPrecision.tickSize !== null
+            ? String(symbolPrecision.tickSize)
+            : null,
+          pricePrecision: symbolPrecision.pricePrecision ?? null,
+        }
+      : baseEnrichedPayload;
 
     const isManual = config.publishing_mode === 'MANUAL_APPROVAL';
     const shouldPublish = config.publishing_mode === 'AUTOMATIC_PUBLIC_POSTING'
@@ -864,7 +877,19 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
         errorReason: eligibility.summaryReason,
       };
     }
-    const enrichedPayload = enrichPayloadWithEligibility(payload, eligibility);
+    const baseEnrichedPayload = enrichPayloadWithEligibility(payload, eligibility);
+    const symbolPrecision = (baseEnrichedPayload.tickSize != null || baseEnrichedPayload.pricePrecision != null)
+      ? null
+      : await resolveSymbolPrecision(baseEnrichedPayload.symbol);
+    const enrichedPayload: SquareSignalPayload = symbolPrecision
+      ? {
+          ...baseEnrichedPayload,
+          tickSize: symbolPrecision.tickSize !== undefined && symbolPrecision.tickSize !== null
+            ? String(symbolPrecision.tickSize)
+            : null,
+          pricePrecision: symbolPrecision.pricePrecision ?? null,
+        }
+      : baseEnrichedPayload;
 
     const renderedDefault = renderSquareTemplate(
       enrichedPayload,

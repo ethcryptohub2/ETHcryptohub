@@ -1,17 +1,13 @@
 import type { SquareEventType, SquareSignalPayload, SquareTemplateSettings } from './types';
 import { buildHashtags } from './hashtags';
+import { formatPriceWithPrecision, type SymbolPricePrecision } from './symbol-precision';
 
-export function formatPrice(_symbol: string, value: number | string): string {
-  const exact = String(value).trim();
-  if (/^\d+(?:\.\d+)?$/.test(exact)) {
-    const [whole, fraction = ''] = exact.split('.');
-    const trimmedFraction = fraction.replace(/0+$/, '');
-    return trimmedFraction ? `${whole}.${trimmedFraction}` : whole!;
-  }
-  const price = Number(value);
-  if (!Number.isFinite(price)) return 'N/A';
-  const decimals = price < 1 ? 8 : price < 100 ? 4 : 2;
-  return price.toFixed(decimals).replace(/\.?0+$/, (match) => match.startsWith('.') ? '' : match);
+export function formatPrice(
+  symbol: string,
+  value: number | string,
+  precision?: SymbolPricePrecision | null,
+): string {
+  return formatPriceWithPrecision(symbol, value, precision);
 }
 
 export function directionAwareMovement(entry: number, exit: number, side: 'LONG' | 'SHORT'): number {
@@ -59,9 +55,11 @@ export function renderSquareTemplate(
   const symbol = payload.symbol.replace(/(USDT|USDC|USD)$/, '');
   const bias = payload.side === 'LONG' ? 'BULLISH' : 'BEARISH';
   const direction = payload.side === 'LONG' ? 'LONG 🟢' : 'SHORT 🔴';
-  const environmentLabel = payload.fixtureLabel?.trim()
-    || payload.environmentLabel?.trim()
-    || (payload.demoMode !== false ? 'DEMO / Testing (Non-Advisory Market Observation)' : 'Market Observation');
+  const precision: SymbolPricePrecision | null = (payload.tickSize !== undefined && payload.tickSize !== null)
+    || (payload.pricePrecision !== undefined && payload.pricePrecision !== null)
+    ? { tickSize: payload.tickSize, pricePrecision: payload.pricePrecision }
+    : null;
+  const fmt = (value: number | string) => formatPrice(payload.symbol, value, precision);
   const achieved = new Set(payload.achievedTargets ?? []);
   if (eventType === 'TP1_HIT') achieved.add('TP1_HIT');
   if (eventType === 'TP2_HIT') {
@@ -75,7 +73,7 @@ export function renderSquareTemplate(
   }
 
   const line = (label: string, value: number | string | null, hit = false) =>
-    value === null ? '' : `${label}: ${formatPrice(payload.symbol, value)}${hit ? ' ✓' : ''}`;
+    value === null ? '' : `${label}: ${fmt(value)}${hit ? ' ✓' : ''}`;
   const qualityScore = typeof payload.qualityScore === 'number' && Number.isFinite(payload.qualityScore)
     ? `${Math.round(payload.qualityScore)}/100`
     : null;
@@ -89,17 +87,17 @@ export function renderSquareTemplate(
 
   const levelsBlock = [
     `Pair: ${payload.symbol} (${bias})`,
-    `Entry: ${formatPrice(payload.symbol, payload.entryPrice)}`,
+    `Entry: ${fmt(payload.entryPrice)}`,
     line('TP1', payload.tp1, achieved.has('TP1_HIT')),
     line('TP2', payload.tp2, achieved.has('TP2_HIT')),
     payload.tp3 ? line('TP3', payload.tp3, achieved.has('TP3_HIT')) : '',
-    `SL: ${formatPrice(payload.symbol, payload.stopLoss)}`,
+    `SL: ${fmt(payload.stopLoss)}`,
   ].filter(Boolean);
 
   let body: string;
   if (eventType === 'ENTRY_READY') {
     body = [
-      `$${symbol} ${direction} · [${environmentLabel}]`,
+      `$${symbol} ${direction}`,
       '',
       ...levelsBlock,
       '',
@@ -109,14 +107,14 @@ export function renderSquareTemplate(
       `Signal ID: ${payload.publicSignalId}`,
       'Awaiting entry. Informational signal only; not an execution instruction or exchange-confirmed fill.',
       '',
-      'Demo/testing market observation. Automated market signal. Manage your own risk.',
+      'Automated market analysis. Manage your own risk.',
     ].filter(Boolean).join('\n');
   } else if (eventType === 'ENTRY_TRIGGERED') {
     const evidenceLine = payload.exchangeEvidenceSource
       ? `Exchange Evidence: ${payload.exchangeEvidenceSource}`
       : '';
     body = [
-      `$${symbol} ${direction} · ENTRY ZONE OBSERVED · [${environmentLabel}]`,
+      `$${symbol} ${direction} · ENTRY ZONE OBSERVED`,
       '',
       ...levelsBlock,
       '',
@@ -128,17 +126,17 @@ export function renderSquareTemplate(
       'Market data observed price in the reference entry zone.',
       'This does not confirm a customer trade or exchange fill.',
       '',
-      'Demo/testing market observation. Automated market signal. Manage your own risk.',
+      'Automated market analysis. Manage your own risk.',
     ].filter(Boolean).join('\n');
   } else {
     const evidenceLine = payload.exchangeEvidenceSource
       ? `Exchange Evidence: ${payload.exchangeEvidenceSource}`
       : '';
     const triggerLine = payload.triggerPrice !== null && payload.triggerPrice !== undefined
-      ? `Observed Trigger Level: ${formatPrice(payload.symbol, payload.triggerPrice)}`
+      ? `Observed Trigger Level: ${fmt(payload.triggerPrice)}`
       : '';
     body = [
-      `$${symbol} ${payload.side} · ${eventType.replaceAll('_', ' ')} · [${environmentLabel}]`,
+      `$${symbol} ${payload.side} · ${eventType.replaceAll('_', ' ')}`,
       '',
       ...levelsBlock,
       '',
@@ -152,7 +150,7 @@ export function renderSquareTemplate(
       'Market-data milestone observation only; no customer execution or exchange fill is implied.',
       'No realized profit or loss is claimed.',
       '',
-      'Demo/testing market observation. Automated market signal. Manage your own risk.',
+      'Automated market analysis. Manage your own risk.',
     ].filter(Boolean).join('\n');
   }
   const configuredTemplate = settings.eventTemplates?.[eventType];
@@ -162,13 +160,13 @@ export function renderSquareTemplate(
       pair: payload.symbol,
       side: payload.side,
       direction,
-      entryPrice: formatPrice(payload.symbol, payload.entryPrice),
-      entryZoneLow: formatPrice(payload.symbol, payload.entryZoneLow),
-      entryZoneHigh: formatPrice(payload.symbol, payload.entryZoneHigh),
-      tp1: formatPrice(payload.symbol, payload.tp1),
-      tp2: formatPrice(payload.symbol, payload.tp2),
-      tp3: payload.tp3 === null ? 'N/A' : formatPrice(payload.symbol, payload.tp3),
-      stopLoss: formatPrice(payload.symbol, payload.stopLoss),
+      entryPrice: fmt(payload.entryPrice),
+      entryZoneLow: fmt(payload.entryZoneLow),
+      entryZoneHigh: fmt(payload.entryZoneHigh),
+      tp1: fmt(payload.tp1),
+      tp2: fmt(payload.tp2),
+      tp3: payload.tp3 === null ? 'N/A' : fmt(payload.tp3),
+      stopLoss: fmt(payload.stopLoss),
       strategy: payload.strategy === 'HIGH_RISK' ? 'High-Risk' : 'Standard',
       timeframe: payload.timeframe,
       signalId: payload.publicSignalId,
@@ -176,13 +174,13 @@ export function renderSquareTemplate(
       qualityScore: qualityScore ?? 'N/A',
       riskReward: riskRewardText ?? 'N/A',
       technicalSummary: payload.technicalSummary?.trim() || 'Verified market indicators',
-      environment: environmentLabel,
+      environment: 'Market Analysis',
     };
     const rendered = configuredTemplate.replace(/\{\{([A-Za-z]+)\}\}/g, (token, key: string) => values[key] ?? token).trim();
     const safetyNotice = eventType === 'ENTRY_READY'
-      ? `Mode: ${environmentLabel}. Awaiting entry. Informational signal only; not an execution instruction or exchange-confirmed fill.`
-      : `Mode: ${environmentLabel}. Market-data observation only; no customer execution, exchange fill, or realized profit or loss is implied.`;
-    body = `${rendered}\n\n${safetyNotice}\nAutomated market signal. Manage your own risk.`;
+      ? 'Awaiting entry. Informational signal only; not an execution instruction or exchange-confirmed fill.'
+      : 'Market-data observation only; no customer execution, exchange fill, or realized profit or loss is implied.';
+    body = `${rendered}\n\n${safetyNotice}\nAutomated market analysis. Manage your own risk.`;
   }
   const scopedHashtags = [
     ...customHashtags,

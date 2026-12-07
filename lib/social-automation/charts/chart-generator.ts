@@ -1,5 +1,10 @@
 import sharp from 'sharp';
 import type { SquareSignalPayload } from '../types';
+import {
+  formatPriceWithPrecision,
+  getCachedSymbolPrecision,
+  type SymbolPricePrecision,
+} from '../symbol-precision';
 
 export interface Candle {
   openTime: number;
@@ -89,9 +94,10 @@ export function createSignalChartSvg(
   const text = options.theme === 'light' ? '#0f172a' : '#e5edf7';
   const biasLabel = payload.side === 'LONG' ? 'BULLISH' : 'BEARISH';
   const biasColor = payload.side === 'LONG' ? '#22c55e' : '#ef4444';
-  const envBadge = payload.fixtureLabel?.trim()
-    || payload.environmentLabel?.trim()
-    || (payload.demoMode !== false ? 'DEMO / TESTING' : '');
+  const precision: SymbolPricePrecision | null = (payload.tickSize !== undefined && payload.tickSize !== null)
+    || (payload.pricePrecision !== undefined && payload.pricePrecision !== null)
+    ? { tickSize: payload.tickSize, pricePrecision: payload.pricePrecision }
+    : getCachedSymbolPrecision(payload.symbol);
   const qualityText = typeof payload.qualityScore === 'number' && Number.isFinite(payload.qualityScore)
     ? `Quality ${Math.round(payload.qualityScore)}/100`
     : '';
@@ -112,16 +118,13 @@ export function createSignalChartSvg(
     <text x="${left}" y="82" fill="${text}" font-family="Arial" font-size="22">${escapeXml(payload.symbol)} · <tspan fill="${biasColor}" font-weight="700">${payload.side} (${biasLabel})</tspan> · ${escapeXml(payload.strategy)}</text>
     <text x="${width-right}" y="82" fill="${text}" font-family="Arial" font-size="15" text-anchor="end">${escapeXml(payload.publicSignalId)}</text>`;
   svg += `<text x="${left}" y="108" fill="${text}" font-family="Arial" font-size="15">Signal TF: ${escapeXml(payload.timeframe)} · Candle TF: ${escapeXml(options.candleTimeframe ?? payload.timeframe)}${techBar ? ` · ${escapeXml(techBar.slice(0, 72))}` : ''}</text>`;
-  if (envBadge) {
-    svg += `<text x="${width-right}" y="108" fill="#f59e0b" font-family="Arial" font-size="15" font-weight="700" text-anchor="end">${escapeXml(envBadge)}</text>`;
-  }
   svg += `<rect x="${projectionLeft}" y="${top}" width="${plotWidth-historyWidth}" height="${priceHeight}" fill="${options.theme === 'light' ? '#eaf2fb' : '#101e32'}" opacity="0.88"/>
     <text x="${projectionLeft+12}" y="${top+25}" fill="${text}" font-family="Arial" font-size="15">ILLUSTRATIVE PROJECTION</text>`;
   for (let i = 0; i <= 6; i++) {
     const gy = top + (priceHeight / 6) * i;
     svg += `<line x1="${left}" y1="${gy}" x2="${width-right}" y2="${gy}" stroke="${grid}" stroke-width="1"/>`;
     const price = max - ((max - min) / 6) * i;
-    svg += `<text x="${left-10}" y="${gy+6}" fill="${text}" font-family="Arial" font-size="15" text-anchor="end">${priceLabel(price)}</text>`;
+    svg += `<text x="${left-10}" y="${gy+6}" fill="${text}" font-family="Arial" font-size="15" text-anchor="end">${priceLabel(price, payload.symbol, precision)}</text>`;
   }
   svg += `<line x1="${projectionLeft}" y1="${top}" x2="${projectionLeft}" y2="${top+priceHeight}" stroke="${grid}" stroke-width="2" stroke-dasharray="8 8"/>`;
   const line = (
@@ -131,7 +134,7 @@ export function createSignalChartSvg(
     labelY: number,
     dashed = false,
     achieved = false,
-    exactValue = priceLabel(value),
+    exactValue = priceLabel(value, payload.symbol, precision),
   ) => {
     const py = y(value);
     const dash = dashed ? ' stroke-dasharray="6 6"' : '';
@@ -151,14 +154,14 @@ export function createSignalChartSvg(
   svg += `<rect x="${left}" y="${Math.min(entryY, targetY)}" width="${plotWidth}" height="${Math.max(1, Math.abs(entryY-targetY))}" fill="#22c55e" opacity="0.07"/>
     <rect x="${left}" y="${Math.min(entryY, stopY)}" width="${plotWidth}" height="${Math.max(1, Math.abs(entryY-stopY))}" fill="#ef4444" opacity="0.08"/>`;
   const levelLines = [
-    { value: snapshotPrice, color: '#38bdf8', label: 'SNAPSHOT', dashed: true, exactValue: priceLabel(snapshotPrice) },
-    { value: Number(payload.entryPrice), color: '#facc15', label: 'ENTRY', exactValue: preciseLevelLabel(payload.entryPrice) },
-    { value: Number(payload.stopLoss), color: '#ef4444', label: 'SL', exactValue: preciseLevelLabel(payload.stopLoss) },
-    { value: Number(payload.tp1), color: '#22c55e', label: 'TP1', exactValue: preciseLevelLabel(payload.tp1), achieved: payload.achievedTargets?.includes('TP1_HIT') },
-    { value: Number(payload.tp2), color: '#22c55e', label: 'TP2', exactValue: preciseLevelLabel(payload.tp2), achieved: payload.achievedTargets?.includes('TP2_HIT') },
+    { value: snapshotPrice, color: '#38bdf8', label: 'SNAPSHOT', dashed: true, exactValue: priceLabel(snapshotPrice, payload.symbol, precision) },
+    { value: Number(payload.entryPrice), color: '#facc15', label: 'ENTRY', exactValue: preciseLevelLabel(payload.entryPrice, payload.symbol, precision) },
+    { value: Number(payload.stopLoss), color: '#ef4444', label: 'SL', exactValue: preciseLevelLabel(payload.stopLoss, payload.symbol, precision) },
+    { value: Number(payload.tp1), color: '#22c55e', label: 'TP1', exactValue: preciseLevelLabel(payload.tp1, payload.symbol, precision), achieved: payload.achievedTargets?.includes('TP1_HIT') },
+    { value: Number(payload.tp2), color: '#22c55e', label: 'TP2', exactValue: preciseLevelLabel(payload.tp2, payload.symbol, precision), achieved: payload.achievedTargets?.includes('TP2_HIT') },
     ...(payload.tp3 ? [{
       value: Number(payload.tp3), color: '#22c55e', label: 'TP3',
-      exactValue: preciseLevelLabel(payload.tp3),
+      exactValue: preciseLevelLabel(payload.tp3, payload.symbol, precision),
       achieved: payload.achievedTargets?.includes('TP3_HIT'),
     }] : []),
   ].map((item) => ({ ...item, lineY: y(item.value), labelY: y(item.value) }))
@@ -195,7 +198,7 @@ export function createSignalChartSvg(
       if (typeof techValue === 'number' && Number.isFinite(techValue) && techValue > min && techValue < max) {
         const ty = y(techValue);
         svg += `<line x1="${left}" y1="${ty}" x2="${projectionLeft}" y2="${ty}" stroke="${techColor}" stroke-width="1.5" stroke-dasharray="4 6" opacity="0.7"/>
-          <text x="${left+6}" y="${Math.max(top + 16, ty - 5)}" fill="${techColor}" font-family="Arial" font-size="12" opacity="0.9">${techLabel} ${priceLabel(techValue)}</text>`;
+          <text x="${left+6}" y="${Math.max(top + 16, ty - 5)}" fill="${techColor}" font-family="Arial" font-size="12" opacity="0.9">${techLabel} ${priceLabel(techValue, payload.symbol, precision)}</text>`;
       }
     }
   }
@@ -242,7 +245,7 @@ export function createSignalChartSvg(
     }
   }
   const signalTime = new Date(payload.eventTimestamp ?? payload.generatedAt).toISOString().slice(0, 16).replace('T', ' ');
-  svg += `<text x="${left}" y="${height-70}" fill="${text}" font-family="Arial" font-size="17">Snapshot ${priceLabel(snapshotPrice)} · Signal ${signalTime} UTC</text>
+  svg += `<text x="${left}" y="${height-70}" fill="${text}" font-family="Arial" font-size="17">Snapshot ${priceLabel(snapshotPrice, payload.symbol, precision)} · Signal ${signalTime} UTC</text>
     <text x="${left}" y="${height-38}" fill="${text}" font-family="Arial" font-size="17">Market snapshot · Direction arrow is illustrative, not a forecast or guarantee</text>
     <text x="${width-right}" y="${height-38}" fill="${text}" font-family="Arial" font-size="18" text-anchor="end">${escapeXml(watermarkText)}</text></svg>`;
   return svg;
@@ -263,13 +266,23 @@ export async function generateSignalChart(
   return sharp(Buffer.from(createSignalChartSvg(payload, candles, options))).png().toBuffer();
 }
 
-function priceLabel(value: number): string {
+function priceLabel(value: number, symbol?: string, precision?: SymbolPricePrecision | null): string {
+  if (symbol && precision) {
+    return formatPriceWithPrecision(symbol, value, precision);
+  }
   const magnitude = Math.abs(value);
   const digits = magnitude >= 1000 ? 2 : magnitude >= 1 ? 4 : 8;
   return value.toLocaleString('en-US', { maximumFractionDigits: digits, useGrouping: false });
 }
 
-function preciseLevelLabel(value: number | string): string {
+function preciseLevelLabel(
+  value: number | string,
+  symbol?: string,
+  precision?: SymbolPricePrecision | null,
+): string {
+  if (symbol && precision) {
+    return formatPriceWithPrecision(symbol, value, precision);
+  }
   if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value)) {
     const [whole, fraction = ''] = value.split('.');
     const exactFraction = fraction.replace(/0+$/, '');

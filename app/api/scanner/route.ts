@@ -28,6 +28,64 @@ const querySchema = marketScannerQuerySchema.extend({
 }).strict();
 const noStore = { 'Cache-Control': 'no-store' };
 
+type QualityDecisionSummary = {
+  signalKey: string;
+  qualityScore: number;
+  decisionStatus: string;
+  deterministicApproved: boolean;
+  effectiveApproved: boolean;
+  shadowMode: boolean;
+  reasons: string[];
+  aiStatus: string | null;
+  aiVerdict: string | null;
+};
+
+type PersistedVerifiedSignal = {
+  id: string;
+  signalKey: string;
+  symbol: string;
+  timeframe: string;
+  side: string;
+  score: number;
+  entryPrice: number;
+  entryZone: { low: number; high: number } | null;
+  initialStop: number;
+  tp1: number;
+  tp2: number;
+  tp3: number | null;
+  generatedAt: string;
+  expiresAt: string;
+  status: string;
+  qualityDecision: QualityDecisionSummary | null;
+};
+
+function parseQualityDecisionSummary(row: {
+  signal_key: string;
+  quality_score: number | null;
+  decision_status: string | null;
+  deterministic_approved: boolean | null;
+  effective_approved: boolean | null;
+  shadow_mode: boolean | null;
+  reasons: unknown;
+  ai_advisory: unknown;
+}): QualityDecisionSummary {
+  const advisory = row.ai_advisory && typeof row.ai_advisory === 'object'
+    ? row.ai_advisory as Record<string, unknown>
+    : null;
+  const rawAiVerdict = advisory?.verdict ?? advisory?.decision;
+  return {
+    signalKey: String(row.signal_key),
+    qualityScore: Number(row.quality_score ?? 0),
+    decisionStatus: String(row.decision_status ?? 'WAIT'),
+    deterministicApproved: Boolean(row.deterministic_approved),
+    effectiveApproved: Boolean(row.effective_approved),
+    shadowMode: Boolean(row.shadow_mode),
+    reasons: Array.isArray(row.reasons) ? row.reasons.map((r) => String(r)) : [],
+    aiStatus: typeof advisory?.status === 'string' ? advisory.status : null,
+    aiVerdict: typeof rawAiVerdict === 'string' ? rawAiVerdict : null,
+  };
+}
+
 function hasValidSetup(candidate: MarketScannerCandidate) {
   if (!candidate.setup || candidate.side === 'WAIT') return false;
   const { initialStop, entryPrice, tp1, tp2, tp3 } = candidate.setup;
@@ -110,46 +168,95 @@ export async function GET(request: NextRequest) {
     const candidates: MarketScannerCandidate[] = coverage === 'eligible' ? [] : universe.rows.flatMap(({ candidate, savedScanAt }) =>
       candidate && savedScanAt ? [savedScannerCandidate(candidate, savedScanAt, configuration.maxAgeSeconds, now)] : []);
     let signalMap: Record<string, Awaited<ReturnType<typeof getPersistedSignalMetadata>>[string] | null> = {};
-    let qualityDecisionMap: Record<string, {
-      qualityScore: number;
-      decisionStatus: string;
-      deterministicApproved: boolean;
-      effectiveApproved: boolean;
-      shadowMode: boolean;
-      reasons: string[];
-      aiStatus: string | null;
-      aiVerdict: string | null;
-    } | null> = {};
+    let qualityDecisionMap: Record<string, QualityDecisionSummary | null> = {};
+    let persistedSignalMap: Record<string, PersistedVerifiedSignal | null> = {};
     let lifecycleUnavailable = false;
     let qualificationUnavailable = false;
     const ready = candidates.filter((candidate) => candidate.status === 'READY' && candidate.side !== 'WAIT' && candidate.lastCandleCloseAt);
-    if (ready.length) {
-      const readyKeys = ready.map(signalKeyForCandidate);
-      const [configurationResult, metadataResult, qualityResult] = await Promise.allSettled([
-        getNotificationSystemSettings(),
-        getPersistedSignalMetadata(ready),
-        query<{
+    const candidateSymbols = candidates.map((candidate) => candidate.symbol);
+    const persistedSignalsPromise = candidateSymbols.length
+      ? query<{
+          id: string;
           signal_key: string;
-          quality_score: number;
-          decision_status: string;
-          deterministic_approved: boolean;
-          effective_approved: boolean;
-          shadow_mode: boolean;
-          reasons: unknown;
+          symbol: string;
+          timeframe: string;
+          side: string;
+          setup_score: number;
+          entry_price: string;
+          entry_zone_low: string;
+          entry_zone_high: string;
+          initial_stop: string;
+          tp1: string;
+          tp2: string;
+          tp3: string | null;
+          generated_at: string;
+          expires_at: string;
+          status: string;
+          quality_score: number | null;
+          decision_status: string | null;
+          deterministic_approved: boolean | null;
+          effective_approved: boolean | null;
+          shadow_mode: boolean | null;
+          quality_reasons: unknown;
           ai_advisory: unknown;
         }>(
-          `SELECT signal_key, quality_score, decision_status, deterministic_approved, effective_approved, shadow_mode, reasons, ai_advisory
-           FROM public.signal_quality_decisions
-           WHERE signal_key = ANY($1::text[])`,
-          [readyKeys],
-        ),
+          `SELECT DISTINCT ON (s.symbol)
+                  s.id::text AS id, s.signal_key, s.symbol, s.timeframe, s.side, s.setup_score,
+                  s.entry_price::text, s.entry_zone_low::text, s.entry_zone_high::text,
+                  s.initial_stop::text, s.tp1::text, s.tp2::text, s.tp3::text,
+                  s.generated_at, s.expires_at, s.status,
+                  qd.quality_score, qd.decision_status, qd.deterministic_approved,
+                  qd.effective_approved, qd.shadow_mode, qd.reasons AS quality_reasons, qd.ai_advisory
+             FROM public.market_signals s
+             LEFT JOIN LATERAL (
+               SELECT quality_score, decision_status, deterministic_approved, effective_approved,
+                      shadow_mode, reasons, ai_advisory
+                 FROM public.signal_quality_decisions qd
+                WHERE qd.signal_id = s.id OR qd.signal_key = s.signal_key
+                ORDER BY (qd.signal_id = s.id) DESC, qd.id DESC
+                LIMIT 1
+             ) qd ON TRUE
+            WHERE s.scanner_type = 'STANDARD'
+              AND s.timeframe = $1
+              AND s.symbol = ANY($2::text[])
+              AND s.status IN ('ACTIVE', 'TP1_HIT', 'TP2_HIT')
+              AND s.expires_at > NOW()
+              AND public.signal_quality_allows(s.id)
+            ORDER BY s.symbol, s.generated_at DESC, s.id DESC`,
+          [configuration.timeframe, candidateSymbols],
+        )
+      : Promise.resolve({ rows: [] });
+    if (ready.length || candidateSymbols.length) {
+      const readyKeys = ready.map(signalKeyForCandidate);
+      const [configurationResult, metadataResult, qualityResult, persistedResult] = await Promise.allSettled([
+        ready.length ? getNotificationSystemSettings() : Promise.resolve(settings),
+        ready.length ? getPersistedSignalMetadata(ready) : Promise.resolve({}),
+        ready.length
+          ? query<{
+              signal_key: string;
+              quality_score: number;
+              decision_status: string;
+              deterministic_approved: boolean;
+              effective_approved: boolean;
+              shadow_mode: boolean;
+              reasons: unknown;
+              ai_advisory: unknown;
+            }>(
+              `SELECT signal_key, quality_score, decision_status, deterministic_approved, effective_approved, shadow_mode, reasons, ai_advisory
+               FROM public.signal_quality_decisions
+               WHERE signal_key = ANY($1::text[])`,
+              [readyKeys],
+            )
+          : Promise.resolve({ rows: [] }),
+        persistedSignalsPromise,
       ]);
       if (configurationResult.status === 'fulfilled') settings = configurationResult.value;
-      else qualificationUnavailable = true;
-      lifecycleUnavailable = metadataResult.status === 'rejected';
+      else if (ready.length) qualificationUnavailable = true;
+      lifecycleUnavailable = ready.length > 0 && metadataResult.status === 'rejected';
       if (metadataResult.status === 'fulfilled') {
+        const metaValue = metadataResult.value as Record<string, Awaited<ReturnType<typeof getPersistedSignalMetadata>>[string] | null>;
         signalMap = Object.fromEntries(ready.map((candidate) =>
-          [candidate.symbol, metadataResult.value[signalKeyForCandidate(candidate)] ?? null],
+          [candidate.symbol, metaValue[signalKeyForCandidate(candidate)] ?? null],
         ));
       }
       if (qualityResult.status === 'fulfilled') {
@@ -157,20 +264,43 @@ export async function GET(request: NextRequest) {
         qualityDecisionMap = Object.fromEntries(ready.map((candidate) => {
           const row = byKey.get(signalKeyForCandidate(candidate));
           if (!row) return [candidate.symbol, null];
-          const advisory = row.ai_advisory && typeof row.ai_advisory === 'object'
-            ? row.ai_advisory as Record<string, unknown>
-            : null;
+          return [candidate.symbol, parseQualityDecisionSummary(row)];
+        }));
+      }
+      if (persistedResult.status === 'fulfilled') {
+        persistedSignalMap = Object.fromEntries(persistedResult.value.rows.map((row) => {
+          const low = Number(row.entry_zone_low);
+          const high = Number(row.entry_zone_high);
           return [
-            candidate.symbol,
+            row.symbol,
             {
-              qualityScore: Number(row.quality_score ?? 0),
-              decisionStatus: String(row.decision_status ?? 'WAIT'),
-              deterministicApproved: Boolean(row.deterministic_approved),
-              effectiveApproved: Boolean(row.effective_approved),
-              shadowMode: Boolean(row.shadow_mode),
-              reasons: Array.isArray(row.reasons) ? row.reasons.map((r) => String(r)) : [],
-              aiStatus: typeof advisory?.status === 'string' ? advisory.status : null,
-              aiVerdict: typeof advisory?.verdict === 'string' ? advisory.verdict : null,
+              id: row.id,
+              signalKey: row.signal_key,
+              symbol: row.symbol,
+              timeframe: row.timeframe,
+              side: row.side,
+              score: Number(row.setup_score ?? 0),
+              entryPrice: Number(row.entry_price),
+              entryZone: Number.isFinite(low) && Number.isFinite(high) && low > 0 && high >= low ? { low, high } : null,
+              initialStop: Number(row.initial_stop),
+              tp1: Number(row.tp1),
+              tp2: Number(row.tp2),
+              tp3: row.tp3 == null ? null : Number(row.tp3),
+              generatedAt: row.generated_at,
+              expiresAt: row.expires_at,
+              status: row.status,
+              qualityDecision: row.decision_status
+                ? parseQualityDecisionSummary({
+                    signal_key: row.signal_key,
+                    quality_score: row.quality_score,
+                    decision_status: row.decision_status,
+                    deterministic_approved: row.deterministic_approved,
+                    effective_approved: row.effective_approved,
+                    shadow_mode: row.shadow_mode,
+                    reasons: row.quality_reasons,
+                    ai_advisory: row.ai_advisory,
+                  })
+                : null,
             },
           ];
         }));
@@ -255,7 +385,12 @@ export async function GET(request: NextRequest) {
         reason: isGlobalCooldown ? 'Market data temporarily unavailable. Automatic recovery in progress.' : null,
       },
       v2State,
-      signalMetadata: { signals: signalMap, qualityDecisions: qualityDecisionMap, serverNow: new Date(serverNow).toISOString() },
+      signalMetadata: {
+        signals: signalMap,
+        qualityDecisions: qualityDecisionMap,
+        persistedSignals: persistedSignalMap,
+        serverNow: new Date(serverNow).toISOString(),
+      },
       ...(notificationWarning ? { notificationWarning } : {}),
     }, { headers: noStore });
   } catch (error) {

@@ -50,6 +50,7 @@ type ScannerV2StateView = {
 };
 
 type SignalQualitySummary = {
+  signalKey?: string;
   qualityScore: number;
   decisionStatus: string;
   deterministicApproved: boolean;
@@ -60,12 +61,32 @@ type SignalQualitySummary = {
   aiVerdict: string | null;
 };
 
+type PersistedVerifiedSignal = {
+  id: string;
+  signalKey: string;
+  symbol: string;
+  timeframe: string;
+  side: string;
+  score: number;
+  entryPrice: number;
+  entryZone: { low: number; high: number } | null;
+  initialStop: number;
+  tp1: number;
+  tp2: number;
+  tp3: number | null;
+  generatedAt: string;
+  expiresAt: string;
+  status: string;
+  qualityDecision: SignalQualitySummary | null;
+};
+
 type SignalMetadata = {
   signals: Record<string, {
     id: string; generatedAt: string; expiresAt: string; status: string;
     entryZone: { low: number; high: number } | null;
   } | null>;
   qualityDecisions?: Record<string, SignalQualitySummary | null>;
+  persistedSignals?: Record<string, PersistedVerifiedSignal | null>;
   serverNow: string;
 };
 type SignalClock = { serverNow: string; receivedAt: number };
@@ -556,10 +577,22 @@ function StandardSignals({
     signalNow,
   ));
 
-  const ready = useMemo(() => candidates.filter((item) => item.status === 'READY' && item.setup), [candidates]);
-  const awaiting = useMemo(() => candidates.filter((item) => item.status !== 'READY' && (item.score?.value ?? 0) >= 40 && (item.score?.value ?? 0) < 60), [candidates]);
-  const entryAwaiting = useMemo(() => candidates.filter((item) => item.status !== 'READY' && (item.score?.value ?? 0) >= 60), [candidates]);
-  const rejected = useMemo(() => candidates.filter((item) => item.status === 'STALE' || item.status === 'DATA_UNAVAILABLE' || (item.score?.value ?? 0) < 40), [candidates]);
+  const ready = useMemo(
+    () => candidates.filter((item) => (item.status === 'READY' && item.setup) || Boolean(signalMetadata?.persistedSignals?.[item.symbol])),
+    [candidates, signalMetadata?.persistedSignals],
+  );
+  const awaiting = useMemo(
+    () => candidates.filter((item) => item.status !== 'READY' && !signalMetadata?.persistedSignals?.[item.symbol] && (item.score?.value ?? 0) >= 40 && (item.score?.value ?? 0) < 60),
+    [candidates, signalMetadata?.persistedSignals],
+  );
+  const entryAwaiting = useMemo(
+    () => candidates.filter((item) => item.status !== 'READY' && !signalMetadata?.persistedSignals?.[item.symbol] && (item.score?.value ?? 0) >= 60),
+    [candidates, signalMetadata?.persistedSignals],
+  );
+  const rejected = useMemo(
+    () => candidates.filter((item) => !signalMetadata?.persistedSignals?.[item.symbol] && (item.status === 'STALE' || item.status === 'DATA_UNAVAILABLE' || (item.score?.value ?? 0) < 40)),
+    [candidates, signalMetadata?.persistedSignals],
+  );
 
   // Default visible view: ONLY ENTRY READY signals.
   // Global search bar searches the complete dataset including hidden signals.
@@ -1180,10 +1213,27 @@ function StandardSignals({
               </thead>
               <tbody>
                 {visibleCandidates.map((item) => {
-                  const signal = signalMetadata?.signals[item.symbol];
-                  const entryZone = item.setup && signal?.entryZone ? signal.entryZone : null;
-                  const isReady = item.status === 'READY' && Boolean(item.setup);
-                  const isLong = item.side === 'LONG';
+                  const persistedSignal = signalMetadata?.persistedSignals?.[item.symbol] ?? null;
+                  const signal = signalMetadata?.signals[item.symbol] ?? persistedSignal;
+                  const rescanQuality = signalMetadata?.qualityDecisions?.[item.symbol] ?? null;
+                  const effectiveSetup = item.setup ?? (persistedSignal
+                    ? {
+                        entryPrice: persistedSignal.entryPrice,
+                        initialStop: persistedSignal.initialStop,
+                        tp1: persistedSignal.tp1,
+                        tp2: persistedSignal.tp2,
+                        tp3: persistedSignal.tp3,
+                      }
+                    : null);
+                  const entryZone = signal?.entryZone ?? persistedSignal?.entryZone ?? null;
+                  const isReady = (item.status === 'READY' && Boolean(item.setup)) || Boolean(persistedSignal);
+                  const effectiveSide = item.status === 'READY' && item.side !== 'WAIT'
+                    ? item.side
+                    : (persistedSignal?.side ?? item.side);
+                  const isLong = effectiveSide === 'LONG';
+                  const effectiveScore = item.status === 'READY' && item.setup
+                    ? item.score?.value
+                    : (persistedSignal?.score ?? item.score?.value);
                   const liveTicker = liveMarket.tickers[item.symbol];
                   const currentPrice = liveTicker?.price ?? item.price;
                   const priceColor = liveTicker?.direction === 'UP' ? '#10b981' : liveTicker?.direction === 'DOWN' ? '#ef4444' : undefined;
@@ -1210,16 +1260,16 @@ function StandardSignals({
                   );
 
                   const autoDiag = evaluateSignalAutoExecution({
-                    status: item.status,
-                    side: item.side,
-                    hasSetup: Boolean(item.setup),
-                    score: item.score?.value,
-                    entryPrice: item.setup?.entryPrice,
+                    status: isReady ? 'READY' : item.status,
+                    side: effectiveSide as 'LONG' | 'SHORT' | 'WAIT',
+                    hasSetup: Boolean(effectiveSetup),
+                    score: effectiveScore,
+                    entryPrice: effectiveSetup?.entryPrice,
                     currentMarkPrice: currentPrice,
-                    tp1: item.setup?.tp1,
+                    tp1: effectiveSetup?.tp1,
                     entryZoneLow: entryZone?.low,
                     entryZoneHigh: entryZone?.high,
-                    isExpired: item.status === 'STALE' || (signal ? Date.parse(signal.expiresAt) <= signalNow : false),
+                    isExpired: (!persistedSignal && item.status === 'STALE') || (signal ? Date.parse(signal.expiresAt) <= signalNow : false),
                     environment: 'DEMO',
                     workerActive: workerIsActive,
                     autoTradingEnabled: autoIsEnabled,
@@ -1242,8 +1292,8 @@ function StandardSignals({
                     ? `${isLong ? 'is-ready-row' : 'is-short-row'}${isNew ? ' is-new-signal-highlight' : ''}`
                     : 'is-wait-row';
 
-                  const riskRewardRatio = item.setup
-                    ? (Math.abs(item.setup.tp2 - item.setup.entryPrice) / Math.max(0.00000001, Math.abs(item.setup.entryPrice - item.setup.initialStop))).toFixed(2) + ' : 1'
+                  const riskRewardRatio = effectiveSetup
+                    ? (Math.abs(effectiveSetup.tp2 - effectiveSetup.entryPrice) / Math.max(0.00000001, Math.abs(effectiveSetup.entryPrice - effectiveSetup.initialStop))).toFixed(2) + ' : 1'
                     : '1 : 2.5 (Dynamic)';
 
                   return (
@@ -1304,7 +1354,7 @@ function StandardSignals({
                         {/* 4. Signal Score */}
                         <td>
                           {(() => {
-                            const quality = signalMetadata?.qualityDecisions?.[item.symbol] ?? null;
+                            const quality = persistedSignal?.qualityDecision ?? rescanQuality;
                             return (
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                                 <span
@@ -1312,10 +1362,10 @@ function StandardSignals({
                                   style={{
                                     fontWeight: 700,
                                     fontSize: 13,
-                                    color: (item.score?.value ?? 0) >= 70 ? '#10b981' : (item.score?.value ?? 0) >= 60 ? '#f59e0b' : 'var(--text-muted)',
+                                    color: (effectiveScore ?? 0) >= 70 ? '#10b981' : (effectiveScore ?? 0) >= 60 ? '#f59e0b' : 'var(--text-muted)',
                                   }}
                                 >
-                                  {item.score?.value ?? '—'}<small style={{ fontSize: 10 }}>/100</small>
+                                  {effectiveScore ?? '—'}<small style={{ fontSize: 10 }}>/100</small>
                                 </span>
                                 {quality && (
                                   <small className="mono" style={{
@@ -1341,9 +1391,9 @@ function StandardSignals({
                               <div>${formatPrice(entryZone.low)}</div>
                               <div style={{ color: 'var(--text-muted)', fontSize: 10, fontWeight: 500, whiteSpace: 'nowrap' }}>– ${formatPrice(entryZone.high)}</div>
                             </div>
-                          ) : item.setup ? (
+                          ) : effectiveSetup ? (
                             <span className="mono" style={{ fontWeight: 600, fontSize: 11, whiteSpace: 'nowrap' }}>
-                              ${formatPrice(item.setup.entryPrice)}
+                              ${formatPrice(effectiveSetup.entryPrice)}
                             </span>
                           ) : (
                             <span className="muted" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>Awaiting entry</span>
@@ -1353,16 +1403,43 @@ function StandardSignals({
                         {/* 6. Signal Status */}
                         <td>
                           {(() => {
-                            const quality = signalMetadata?.qualityDecisions?.[item.symbol] ?? null;
-                            if (isReady && quality && quality.decisionStatus !== 'APPROVE') {
+                            if (persistedSignal) {
+                              const originalQuality = persistedSignal.qualityDecision;
+                              const rescanDiffers = item.status !== 'READY' || Boolean(
+                                rescanQuality && rescanQuality.signalKey && rescanQuality.signalKey !== persistedSignal.signalKey,
+                              );
+                              const rescanText = item.status !== 'READY'
+                                ? `Rescan: ${item.status === 'STALE' ? 'STALE' : 'WAIT (Continuous)'}`
+                                : rescanQuality && rescanQuality.signalKey !== persistedSignal.signalKey
+                                  ? `Rescan: ${rescanQuality.shadowMode ? 'SHADOW' : 'GATE'}: ${rescanQuality.decisionStatus} · AI: ${rescanQuality.aiVerdict ?? rescanQuality.aiStatus ?? 'SKIPPED'}${rescanQuality.reasons[0] ? ` · ${rescanQuality.reasons[0]}` : ''}`
+                                  : null;
+                              return (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                                  <span className="table-badge table-badge-ready">
+                                    ⚡ VERIFIED SIGNAL · SE-{persistedSignal.id}
+                                  </span>
+                                  {originalQuality && (
+                                    <small className="mono" style={{ fontSize: 10, color: '#10b981' }}>
+                                      GATE: {originalQuality.decisionStatus} · AI: {originalQuality.aiVerdict ?? originalQuality.aiStatus ?? '—'}
+                                    </small>
+                                  )}
+                                  {rescanDiffers && rescanText && (
+                                    <small className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                                      {rescanText}
+                                    </small>
+                                  )}
+                                </div>
+                              );
+                            }
+                            if (isReady && rescanQuality && rescanQuality.decisionStatus !== 'APPROVE') {
                               return (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                                   <span className="table-badge table-badge-wait">
-                                    {quality.shadowMode ? `SHADOW: ${quality.decisionStatus}` : `GATE: ${quality.decisionStatus}`}
+                                    {rescanQuality.shadowMode ? `SHADOW: ${rescanQuality.decisionStatus}` : `GATE: ${rescanQuality.decisionStatus}`}
                                   </span>
                                   <small className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
-                                    AI: {quality.aiVerdict ?? quality.aiStatus ?? 'SKIPPED'}
-                                    {quality.reasons[0] ? ` · ${quality.reasons[0]}` : ''}
+                                    AI: {rescanQuality.aiVerdict ?? rescanQuality.aiStatus ?? 'SKIPPED'}
+                                    {rescanQuality.reasons[0] ? ` · ${rescanQuality.reasons[0]}` : ''}
                                   </small>
                                 </div>
                               );
@@ -1372,9 +1449,9 @@ function StandardSignals({
                                 <span className={`table-badge ${isReady ? 'table-badge-ready' : 'table-badge-wait'}`}>
                                   {isReady ? '⚡ ENTRY READY' : item.status === 'STALE' ? 'STALE' : 'AWAITING ENTRY'}
                                 </span>
-                                {isReady && quality && (
+                                {isReady && rescanQuality && (
                                   <small className="mono" style={{ fontSize: 10, color: '#10b981' }}>
-                                    GATE: APPROVE · AI: {quality.aiVerdict ?? quality.aiStatus ?? '—'}
+                                    GATE: APPROVE · AI: {rescanQuality.aiVerdict ?? rescanQuality.aiStatus ?? '—'}
                                   </small>
                                 )}
                               </div>
@@ -1452,23 +1529,23 @@ function StandardSignals({
                                   </h4>
                                   <div className="drawer-metric-row">
                                     <span>Optimal Entry Zone:</span>
-                                    <strong>{entryZone ? `$${formatPrice(entryZone.low)} – $${formatPrice(entryZone.high)}` : item.setup ? `$${formatPrice(item.setup.entryPrice)}` : 'Awaiting confirmation'}</strong>
+                                    <strong>{entryZone ? `$${formatPrice(entryZone.low)} – $${formatPrice(entryZone.high)}` : effectiveSetup ? `$${formatPrice(effectiveSetup.entryPrice)}` : 'Awaiting confirmation'}</strong>
                                   </div>
                                   <div className="drawer-metric-row">
                                     <span>Adaptive Stop Loss (Structure + ATR):</span>
-                                    <strong style={{ color: '#ef4444' }}>{item.setup ? `$${formatPrice(item.setup.initialStop)}` : '—'}</strong>
+                                    <strong style={{ color: '#ef4444' }}>{effectiveSetup ? `$${formatPrice(effectiveSetup.initialStop)}` : '—'}</strong>
                                   </div>
                                   <div className="drawer-metric-row">
                                     <span>Take Profit 1 (1.0R Level):</span>
-                                    <strong style={{ color: '#10b981' }}>{item.setup?.tp1 ? `$${formatPrice(item.setup.tp1)}` : '—'}</strong>
+                                    <strong style={{ color: '#10b981' }}>{effectiveSetup?.tp1 ? `$${formatPrice(effectiveSetup.tp1)}` : '—'}</strong>
                                   </div>
                                   <div className="drawer-metric-row">
                                     <span>Take Profit 2 (1.75R Runner):</span>
-                                    <strong style={{ color: '#10b981' }}>{item.setup?.tp2 ? `$${formatPrice(item.setup.tp2)}` : '—'}</strong>
+                                    <strong style={{ color: '#10b981' }}>{effectiveSetup?.tp2 ? `$${formatPrice(effectiveSetup.tp2)}` : '—'}</strong>
                                   </div>
                                   <div className="drawer-metric-row">
                                     <span>Take Profit 3 (2.75R Full Close):</span>
-                                    <strong style={{ color: '#10b981' }}>{item.setup?.tp3 ? `$${formatPrice(item.setup.tp3)}` : '—'}</strong>
+                                    <strong style={{ color: '#10b981' }}>{effectiveSetup?.tp3 ? `$${formatPrice(effectiveSetup.tp3)}` : '—'}</strong>
                                   </div>
                                   <div className="drawer-metric-row">
                                     <span>Protection Status:</span>

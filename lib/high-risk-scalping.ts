@@ -634,6 +634,7 @@ export async function listHighRiskScalpingSignals(userId: number) {
     const advisory = row.ai_advisory && typeof row.ai_advisory === 'object'
       ? row.ai_advisory as Record<string, unknown>
       : null;
+    const rawAiVerdict = advisory?.verdict ?? advisory?.decision;
     return {
       id: row.id,
       signalKey: row.signal_key,
@@ -664,7 +665,7 @@ export async function listHighRiskScalpingSignals(userId: number) {
             shadowMode: Boolean(row.shadow_mode),
             reasons: Array.isArray(row.quality_reasons) ? row.quality_reasons.map((r) => String(r)) : [],
             aiStatus: typeof advisory?.status === 'string' ? advisory.status : null,
-            aiVerdict: typeof advisory?.verdict === 'string' ? advisory.verdict : null,
+            aiVerdict: typeof rawAiVerdict === 'string' ? rawAiVerdict : null,
           }
         : null,
     };

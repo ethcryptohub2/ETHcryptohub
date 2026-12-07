@@ -8,6 +8,7 @@ import {
   verifySquareSignalEligibility,
 } from '../../../../../lib/social-automation/signal-eligibility';
 import { renderSquareTemplate } from '../../../../../lib/social-automation/templates';
+import { resolveSymbolPrecision } from '../../../../../lib/social-automation/symbol-precision';
 import type { SquareEventType, SquarePublishingMode, SquareSignalPayload } from '../../../../../lib/social-automation/types';
 
 export const runtime = 'nodejs';
@@ -70,7 +71,19 @@ export async function GET(request: NextRequest) {
       maximumSignalAgeSeconds: item.maximum_signal_age_seconds,
       allowFixtureInDryRun: item.publishing_mode === 'DRY_RUN',
     });
-    const enrichedPayload = enrichPayloadWithEligibility(item.payload, eligibility);
+    const baseEnrichedPayload = enrichPayloadWithEligibility(item.payload, eligibility);
+    const symbolPrecision = (baseEnrichedPayload.tickSize != null || baseEnrichedPayload.pricePrecision != null)
+      ? null
+      : await resolveSymbolPrecision(baseEnrichedPayload.symbol);
+    const enrichedPayload: SquareSignalPayload = symbolPrecision
+      ? {
+          ...baseEnrichedPayload,
+          tickSize: symbolPrecision.tickSize !== undefined && symbolPrecision.tickSize !== null
+            ? String(symbolPrecision.tickSize)
+            : null,
+          pricePrecision: symbolPrecision.pricePrecision ?? null,
+        }
+      : baseEnrichedPayload;
 
     const rendered = renderSquareTemplate(
       enrichedPayload,

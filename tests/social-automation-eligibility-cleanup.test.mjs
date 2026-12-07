@@ -306,7 +306,7 @@ test('Signal Quality eligibility approves deterministic + AI APPROVE signals and
   assert.equal(verifiedMilestone.exchangeEvidenceSource, 'BINANCE_USDM_KLINES_HIGH_LOW');
 });
 
-test('Post templates and charts include pair, direction, Entry/SL/TP1-3, quality score, R:R, technical analysis, Demo designation, and exchange evidence', () => {
+test('Post templates and charts include pair, direction, Entry/SL/TP1-3, quality score, R:R, technical analysis, and exchange evidence without public Demo/Testing labels', () => {
   const payload = eligibilityMod.enrichPayloadWithEligibility(
     basePayload(),
     eligibilityMod.evaluateSignalPublishingEligibility({
@@ -321,9 +321,14 @@ test('Post templates and charts include pair, direction, Entry/SL/TP1-3, quality
     }),
   );
 
+  // Internal eligibility payload may retain demoMode/environmentLabel for admin/backend reporting,
+  // but public Square post text and chart SVG must never expose Demo/Testing labels.
+  assert.equal(payload.environmentLabel, 'DEMO / Testing');
+
   const post = renderSquareTemplate(payload, 'TP1_HIT', ['#SmartExit'], true);
   assert.match(post, /Pair: BTCUSDT \(BULLISH\)/);
-  assert.match(post, /DEMO \/ Testing/);
+  assert.match(post, /Automated market analysis\. Manage your own risk\./);
+  assert.doesNotMatch(post, /DEMO\s*\/\s*Testing|Demo\/testing|Demo Mode|Testing Mode/i);
   assert.match(post, /Entry: 100/);
   assert.match(post, /TP1: 101\.5 ✓/);
   assert.match(post, /TP2: 103/);
@@ -341,7 +346,7 @@ test('Post templates and charts include pair, direction, Entry/SL/TP1-3, quality
   ];
   const svg = createSignalChartSvg(payload, candles);
   assert.match(svg, /LONG \(BULLISH\)/);
-  assert.match(svg, /DEMO \/ Testing/);
+  assert.doesNotMatch(svg, /DEMO\s*\/\s*Testing|Demo\/testing|Demo Mode|Testing Mode/i);
   assert.match(svg, /Quality 92\/100/);
   assert.match(svg, /R:R 1:2\.85/);
   assert.match(svg, /SUP 97\.5/);
@@ -664,5 +669,6 @@ test('Admin approve, schedule, and preview enforce Signal Quality eligibility an
   assert.equal(previewApproved.body.eligibility.eligible, true);
   assert.equal(previewApproved.body.eligibility.qualityScore, 92);
   assert.match(previewApproved.body.content, /Quality Score: 92\/100/);
-  assert.match(previewApproved.body.content, /DEMO \/ Testing/);
+  assert.match(previewApproved.body.content, /Automated market analysis\. Manage your own risk\./);
+  assert.doesNotMatch(previewApproved.body.content, /DEMO\s*\/\s*Testing|Demo\/testing|Demo Mode|Testing Mode/i);
 });

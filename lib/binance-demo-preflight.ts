@@ -4,7 +4,21 @@ export const BINANCE_FUTURES_DEMO_URL = 'https://demo-fapi.binance.com';
 
 const decimalSchema = z.string().regex(/^\d+(?:\.\d+)?$/);
 
-const accountSchema = z.object({ canTrade: z.boolean() }).passthrough();
+const accountSchema = z.object({
+  canTrade: z.boolean(),
+  totalWalletBalance: z.string().regex(/^-?\d+(?:\.\d+)?$/).optional(),
+}).passthrough();
+const incomeEntrySchema = z.object({
+  incomeType: z.string(),
+  income: z.string().regex(/^-?\d+(?:\.\d+)?$/),
+  time: z.number().optional(),
+  tranId: z.union([z.number(), z.string()]).optional(),
+  symbol: z.string().optional(),
+  asset: z.string().optional(),
+});
+const MAX_INCOME_PAGES = 10;
+const INCOME_PAGE_LIMIT = 1000;
+const DEFAULT_MAX_DAILY_LOSS_PERCENT = 5;
 const positionModeSchema = z.object({ dualSidePosition: z.boolean() }).passthrough();
 const exchangeInfoSchema = z.object({
   symbols: z.array(z.object({
@@ -90,9 +104,74 @@ export function assertBinanceDemoOnly(environment: string) {
   }
 }
 
+async function fetchDailyIncomeSummary(
+  adapter: BinanceDemoPreflightAdapter,
+  startOfDayMs: number,
+) {
+  const seenKeys = new Set<string>();
+  const allEntries: Array<z.infer<typeof incomeEntrySchema>> = [];
+  let cursor = startOfDayMs;
+  let hasMore = true;
+  let pagesFetched = 0;
+
+  for (let page = 0; page < MAX_INCOME_PAGES && hasMore; page += 1) {
+    const incomeRaw: unknown = await adapter.request<unknown>('GET', '/fapi/v1/income', {
+      startTime: String(cursor),
+      limit: String(INCOME_PAGE_LIMIT),
+    });
+    pagesFetched += 1;
+    const parsed = z.array(incomeEntrySchema).safeParse(incomeRaw);
+    if (!parsed.success) {
+      throw new BinanceDemoPreflightError('Binance returned an invalid daily income history response.');
+    }
+
+    let maxTime = cursor - 1;
+    for (let idx = 0; idx < parsed.data.length; idx += 1) {
+      const entry = parsed.data[idx]!;
+      if (typeof entry.time === 'number' && entry.time > maxTime) {
+        maxTime = entry.time;
+      }
+      const dedupeKey = entry.tranId != null
+        ? `tran:${String(entry.tranId)}`
+        : `${entry.time ?? 'na'}:${entry.incomeType}:${entry.income}:${entry.symbol ?? ''}:${entry.asset ?? ''}:${page}:${idx}`;
+      if (!seenKeys.has(dedupeKey)) {
+        seenKeys.add(dedupeKey);
+        allEntries.push(entry);
+      }
+    }
+
+    if (parsed.data.length < INCOME_PAGE_LIMIT) {
+      hasMore = false;
+      break;
+    }
+
+    if (maxTime < cursor) {
+      throw new BinanceDemoPreflightError('Binance daily income pagination did not advance.');
+    }
+    cursor = maxTime + 1;
+  }
+
+  if (hasMore) {
+    throw new BinanceDemoPreflightError('Binance daily income history exceeded maximum preflight page limit.');
+  }
+
+  const netRealizedUsdt = Number(
+    allEntries
+      .filter((entry) => ['REALIZED_PNL', 'COMMISSION', 'FUNDING_FEE'].includes(entry.incomeType))
+      .reduce((total, entry) => total + Number(entry.income), 0)
+      .toFixed(8),
+  );
+
+  return {
+    rowsCount: allEntries.length,
+    pagesFetched,
+    netRealizedUsdt,
+  };
+}
+
 export async function inspectBinanceDemoReadiness(
   adapter: BinanceDemoPreflightAdapter,
-  input: { symbol: string; quantity: string; environment?: string },
+  input: { symbol: string; quantity: string; environment?: string; maxDailyLossPercent?: number },
 ) {
   assertBinanceDemoOnly(input.environment ?? 'DEMO');
   if (adapter.environment !== 'DEMO' || adapter.baseUrl !== BINANCE_FUTURES_DEMO_URL) {
@@ -160,6 +239,22 @@ export async function inspectBinanceDemoReadiness(
     }
   }
 
+  const startOfDay = new Date();
+  startOfDay.setUTCHours(0, 0, 0, 0);
+  const dailyIncome = await fetchDailyIncomeSummary(adapter, startOfDay.getTime());
+  const equity = account.data.totalWalletBalance !== undefined ? Number(account.data.totalWalletBalance) : null;
+  const maxDailyLossPercent =
+    typeof input.maxDailyLossPercent === 'number' && Number.isFinite(input.maxDailyLossPercent) && input.maxDailyLossPercent > 0
+      ? input.maxDailyLossPercent
+      : DEFAULT_MAX_DAILY_LOSS_PERCENT;
+  const dailyLossLimitUsdt =
+    equity !== null && Number.isFinite(equity) && equity > 0
+      ? Number(((equity * maxDailyLossPercent) / 100).toFixed(8))
+      : null;
+  const withinDailyLossLimit = dailyLossLimitUsdt !== null
+    ? Number.isFinite(dailyIncome.netRealizedUsdt) && dailyIncome.netRealizedUsdt > -dailyLossLimitUsdt
+    : Number.isFinite(dailyIncome.netRealizedUsdt);
+
   const checks = {
     demoEndpoint: adapter.environment === 'DEMO' && adapter.baseUrl === BINANCE_FUTURES_DEMO_URL,
     accountCanTrade: account.data.canTrade,
@@ -170,6 +265,7 @@ export async function inspectBinanceDemoReadiness(
     quantityFitsMarketLotSize,
     minimumNotionalAvailable: minimumNotional !== null,
     notionalSufficient,
+    withinDailyLossLimit,
   };
   return {
     exchange: 'BINANCE',
@@ -199,6 +295,13 @@ export async function inspectBinanceDemoReadiness(
     },
     permissions: { canTrade: account.data.canTrade },
     positionMode: { dualSidePosition: positionMode.data.dualSidePosition },
+    dailyIncome: {
+      rowsCount: dailyIncome.rowsCount,
+      pagesFetched: dailyIncome.pagesFetched,
+      netRealizedUsdt: dailyIncome.netRealizedUsdt,
+      dailyLossLimitUsdt,
+      withinDailyLossLimit,
+    },
     checks,
     ready: Object.values(checks).every(Boolean),
     ordersPlaced: false as const,
