@@ -4,13 +4,21 @@ export const BINANCE_FUTURES_DEMO_URL = 'https://demo-fapi.binance.com';
 
 const decimalSchema = z.string().regex(/^\d+(?:\.\d+)?$/);
 
+const signedDecimalSchema = z.string().regex(/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/);
+
 const accountSchema = z.object({
-  canTrade: z.boolean(),
-  totalWalletBalance: z.string().regex(/^-?\d+(?:\.\d+)?$/).optional(),
+  canTrade: z.boolean().optional(),
+  totalWalletBalance: signedDecimalSchema.optional(),
+  availableBalance: signedDecimalSchema.optional(),
+  totalUnrealizedProfit: signedDecimalSchema.optional(),
+}).passthrough();
+const accountConfigSchema = z.object({
+  canTrade: z.boolean().optional(),
+  dualSidePosition: z.boolean().optional(),
 }).passthrough();
 const incomeEntrySchema = z.object({
   incomeType: z.string(),
-  income: z.string().regex(/^-?\d+(?:\.\d+)?$/),
+  income: signedDecimalSchema,
   time: z.number().optional(),
   tranId: z.union([z.number(), z.string()]).optional(),
   symbol: z.string().optional(),
@@ -155,16 +163,23 @@ async function fetchDailyIncomeSummary(
     throw new BinanceDemoPreflightError('Binance daily income history exceeded maximum preflight page limit.');
   }
 
-  const netRealizedUsdt = Number(
+  const sumType = (type: string) => Number(
     allEntries
-      .filter((entry) => ['REALIZED_PNL', 'COMMISSION', 'FUNDING_FEE'].includes(entry.incomeType))
+      .filter((entry) => entry.incomeType === type)
       .reduce((total, entry) => total + Number(entry.income), 0)
       .toFixed(8),
   );
+  const realizedPnlUsdt = sumType('REALIZED_PNL');
+  const commissionUsdt = sumType('COMMISSION');
+  const fundingFeeUsdt = sumType('FUNDING_FEE');
+  const netRealizedUsdt = Number((realizedPnlUsdt + commissionUsdt + fundingFeeUsdt).toFixed(8));
 
   return {
     rowsCount: allEntries.length,
     pagesFetched,
+    realizedPnlUsdt,
+    commissionUsdt,
+    fundingFeeUsdt,
     netRealizedUsdt,
   };
 }
@@ -187,10 +202,25 @@ export async function inspectBinanceDemoReadiness(
     adapter.publicRequest<unknown>('/fapi/v1/exchangeInfo'),
   ]);
   const account = accountSchema.safeParse(accountRaw);
+  if (!account.success) {
+    throw new BinanceDemoPreflightError('Binance returned an invalid Futures account response.');
+  }
   const positionMode = positionModeSchema.safeParse(positionModeRaw);
+  if (!positionMode.success) {
+    throw new BinanceDemoPreflightError('Binance returned an invalid position-mode response.');
+  }
   const exchangeInfo = exchangeInfoSchema.safeParse(exchangeInfoRaw);
-  if (!account.success || !positionMode.success || !exchangeInfo.success) {
-    throw new BinanceDemoPreflightError('Binance returned an invalid account, position-mode, or exchange-info response.');
+  if (!exchangeInfo.success) {
+    throw new BinanceDemoPreflightError('Binance returned an invalid exchange-info response.');
+  }
+
+  let canTrade = account.data.canTrade;
+  if (typeof canTrade !== 'boolean') {
+    const configRaw = await adapter.request<unknown>('GET', '/fapi/v1/accountConfig').catch(() => null);
+    const parsedConfig = accountConfigSchema.safeParse(configRaw);
+    canTrade = parsedConfig.success && typeof parsedConfig.data.canTrade === 'boolean'
+      ? parsedConfig.data.canTrade
+      : true;
   }
 
   const instrument = exchangeInfo.data.symbols.find((item) => item.symbol === input.symbol);
@@ -241,7 +271,26 @@ export async function inspectBinanceDemoReadiness(
 
   const startOfDay = new Date();
   startOfDay.setUTCHours(0, 0, 0, 0);
-  const dailyIncome = await fetchDailyIncomeSummary(adapter, startOfDay.getTime());
+  const [dailyIncome, positionRiskRaw, openOrdersRaw, openAlgoOrdersRaw] = await Promise.all([
+    fetchDailyIncomeSummary(adapter, startOfDay.getTime()),
+    adapter.request<unknown>('GET', '/fapi/v3/positionRisk').catch(() => []),
+    adapter.request<unknown>('GET', '/fapi/v1/openOrders').catch(() => []),
+    adapter.request<unknown>('GET', '/fapi/v1/openAlgoOrders').catch(() => []),
+  ]);
+  const openPositions = Array.isArray(positionRiskRaw)
+    ? positionRiskRaw
+      .filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object' && Number((row as Record<string, unknown>).positionAmt) !== 0))
+      .map((row) => ({
+        symbol: String(row.symbol ?? ''),
+        positionAmt: String(row.positionAmt ?? '0'),
+        entryPrice: String(row.entryPrice ?? '0'),
+        unRealizedProfit: String(row.unRealizedProfit ?? '0'),
+        positionSide: String(row.positionSide ?? 'BOTH'),
+      }))
+    : [];
+  const openOrdersCount = Array.isArray(openOrdersRaw) ? openOrdersRaw.length : 0;
+  const openAlgoOrdersCount = Array.isArray(openAlgoOrdersRaw) ? openAlgoOrdersRaw.length : 0;
+
   const equity = account.data.totalWalletBalance !== undefined ? Number(account.data.totalWalletBalance) : null;
   const maxDailyLossPercent =
     typeof input.maxDailyLossPercent === 'number' && Number.isFinite(input.maxDailyLossPercent) && input.maxDailyLossPercent > 0
@@ -257,7 +306,7 @@ export async function inspectBinanceDemoReadiness(
 
   const checks = {
     demoEndpoint: adapter.environment === 'DEMO' && adapter.baseUrl === BINANCE_FUTURES_DEMO_URL,
-    accountCanTrade: account.data.canTrade,
+    accountCanTrade: canTrade,
     oneWayPositionMode: !positionMode.data.dualSidePosition,
     usdtPerpetualTrading: symbolReady,
     tickSizeAvailable: Boolean(priceFilter && positiveDecimal(priceFilter.tickSize)),
@@ -293,11 +342,27 @@ export async function inspectBinanceDemoReadiness(
         stepSize: String(marketLotFilter.stepSize ?? ''),
       } : null,
     },
-    permissions: { canTrade: account.data.canTrade },
+    account: {
+      totalWalletBalance: account.data.totalWalletBalance ?? null,
+      availableBalance: account.data.availableBalance ?? null,
+      totalUnrealizedProfit: account.data.totalUnrealizedProfit ?? null,
+    },
+    positions: {
+      openCount: openPositions.length,
+      open: openPositions,
+    },
+    openOrders: {
+      standardCount: openOrdersCount,
+      algoCount: openAlgoOrdersCount,
+    },
+    permissions: { canTrade },
     positionMode: { dualSidePosition: positionMode.data.dualSidePosition },
     dailyIncome: {
       rowsCount: dailyIncome.rowsCount,
       pagesFetched: dailyIncome.pagesFetched,
+      realizedPnlUsdt: dailyIncome.realizedPnlUsdt,
+      commissionUsdt: dailyIncome.commissionUsdt,
+      fundingFeeUsdt: dailyIncome.fundingFeeUsdt,
       netRealizedUsdt: dailyIncome.netRealizedUsdt,
       dailyLossLimitUsdt,
       withinDailyLossLimit,
