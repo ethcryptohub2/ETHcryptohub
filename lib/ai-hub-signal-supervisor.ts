@@ -8,7 +8,7 @@ import {
 } from './signal-quality-supervisor';
 
 const HUB_ORIGIN = 'https://smartexit-ai-hub.vercel.app';
-const MAX_BATCH_SIZE = 50;
+const MAX_BATCH_SIZE = 3;
 const MAX_EVIDENCE_AGE_MS = 15 * 60_000;
 
 type HighRiskSupervisorCandidate = ScalpingSetup & { lastCandleCloseAt: string };
