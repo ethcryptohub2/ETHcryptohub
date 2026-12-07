@@ -126,8 +126,8 @@ function qualityInput(
       !finite(candidate.ema.ema20) ||
       !finite(candidate.ema.ema50) ||
       !finite(candidate.ema.ema200) ||
-      !finite(candidate.supportResistance.support) ||
-      !finite(candidate.supportResistance.resistance) ||
+      (candidate.side === 'LONG' && (!finite(candidate.supportResistance.support) || candidate.supportResistance.support >= candidate.setup.entryPrice)) ||
+      (candidate.side === 'SHORT' && (!finite(candidate.supportResistance.resistance) || candidate.supportResistance.resistance <= candidate.setup.entryPrice)) ||
       !finite(candidate.price) ||
       candidate.price <= 0) return null;
 
@@ -135,6 +135,12 @@ function qualityInput(
   if (!Number.isFinite(generatedAtMs) ||
       now < generatedAtMs ||
       now - generatedAtMs > MAX_EVIDENCE_AGE_MS) return null;
+
+  const support = finite(candidate.supportResistance.support) ? candidate.supportResistance.support : null;
+  const resistance = finite(candidate.supportResistance.resistance) ? candidate.supportResistance.resistance : null;
+  const structureAligned = candidate.side === 'LONG'
+    ? support !== null && support < candidate.setup.entryPrice && (resistance === null || resistance > candidate.setup.entryPrice)
+    : resistance !== null && resistance > candidate.setup.entryPrice && (support === null || support < candidate.setup.entryPrice);
 
   return {
     scannerType: 'STANDARD',
@@ -155,8 +161,7 @@ function qualityInput(
     supertrend: candidate.supertrend.direction,
     emaDirection: candidate.ema.direction,
     btcRegime,
-    structureAligned: candidate.supportResistance.support < candidate.setup.entryPrice &&
-      candidate.supportResistance.resistance > candidate.setup.entryPrice,
+    structureAligned,
     rsi: candidate.indicators.rsi14,
     macdLine: candidate.indicators.macdLine,
     macdSignal: candidate.indicators.macdSignal,
