@@ -91,7 +91,8 @@ async function loadAdminDemoCredentials(adminId: number): Promise<{ apiKey: stri
   const res = await query<CredRow>(
     `SELECT api_key_ciphertext, secret_key_ciphertext, revoked_at, owner_confirmed_at
        FROM public.admin_demo_exchange_credentials
-      WHERE user_id = $1 AND provider = 'BINANCE' AND environment = 'DEMO'
+      WHERE admin_user_id = $1 AND admin_scope = 'ADMIN' AND provider = 'BINANCE'::public.admin_demo_provider
+      ORDER BY created_at DESC
       LIMIT 1`,
     [adminId],
   );
