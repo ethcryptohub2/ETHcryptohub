@@ -329,10 +329,17 @@ export async function insertSignal(
     supertrend: candidate.supertrend.direction,
     emaDirection: candidate.ema.direction,
     btcRegime: 'UNAVAILABLE',
-    structureAligned: Number.isFinite(candidate.supportResistance.support) &&
-      Number.isFinite(candidate.supportResistance.resistance) &&
-      Number(candidate.supportResistance.support) < candidate.setup.entryPrice &&
-      Number(candidate.supportResistance.resistance) > candidate.setup.entryPrice,
+    structureAligned: candidate.side === 'LONG'
+      ? Number.isFinite(candidate.supportResistance.support) &&
+        Number(candidate.supportResistance.support) < candidate.setup.entryPrice &&
+        (candidate.supportResistance.resistance === null ||
+          (Number.isFinite(candidate.supportResistance.resistance) &&
+            Number(candidate.supportResistance.resistance) > candidate.setup.entryPrice))
+      : Number.isFinite(candidate.supportResistance.resistance) &&
+        Number(candidate.supportResistance.resistance) > candidate.setup.entryPrice &&
+        (candidate.supportResistance.support === null ||
+          (Number.isFinite(candidate.supportResistance.support) &&
+            Number(candidate.supportResistance.support) < candidate.setup.entryPrice)),
     structureReversalConfirmed: candidate.structureReversalConfirmed,
     aiAdvisory,
     duplicate: false,

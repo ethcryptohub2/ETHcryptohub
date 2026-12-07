@@ -294,12 +294,19 @@ function isFiniteNumber(value: number | null | undefined): value is number {
 }
 
 function hasCompleteEvidence(input: SignalQualityInput, fresh: boolean): boolean {
+  const isLong = input.side === 'LONG';
+  const hasAnchorLevel = isLong
+    ? isFinitePositive(input.support) && input.support < input.entryPrice!
+    : isFinitePositive(input.resistance) && input.resistance > input.entryPrice!;
+  const opposingLevelValid = isLong
+    ? input.resistance === null || input.resistance === undefined ||
+      (isFinitePositive(input.resistance) && input.resistance > input.entryPrice!)
+    : input.support === null || input.support === undefined ||
+      (isFinitePositive(input.support) && input.support < input.entryPrice!);
   const standardStructureValid =
     isFinitePositive(input.entryPrice) &&
-    isFinitePositive(input.support) &&
-    input.support < input.entryPrice &&
-    isFinitePositive(input.resistance) &&
-    input.resistance > input.entryPrice;
+    hasAnchorLevel &&
+    opposingLevelValid;
 
   return fresh &&
     (input.supertrend === 'BULLISH' || input.supertrend === 'BEARISH') &&
@@ -453,11 +460,17 @@ export function evaluateSignalQuality(
     Number.isFinite(stopToAtr) && stopToAtr >= 1 - 1e-9 &&
     riskPercent >= 0.75 - 1e-9 && riskPercent <= maxRiskPercent + 1e-9;
 
+  const anchorLevel = isLong ? input.support : input.resistance;
   const opposingLevel = isLong ? input.resistance : input.support;
   let structureRoomOk = input.scannerType !== 'STANDARD' ||
-    (isLong
-      ? isFinitePositive(opposingLevel) && isFinitePositive(input.entryPrice) && opposingLevel > input.entryPrice
-      : isFinitePositive(opposingLevel) && isFinitePositive(input.entryPrice) && opposingLevel < input.entryPrice);
+    (isFinitePositive(input.entryPrice) &&
+      (isLong
+        ? isFinitePositive(anchorLevel) && anchorLevel < input.entryPrice &&
+          (opposingLevel === null || opposingLevel === undefined ||
+            (isFinitePositive(opposingLevel) && opposingLevel > input.entryPrice))
+        : isFinitePositive(anchorLevel) && anchorLevel > input.entryPrice &&
+          (opposingLevel === null || opposingLevel === undefined ||
+            (isFinitePositive(opposingLevel) && opposingLevel < input.entryPrice))));
   if (isFinitePositive(input.entryPrice) && risk > 0) {
     const firstTarget = isFinitePositive(input.tp1)
       ? input.tp1

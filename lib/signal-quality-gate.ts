@@ -258,7 +258,12 @@ export async function evaluateSharedSignalApproval(
       )
     : { rows: [{ approved: 0 }] };
   const duplicateResult = await client.query(
-    'SELECT 1 FROM public.market_signals WHERE signal_key = $1 UNION ALL SELECT 1 FROM public.signal_quality_decisions WHERE signal_key = $1 LIMIT 1',
+    `SELECT 1 FROM public.market_signals WHERE signal_key = $1
+     UNION ALL
+     SELECT 1 FROM public.signal_quality_decisions
+      WHERE signal_key = $1
+        AND (signal_id IS NOT NULL OR deterministic_approved = TRUE)
+     LIMIT 1`,
     [input.signalKey],
   );
   const duplicateSignal = input.duplicate || Boolean(duplicateResult.rowCount);

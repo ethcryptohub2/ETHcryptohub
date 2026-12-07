@@ -166,13 +166,13 @@ function scoreSetup(input: {
   const adxAligned = adx >= 18;
   const factors = [breakout, candleConfirmed, emaAligned, momentumAligned, valueAligned, trendAligned, btcAligned, volumeAligned, adxAligned];
   const score = Math.round(factors.filter(Boolean).length / factors.length * 100);
-  if (!breakout || !candleConfirmed || !emaAligned || !momentumAligned || !valueAligned || !trendAligned || !volumeAligned) return null;
+  if (!breakout || !candleConfirmed || !emaAligned || !momentumAligned || !valueAligned || !trendAligned || !volumeAligned || !adxAligned) return null;
   const minRisk = input.price * 0.0075; // minimum 0.75% stop distance to prevent market noise stops
   const risk = Math.max(atr * 1.5, minRisk);
   const stop = input.side === 'LONG' ? input.price - risk : input.price + risk;
   const tp1 = input.side === 'LONG' ? input.price + risk : input.price - risk;
   const tp2 = input.side === 'LONG' ? input.price + risk * 1.5 : input.price - risk * 1.5;
-  const tp3 = input.side === 'LONG' ? input.price + risk * 2.5 : input.price - risk * 2.5;
+  const tp3 = input.side === 'LONG' ? input.price + risk * 3 : input.price - risk * 3;
   return {
     score,
     atr,
