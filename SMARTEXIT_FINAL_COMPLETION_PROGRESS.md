@@ -84,3 +84,24 @@ Supervisor: Principal Software Architect & Multi-Agent Release Manager
 - **Flash Messaging, Square & Fresh Cycle**:
   - Flash Messaging & Square acceptance: `53/53` tests pass; confirmed Staging `PUBLISHED` expired-subscription announcement (`id=1`) is a real admin-created offer (`0` receipts).
   - Fresh Cycle readiness: `canActivate: false` blocked by `#1405` `PROTECTION_FAILED` (`9/9` tests pass).
+
+## 2026-12-07 (Final) — `#259 USDCUSDT` Authorized Demo Closure, Fee-Aware Strategy Audit & E2E Fix
+
+- **Authorized `#259 USDCUSDT` Demo Closure — PASS (`2026-12-07T14:46:57Z`)**:
+  - Executed via strictly-scoped `POST /api/admin/demo/providers/BINANCE/approved-close` (`BINANCE DEMO`, `reduceOnly: true`, `MARKET BUY 99`).
+  - Exchange fill (`orderId: 192208460`, `clientOrderId: ac259_92ec342ff1f4`, `status: FILLED`, `avgPrice: 1.0003058`, `cumQuote: 99.0302730`): `filledQty: 99`, `realizedPnl: +0.008634 USDT`, `commission: 0.0396121 USDT`, `netRealizedPnlDelta: -0.0309781 USDT`.
+  - Post-close position: `0` (`USDCUSDT` removed from `activePositions`). `STOP_MARKET` and `TAKE_PROFIT_MARKET` auto-cancelled on close; **1 residual `TRAILING_STOP_MARKET` order** (`algoId: 1000000305985194`, `BUY 99.0`, `triggerPrice: 1.0105103`) remains on `USDCUSDT` for separate cancellation approval.
+  - New closure reconciliation preview prepared (`#259` `PROTECTED` -> `CLOSED` / `RECONCILED`) without reopening the completed `969`-record batch.
+- **`#1405 BULLAUSDT` & 4 Orphan Orders — UNTOUCHED (Read-Only Verified `2026-12-07T14:46:57.813Z`)**:
+  - `#1405 BULLAUSDT`: `SHORT -1930`, `entryPrice: 0.0518415699482`, `markPrice: 0.00602000`, `unRealizedProfit: +88.43561080 USDT`, `0` openOrders, `0` openAlgoOrders (`PROTECTION_FAILED` circuit-breaker active; operational blocker).
+  - 4 orphan `TRAILING_STOP_MARKET` SELL orders untouched: `AKEUSDT` (`1000000310436566`), `SOPHUSDT` (`1000000310110784`), `IOSTUSDT` (`1000000310108873`), `HOTUSDT` (`1000000309746276`).
+  - All 10 temporary Render approval variables deleted (`204`).
+- **Independent AI Hub (`C:\Users\91797\SmartExit-AI-Hub`)**:
+  - Slot-budget fix verified (`tsc` clean, `38/38` Vitest passed), committed & pushed to `ethcryptohub/smartexit-ai-hub` `main` (`9f3e63d3f7c3e9587afe10a9bacc97d7620762fb`), `/api/v1/health` -> `200 ok`.
+  - Direct `vercel --prod` deploy & live Gemini testing on `opgeftbicreahetfkpxi` **BLOCKED** (local CLI authenticated as `ethcryptohub2`, not `ethcryptohub-8577s-projects`); **$0.00 USD spent**, paid usage remains OFF, Groq preserved.
+- **Fee-Aware Signal Accuracy (`10,507` signals / `1,118` verified trades) — INSUFFICIENT EVIDENCE (`liveTradingAuthorized: false`)**:
+  - Fixed `91.9%` `MISSED` tracker mismatch in `lib/signal-lifecycle.ts` (`persistCandleTransitions` confirms `trade_executions` under `FOR UPDATE`), added fee-positive `TP1` + chase guards in `lib/signal-quality-supervisor.ts`, and synced `HIGH_RISK` parity in `lib/backtesting-qualification.ts` (`40/40` tests pass).
+  - Commission root cause: `253` `HIGH_COMM` trades (`22%`) generated `$300.1650` (`78.7%` of `$381.28` commissions), while `895` `NORMAL_COMM` trades had `-$6.1283` gross PnL. `HIGH_RISK` stateful OOS (`9` trades: PF `1.115`, net `+$0.58`), `STANDARD` OOS (`0` trades), untouched holdout (`0` trades).
+- **Security & E2E**:
+  - `112/112` public tables RLS-enabled (`signal_quality_decisions` `force_rls: true`); `scripts/reencrypt-credentials-dry-run.mjs` created; manual `GMAIL_APP_PASSWORD` rotation documented for `dec88fb1`.
+  - Fixed Test 11 intermittent `about:blank` reload in `e2e/auth.spec.ts` (`page.goto('/dashboard')`); `70/70` integrated unit tests pass.

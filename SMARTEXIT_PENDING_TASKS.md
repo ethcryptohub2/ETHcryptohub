@@ -282,3 +282,15 @@
 3. **Independent AI Hub Live Deployment & Gemini Budget Test**: Link/deploy `C:\Users\91797\SmartExit-AI-Hub` to Vercel `smartexit-ai-hub` and provide Supabase/admin access (`opgeftbicreahetfkpxi`) + scoped `seh_...` key to run the `$0.50`/provider (`$1.00` total) Primary/Secondary inference & failover tests.
 4. **Optional Security Hygiene**: Rotate `GMAIL_APP_PASSWORD` if unchanged since `dec88fb1` (Nov 8, 2026); sync Staging `AI_PROVIDER_ENCRYPTION_KEY` & `BINANCE_CREDENTIALS_KEY` into local `.env.staging.local` only when needed.
 5. **Live Trading**: Keep `liveTradingAuthorized: false` and automatic Demo entries OFF until `#1405` is resolved and forward Shadow Mode accumulates sufficient positive OOS/holdout evidence.
+
+---
+
+## 2026-12-07 (Final) — Remaining Owner Decisions
+
+1. **`#1405 BULLAUSDT` & 5 Residual/Orphan Orders (Binance Demo)**:
+   - Approve `#1405 BULLAUSDT` SL or closure (`+88.44 USDT` uPnL at mark `0.00602000`, `0` protection orders).
+   - Approve cancellation of the 4 flat-symbol orphan `TRAILING_STOP_MARKET` orders (`AKEUSDT` `1000000310436566`, `SOPHUSDT` `1000000310110784`, `IOSTUSDT` `1000000310108873`, `HOTUSDT` `1000000309746276`) plus the **1 residual `USDCUSDT` `TRAILING_STOP_MARKET` order** (`1000000305985194`) left after `#259` closed.
+   - Apply the single `#259` DB reconciliation update (`PROTECTED -> CLOSED / RECONCILED`, net delta `-0.0309781 USDT`).
+2. **Fresh Trading Cycle Activation**: Blocked (`canActivate: false`) until `#1405` is resolved; then submit `START FRESH DEMO CYCLE`.
+3. **Independent AI Hub (`ethcryptohub-8577s-projects` / `smartexit-ai-hub` / `opgeftbicreahetfkpxi`)**: Authenticate Vercel/Supabase under the `ethcryptohub` account to deploy `9f3e63d3` and run the `$0.50`/`$0.50`/`$1.00` Gemini Primary/Secondary/failover tests.
+4. **Gmail App Password Hygiene**: Rotate `GMAIL_APP_PASSWORD` in Google (`ethcryptohub@gmail.com`) and Render Staging if unchanged since `dec88fb1`.
