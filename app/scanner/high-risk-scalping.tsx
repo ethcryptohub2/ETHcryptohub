@@ -245,10 +245,28 @@ export function HighRiskScalping({
       <div className="scanner-signal-header">
         <div><p className="mono">HIGH RISK · {signal.timeframe}</p><h3>{signal.symbol} · {signal.side}</h3></div>
         <div className="scanner-card-meta">
-          <div className="scanner-card-score"><span>STATUS · {status}</span><small>Generated {new Date(signal.generatedAt).toLocaleString()}{age && ` · ${age}`}</small></div>
-          <strong className="scanner-signal-badge">{signal.score}/100</strong>
+          <div className="scanner-card-score">
+            <span>
+              {signal.qualityDecision && signal.qualityDecision.decisionStatus !== 'APPROVE'
+                ? `SCANNER ${status} · ${signal.qualityDecision.shadowMode ? 'SHADOW' : 'GATE'}: ${signal.qualityDecision.decisionStatus}`
+                : `STATUS · ${status}`}
+            </span>
+            <small>Generated {new Date(signal.generatedAt).toLocaleString()}{age && ` · ${age}`}</small>
+          </div>
+          <strong className="scanner-signal-badge">Scanner {signal.score}/100</strong>
+          {signal.qualityDecision && (
+            <strong className="scanner-signal-badge">
+              Gate {signal.qualityDecision.qualityScore}/100 · {signal.qualityDecision.decisionStatus}
+            </strong>
+          )}
         </div>
       </div>
+      {signal.qualityDecision && (
+        <p className="muted">
+          Quality Gate: {signal.qualityDecision.decisionStatus} ({signal.qualityDecision.qualityScore}/100) · AI: {signal.qualityDecision.aiVerdict ?? signal.qualityDecision.aiStatus ?? 'SKIPPED'}
+          {signal.qualityDecision.reasons.length > 0 ? ` · ${signal.qualityDecision.reasons.join(', ')}` : ''}
+        </p>
+      )}
       <p className="error">HIGH RISK · Informational research only. No orders are placed; a score does not guarantee results.</p>
       <div className="scanner-price-grid">
         <div className="scanner-price-cell"><span>Last recorded market price</span><strong>{formatPrice(signal.lastPrice)}</strong></div>

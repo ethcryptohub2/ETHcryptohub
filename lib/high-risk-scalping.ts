@@ -605,43 +605,70 @@ export async function listHighRiskScalpingSignals(userId: number) {
     initial_stop: string; tp1: string; tp2: string; tp3: string | null; last_price: string; candle_open_at: string;
     generated_at: string; entry_expires_at: string; expires_at: string; lifecycle_status: StoredScalpingSignal['lifecycleStatus'];
     setup_context: ScalpingSetup['context']; user_state: 'ENTERED' | 'CLOSED' | null;
+    quality_score: number | null; decision_status: string | null; deterministic_approved: boolean | null;
+    shadow_mode: boolean | null; quality_reasons: unknown; ai_advisory: unknown;
   }>(
     `SELECT s.id::text, s.signal_key, s.legacy_scalping_signal_id::text, s.symbol,
             s.timeframe, s.side, s.setup_score, s.entry_price::text, s.entry_zone_low::text,
             s.entry_zone_high::text, s.initial_stop::text, s.tp1::text, s.tp2::text, s.tp3::text,
             s.latest_price::text AS last_price, s.candle_open_at,
             s.generated_at, s.entry_expires_at, s.expires_at, s.status AS lifecycle_status,
-            s.research_snapshot AS setup_context, e.status AS user_state
+            s.research_snapshot AS setup_context, e.status AS user_state,
+            qd.quality_score, qd.decision_status, qd.deterministic_approved,
+            qd.shadow_mode, qd.reasons AS quality_reasons, qd.ai_advisory
        FROM public.market_signals s
        LEFT JOIN public.signal_user_entries e ON e.signal_id = s.id AND e.user_id = $1
+       LEFT JOIN LATERAL (
+         SELECT quality_score, decision_status, deterministic_approved, shadow_mode, reasons, ai_advisory
+           FROM public.signal_quality_decisions qd
+          WHERE qd.signal_id = s.id OR qd.signal_key = s.signal_key
+          ORDER BY qd.id DESC
+          LIMIT 1
+       ) qd ON TRUE
       WHERE s.scanner_type = 'HIGH_RISK'
         AND (e.status IS NOT NULL OR public.signal_quality_allows(s.id))
       ORDER BY s.generated_at DESC, s.id DESC LIMIT 200`,
     [userId],
   );
-  const signals = result.rows.map((row): StoredScalpingSignal => ({
-    id: row.id,
-    signalKey: row.signal_key,
-    symbol: row.symbol,
-    timeframe: row.timeframe,
-    side: row.side,
-    score: row.setup_score,
-    entryPrice: Number(row.entry_price),
-    entryZoneLow: Number(row.entry_zone_low),
-    entryZoneHigh: Number(row.entry_zone_high),
-    stop: Number(row.initial_stop),
-    tp1: Number(row.tp1),
-    tp2: Number(row.tp2),
-    tp3: row.tp3 == null ? null : Number(row.tp3),
-    lastPrice: Number(row.last_price),
-    candleOpenAt: row.candle_open_at,
-    generatedAt: row.generated_at,
-    entryExpiresAt: row.entry_expires_at,
-    expiresAt: row.expires_at,
-    lifecycleStatus: row.lifecycle_status,
-    context: row.setup_context,
-    userState: row.user_state,
-  }));
+  const signals = result.rows.map((row): StoredScalpingSignal => {
+    const advisory = row.ai_advisory && typeof row.ai_advisory === 'object'
+      ? row.ai_advisory as Record<string, unknown>
+      : null;
+    return {
+      id: row.id,
+      signalKey: row.signal_key,
+      symbol: row.symbol,
+      timeframe: row.timeframe,
+      side: row.side,
+      score: row.setup_score,
+      entryPrice: Number(row.entry_price),
+      entryZoneLow: Number(row.entry_zone_low),
+      entryZoneHigh: Number(row.entry_zone_high),
+      stop: Number(row.initial_stop),
+      tp1: Number(row.tp1),
+      tp2: Number(row.tp2),
+      tp3: row.tp3 == null ? null : Number(row.tp3),
+      lastPrice: Number(row.last_price),
+      candleOpenAt: row.candle_open_at,
+      generatedAt: row.generated_at,
+      entryExpiresAt: row.entry_expires_at,
+      expiresAt: row.expires_at,
+      lifecycleStatus: row.lifecycle_status,
+      context: row.setup_context,
+      userState: row.user_state,
+      qualityDecision: row.decision_status
+        ? {
+            qualityScore: Number(row.quality_score ?? 0),
+            decisionStatus: row.decision_status,
+            deterministicApproved: Boolean(row.deterministic_approved),
+            shadowMode: Boolean(row.shadow_mode),
+            reasons: Array.isArray(row.quality_reasons) ? row.quality_reasons.map((r) => String(r)) : [],
+            aiStatus: typeof advisory?.status === 'string' ? advisory.status : null,
+            aiVerdict: typeof advisory?.verdict === 'string' ? advisory.verdict : null,
+          }
+        : null,
+    };
+  });
   const now = Date.now();
   const active = (signal: StoredScalpingSignal) =>
     settings.enabled && settings.enabledTimeframes.includes(signal.timeframe) && highRiskEntryWindowOpen(signal, now);

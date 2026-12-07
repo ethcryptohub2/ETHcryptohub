@@ -337,6 +337,8 @@ export async function evaluateSharedSignalApproval(
        decision_status=EXCLUDED.decision_status, risk_flags=EXCLUDED.risk_flags,
        reasons=EXCLUDED.reasons, components=EXCLUDED.components, ai_advisory=EXCLUDED.ai_advisory,
        input_snapshot=EXCLUDED.input_snapshot
+     WHERE public.signal_quality_decisions.signal_id IS NULL
+       AND public.signal_quality_decisions.deterministic_approved = FALSE
      RETURNING id::text`,
     [input.signalKey, input.scannerType, input.symbol, input.side, input.timeframe, qualityDecision.score,
       qualityDecision.riskReward, deterministicApproved, effectiveApproved, shadowMode, status,
@@ -344,7 +346,14 @@ export async function evaluateSharedSignalApproval(
       JSON.stringify({ ...qualityDecision.components, symbolGuardian: guardian.allowed ? 1 : 0 }),
       JSON.stringify(advisory), inputSnapshot],
   );
-  const savedId = saved.rows[0]?.id;
+  let savedId = saved.rows[0]?.id;
+  if (!savedId) {
+    const existing = await client.query<{ id: string }>(
+      `SELECT id::text FROM public.signal_quality_decisions WHERE signal_key = $1 LIMIT 1`,
+      [input.signalKey],
+    );
+    savedId = existing.rows[0]?.id;
+  }
   if (!savedId) throw new Error('Signal quality decision could not be persisted.');
   const eventKey = createHash('sha256').update(JSON.stringify({
     signalKey: input.signalKey,

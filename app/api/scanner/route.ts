@@ -12,6 +12,7 @@ import {
   signalKeyForCandidate,
 } from '../../../lib/notifications';
 import { getSavedScannerUniverse } from '../../../lib/scanner-coins';
+import { query } from '../../../lib/db';
 import { requirePremiumUser, SubscriptionError } from '../../../lib/subscriptions';
 import { z } from 'zod';
 
@@ -109,13 +110,39 @@ export async function GET(request: NextRequest) {
     const candidates: MarketScannerCandidate[] = coverage === 'eligible' ? [] : universe.rows.flatMap(({ candidate, savedScanAt }) =>
       candidate && savedScanAt ? [savedScannerCandidate(candidate, savedScanAt, configuration.maxAgeSeconds, now)] : []);
     let signalMap: Record<string, Awaited<ReturnType<typeof getPersistedSignalMetadata>>[string] | null> = {};
+    let qualityDecisionMap: Record<string, {
+      qualityScore: number;
+      decisionStatus: string;
+      deterministicApproved: boolean;
+      effectiveApproved: boolean;
+      shadowMode: boolean;
+      reasons: string[];
+      aiStatus: string | null;
+      aiVerdict: string | null;
+    } | null> = {};
     let lifecycleUnavailable = false;
     let qualificationUnavailable = false;
     const ready = candidates.filter((candidate) => candidate.status === 'READY' && candidate.side !== 'WAIT' && candidate.lastCandleCloseAt);
     if (ready.length) {
-      const [configurationResult, metadataResult] = await Promise.allSettled([
+      const readyKeys = ready.map(signalKeyForCandidate);
+      const [configurationResult, metadataResult, qualityResult] = await Promise.allSettled([
         getNotificationSystemSettings(),
         getPersistedSignalMetadata(ready),
+        query<{
+          signal_key: string;
+          quality_score: number;
+          decision_status: string;
+          deterministic_approved: boolean;
+          effective_approved: boolean;
+          shadow_mode: boolean;
+          reasons: unknown;
+          ai_advisory: unknown;
+        }>(
+          `SELECT signal_key, quality_score, decision_status, deterministic_approved, effective_approved, shadow_mode, reasons, ai_advisory
+           FROM public.signal_quality_decisions
+           WHERE signal_key = ANY($1::text[])`,
+          [readyKeys],
+        ),
       ]);
       if (configurationResult.status === 'fulfilled') settings = configurationResult.value;
       else qualificationUnavailable = true;
@@ -124,6 +151,29 @@ export async function GET(request: NextRequest) {
         signalMap = Object.fromEntries(ready.map((candidate) =>
           [candidate.symbol, metadataResult.value[signalKeyForCandidate(candidate)] ?? null],
         ));
+      }
+      if (qualityResult.status === 'fulfilled') {
+        const byKey = new Map(qualityResult.value.rows.map((row) => [row.signal_key, row]));
+        qualityDecisionMap = Object.fromEntries(ready.map((candidate) => {
+          const row = byKey.get(signalKeyForCandidate(candidate));
+          if (!row) return [candidate.symbol, null];
+          const advisory = row.ai_advisory && typeof row.ai_advisory === 'object'
+            ? row.ai_advisory as Record<string, unknown>
+            : null;
+          return [
+            candidate.symbol,
+            {
+              qualityScore: Number(row.quality_score ?? 0),
+              decisionStatus: String(row.decision_status ?? 'WAIT'),
+              deterministicApproved: Boolean(row.deterministic_approved),
+              effectiveApproved: Boolean(row.effective_approved),
+              shadowMode: Boolean(row.shadow_mode),
+              reasons: Array.isArray(row.reasons) ? row.reasons.map((r) => String(r)) : [],
+              aiStatus: typeof advisory?.status === 'string' ? advisory.status : null,
+              aiVerdict: typeof advisory?.verdict === 'string' ? advisory.verdict : null,
+            },
+          ];
+        }));
       }
       if (lifecycleUnavailable) notificationWarning = 'Signal validity could not be verified. Saved prices may be shown while setup levels are withheld.';
       else if (qualificationUnavailable) notificationWarning = 'Signal qualification settings could not be checked. Saved prices may be shown while setup levels are withheld.';
@@ -205,7 +255,7 @@ export async function GET(request: NextRequest) {
         reason: isGlobalCooldown ? 'Market data temporarily unavailable. Automatic recovery in progress.' : null,
       },
       v2State,
-      signalMetadata: { signals: signalMap, serverNow: new Date(serverNow).toISOString() },
+      signalMetadata: { signals: signalMap, qualityDecisions: qualityDecisionMap, serverNow: new Date(serverNow).toISOString() },
       ...(notificationWarning ? { notificationWarning } : {}),
     }, { headers: noStore });
   } catch (error) {

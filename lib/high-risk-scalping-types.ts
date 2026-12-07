@@ -56,4 +56,13 @@ export interface StoredScalpingSignal extends ScalpingSetup {
   lifecycleStatus: 'ACTIVE' | 'MISSED' | 'EXPIRED' | 'INVALIDATED' | 'ENTRY_INVALIDATED' | 'COMPLETED' |
     'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'STOP_LOSS_HIT' | 'AMBIGUOUS';
   userState: 'ENTERED' | 'CLOSED' | null;
+  qualityDecision?: {
+    qualityScore: number;
+    decisionStatus: string;
+    deterministicApproved: boolean;
+    shadowMode: boolean;
+    reasons: string[];
+    aiStatus: string | null;
+    aiVerdict: string | null;
+  } | null;
 }

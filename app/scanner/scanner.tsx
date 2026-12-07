@@ -49,11 +49,23 @@ type ScannerV2StateView = {
   cacheEntries: number;
 };
 
+type SignalQualitySummary = {
+  qualityScore: number;
+  decisionStatus: string;
+  deterministicApproved: boolean;
+  effectiveApproved: boolean;
+  shadowMode: boolean;
+  reasons: string[];
+  aiStatus: string | null;
+  aiVerdict: string | null;
+};
+
 type SignalMetadata = {
   signals: Record<string, {
     id: string; generatedAt: string; expiresAt: string; status: string;
     entryZone: { low: number; high: number } | null;
   } | null>;
+  qualityDecisions?: Record<string, SignalQualitySummary | null>;
   serverNow: string;
 };
 type SignalClock = { serverNow: string; receivedAt: number };
@@ -1291,16 +1303,35 @@ function StandardSignals({
 
                         {/* 4. Signal Score */}
                         <td>
-                          <span
-                            className="mono"
-                            style={{
-                              fontWeight: 700,
-                              fontSize: 13,
-                              color: (item.score?.value ?? 0) >= 70 ? '#10b981' : (item.score?.value ?? 0) >= 60 ? '#f59e0b' : 'var(--text-muted)',
-                            }}
-                          >
-                            {item.score?.value ?? '—'}<small style={{ fontSize: 10 }}>/100</small>
-                          </span>
+                          {(() => {
+                            const quality = signalMetadata?.qualityDecisions?.[item.symbol] ?? null;
+                            return (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                <span
+                                  className="mono"
+                                  style={{
+                                    fontWeight: 700,
+                                    fontSize: 13,
+                                    color: (item.score?.value ?? 0) >= 70 ? '#10b981' : (item.score?.value ?? 0) >= 60 ? '#f59e0b' : 'var(--text-muted)',
+                                  }}
+                                >
+                                  {item.score?.value ?? '—'}<small style={{ fontSize: 10 }}>/100</small>
+                                </span>
+                                {quality && (
+                                  <small className="mono" style={{
+                                    fontSize: 10,
+                                    color: quality.decisionStatus === 'APPROVE'
+                                      ? '#10b981'
+                                      : quality.decisionStatus === 'WAIT'
+                                        ? '#f59e0b'
+                                        : '#f87171',
+                                  }}>
+                                    Gate {quality.qualityScore}/100
+                                  </small>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         {/* 5. Entry Price */}
@@ -1321,9 +1352,34 @@ function StandardSignals({
 
                         {/* 6. Signal Status */}
                         <td>
-                          <span className={`table-badge ${isReady ? 'table-badge-ready' : 'table-badge-wait'}`}>
-                            {isReady ? '⚡ ENTRY READY' : item.status === 'STALE' ? 'STALE' : 'AWAITING ENTRY'}
-                          </span>
+                          {(() => {
+                            const quality = signalMetadata?.qualityDecisions?.[item.symbol] ?? null;
+                            if (isReady && quality && quality.decisionStatus !== 'APPROVE') {
+                              return (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                                  <span className="table-badge table-badge-wait">
+                                    {quality.shadowMode ? `SHADOW: ${quality.decisionStatus}` : `GATE: ${quality.decisionStatus}`}
+                                  </span>
+                                  <small className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                                    AI: {quality.aiVerdict ?? quality.aiStatus ?? 'SKIPPED'}
+                                    {quality.reasons[0] ? ` · ${quality.reasons[0]}` : ''}
+                                  </small>
+                                </div>
+                              );
+                            }
+                            return (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                                <span className={`table-badge ${isReady ? 'table-badge-ready' : 'table-badge-wait'}`}>
+                                  {isReady ? '⚡ ENTRY READY' : item.status === 'STALE' ? 'STALE' : 'AWAITING ENTRY'}
+                                </span>
+                                {isReady && quality && (
+                                  <small className="mono" style={{ fontSize: 10, color: '#10b981' }}>
+                                    GATE: APPROVE · AI: {quality.aiVerdict ?? quality.aiStatus ?? '—'}
+                                  </small>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         {/* 7. Auto-Execution Status */}

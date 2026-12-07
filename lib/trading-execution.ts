@@ -501,6 +501,72 @@ function filterValue(info: SymbolInfo, type: string, key: string): string | unde
   return info.filters.find((filter) => filter.filterType === type)?.[key];
 }
 
+const INCOME_ENTRY_SCHEMA = z.object({
+  incomeType: z.string(),
+  income: z.string().regex(/^-?\d+(?:\.\d+)?$/),
+  time: z.number().optional(),
+  tranId: z.union([z.number(), z.string()]).optional(),
+  symbol: z.string().optional(),
+  asset: z.string().optional(),
+});
+
+const MAX_INCOME_PAGES = 10;
+const INCOME_PAGE_LIMIT = 1000;
+
+export async function fetchDailyIncomeNetRealized(
+  requestFn: (method: 'GET', path: string, params: Record<string, string>) => Promise<unknown>,
+  startOfDayMs: number,
+): Promise<number> {
+  const seenKeys = new Set<string>();
+  const allEntries: Array<z.infer<typeof INCOME_ENTRY_SCHEMA>> = [];
+  let cursor = startOfDayMs;
+  let hasMore = true;
+
+  for (let page = 0; page < MAX_INCOME_PAGES && hasMore; page += 1) {
+    const incomeRaw: unknown = await requestFn('GET', '/fapi/v1/income', {
+      startTime: String(cursor),
+      limit: String(INCOME_PAGE_LIMIT),
+    });
+    const parsed = z.array(INCOME_ENTRY_SCHEMA).safeParse(incomeRaw);
+    if (!parsed.success) {
+      throw new BinanceFuturesError('Binance daily income history is incomplete; execution is blocked until the daily-loss limit can be verified.', 503);
+    }
+
+    let maxTime = cursor - 1;
+    for (let idx = 0; idx < parsed.data.length; idx += 1) {
+      const entry = parsed.data[idx];
+      if (typeof entry.time === 'number' && entry.time > maxTime) {
+        maxTime = entry.time;
+      }
+      const dedupeKey = entry.tranId != null
+        ? `tran:${String(entry.tranId)}`
+        : `${entry.time ?? 'na'}:${entry.incomeType}:${entry.income}:${entry.symbol ?? ''}:${entry.asset ?? ''}:${page}:${idx}`;
+      if (!seenKeys.has(dedupeKey)) {
+        seenKeys.add(dedupeKey);
+        allEntries.push(entry);
+      }
+    }
+
+    if (parsed.data.length < INCOME_PAGE_LIMIT) {
+      hasMore = false;
+      break;
+    }
+
+    if (maxTime < cursor) {
+      throw new BinanceFuturesError('Binance daily income history is incomplete; execution is blocked until the daily-loss limit can be verified.', 503);
+    }
+    cursor = maxTime + 1;
+  }
+
+  if (hasMore) {
+    throw new BinanceFuturesError('Binance daily income history is incomplete; execution is blocked until the daily-loss limit can be verified.', 503);
+  }
+
+  return allEntries
+    .filter((entry) => ['REALIZED_PNL', 'COMMISSION', 'FUNDING_FEE'].includes(entry.incomeType))
+    .reduce((total, entry) => total + Number(entry.income), 0);
+}
+
 async function assertStrategyRiskLimits(
   adapter: BinanceAdapter,
   profile: StrategyProfile,
@@ -526,20 +592,10 @@ async function assertStrategyRiskLimits(
 
   const startOfDay = new Date();
   startOfDay.setUTCHours(0, 0, 0, 0);
-  const incomeRaw: unknown = await adapter.request('GET', '/fapi/v1/income', {
-    startTime: String(startOfDay.getTime()),
-    limit: '1000',
-  });
-  const income = z.array(z.object({
-    incomeType: z.string(),
-    income: z.string().regex(/^-?\d+(?:\.\d+)?$/),
-  })).safeParse(incomeRaw);
-  if (!income.success || income.data.length >= 1000) {
-    throw new BinanceFuturesError('Binance daily income history is incomplete; execution is blocked until the daily-loss limit can be verified.', 503);
-  }
-  const netRealized = income.data
-    .filter((entry) => ['REALIZED_PNL', 'COMMISSION', 'FUNDING_FEE'].includes(entry.incomeType))
-    .reduce((total, entry) => total + Number(entry.income), 0);
+  const netRealized = await fetchDailyIncomeNetRealized(
+    (method, path, params) => adapter.request(method, path, params),
+    startOfDay.getTime(),
+  );
   const dailyLossLimit = equity * Number(profile.max_daily_loss_percent) / 100;
   if (!Number.isFinite(netRealized) || netRealized <= -dailyLossLimit) {
     throw new BinanceFuturesError('The strategy maximum daily loss has been reached.', 409);
