@@ -27,6 +27,7 @@ type NotificationItem = {
   decision_quality_score?: number | null;
   decision_risk_reward?: string | null;
   quality_decision_status?: string | null;
+  quality_reasons?: string[] | null;
   ai_advisory?: { source?: string; status?: string; decision?: string } | null;
   generated_at: string;
   expires_at: string;
@@ -46,10 +47,19 @@ function formatRr(item: NotificationItem) {
 }
 
 function aiBadge(item: NotificationItem) {
+  const gate = item.quality_decision_status ?? 'PENDING';
   const ai = item.ai_advisory;
-  if (ai?.source === 'AI_HUB' && ai.decision) return `AI_HUB:${ai.decision}`;
-  if (ai?.decision) return ai.decision;
-  return ai?.status ?? item.quality_decision_status ?? 'VERIFIED';
+  const aiPart = ai?.source === 'AI_HUB' && ai.decision
+    ? `AI_HUB:${ai.decision}`
+    : ai?.decision
+      ? `AI:${ai.decision}`
+      : ai?.status === 'ADVISORY_ATTACHED'
+        ? 'GROQ_ADVISORY'
+        : ai?.status ?? 'AI_PENDING';
+  const reasonPart = Array.isArray(item.quality_reasons) && item.quality_reasons.length > 0
+    ? ` (${item.quality_reasons[0]})`
+    : '';
+  return `${gate} · ${aiPart}${reasonPart}`;
 }
 
 type ClientPreferences = {

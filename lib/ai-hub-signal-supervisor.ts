@@ -77,6 +77,10 @@ export function isAiHubPaidUsageAuthorized(env: NodeJS.ProcessEnv = process.env)
     Number.isFinite(budget) && budget > 0;
 }
 
+export function isAiHubSupervisorCallAuthorized(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isAiHubPaidUsageAuthorized(env) || env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true';
+}
+
 export function getAiHubSignalId(candidate: MarketScannerCandidate): string | null {
   const timestamp = Date.parse(candidate.lastCandleCloseAt ?? '');
   if (!Number.isFinite(timestamp) ||
@@ -275,7 +279,7 @@ async function requestPreparedSupervisorAdvisories(
   if (!isAiHubSignalSupervisorRequested(env)) return null;
 
   const decisions = new Map<string, AiHubSignalAdvisory>();
-  if (!isAiHubPaidUsageAuthorized(env)) {
+  if (!isAiHubSupervisorCallAuthorized(env)) {
     for (const candidate of candidates) {
       decisions.set(candidate.id, waitAdvisory('PAID_USAGE_NOT_AUTHORIZED'));
     }

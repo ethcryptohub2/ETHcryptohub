@@ -66,6 +66,7 @@ export async function listSignalHistory(filters: SignalHistoryFilters) {
             d.quality_score AS decision_quality_score,
             d.risk_reward::TEXT AS decision_risk_reward,
             d.decision_status AS quality_decision_status,
+            d.reasons AS quality_reasons,
             d.ai_advisory AS ai_advisory,
             sq.square_status,
             sq.square_error_reason,
@@ -81,7 +82,7 @@ export async function listSignalHistory(filters: SignalHistoryFilters) {
             ) AS first_target_hit_at
        FROM public.market_signals s
        LEFT JOIN LATERAL (
-         SELECT quality_score, risk_reward, decision_status, ai_advisory
+         SELECT quality_score, risk_reward, decision_status, reasons, ai_advisory
            FROM public.signal_quality_decisions qd
           WHERE qd.signal_id = s.id OR qd.signal_key = s.signal_key
           ORDER BY qd.id DESC

@@ -18,8 +18,10 @@ type SignalRow = {
   decision_quality_score?: number | null;
   decision_risk_reward?: string | null;
   quality_decision_status?: string | null;
+  quality_reasons?: string[] | null;
   ai_advisory?: { source?: string; status?: string; decision?: string; reason?: string } | null;
   square_status?: string | null;
+  square_error_reason?: string | null;
   generated_at: string;
   status: string;
 };
@@ -42,11 +44,21 @@ function fmtRr(signal: SignalRow) {
 }
 
 function aiLabel(signal: SignalRow) {
+  const gate = signal.quality_decision_status ?? 'PENDING';
   const ai = signal.ai_advisory;
-  if (!ai) return signal.quality_decision_status ?? 'PENDING';
-  if (ai.source === 'AI_HUB' && ai.decision) return `AI_HUB:${ai.decision}`;
-  if (ai.decision) return ai.decision;
-  return ai.status ? `${ai.status}${ai.reason ? ` (${ai.reason})` : ''}` : (signal.quality_decision_status ?? 'PENDING');
+  const aiPart = !ai
+    ? 'AI_PENDING'
+    : ai.source === 'AI_HUB' && ai.decision
+      ? `AI_HUB:${ai.decision}`
+      : ai.decision
+        ? `AI:${ai.decision}`
+        : ai.status === 'ADVISORY_ATTACHED'
+          ? 'GROQ_ADVISORY'
+          : ai.status ?? 'AI_PENDING';
+  const reasonPart = Array.isArray(signal.quality_reasons) && signal.quality_reasons.length > 0
+    ? ` [${signal.quality_reasons.slice(0, 2).join(', ')}]`
+    : '';
+  return `${gate} · ${aiPart}${reasonPart}`;
 }
 
 function isFreshSignal(signal: SignalRow) {
@@ -129,7 +141,7 @@ export function AdminSignalManagement() {
     {busy && <p className="muted">Loading persisted signal records…</p>}
     {data && <div className="scanner-table-wrap"><table className="scan-table signal-history-table">
       <thead><tr><th>ID</th><th>Pair</th><th>Side</th><th>Category</th><th>Now</th><th>Entry</th><th>TP1 / TP2 / TP3</th><th>SL</th><th>R:R</th><th>Score / AI</th><th>Square</th><th>Status</th><th>Generated</th></tr></thead>
-      <tbody>{data.history.items.map((signal) => <tr key={signal.id}><td>{signal.id}{isFreshSignal(signal) && <span className="scanner-signal-badge is-long"> NEW</span>}</td><td>{signal.symbol} ({signal.timeframe})</td><td>{signal.side}</td><td>{signal.scanner_type}</td><td>{fmtPrice(signal.current_market_price)}</td><td>{fmtPrice(signal.entry_price)}</td><td>{fmtPrice(signal.take_profit_1)} / {fmtPrice(signal.take_profit_2)} / {fmtPrice(signal.take_profit_3)}</td><td>{fmtPrice(signal.stop_loss)}</td><td>{fmtRr(signal)}</td><td>{signal.decision_quality_score ?? signal.setup_score}/100 · {aiLabel(signal)}</td><td>{signal.square_status ?? 'NOT_QUEUED'}</td><td>{signal.status}</td><td>{new Date(signal.generated_at).toLocaleString()}</td></tr>)}
+      <tbody>{data.history.items.map((signal) => <tr key={signal.id}><td>{signal.id}{isFreshSignal(signal) && <span className="scanner-signal-badge is-long"> NEW</span>}</td><td>{signal.symbol} ({signal.timeframe})</td><td>{signal.side}</td><td>{signal.scanner_type}</td><td>{fmtPrice(signal.current_market_price)}</td><td>{fmtPrice(signal.entry_price)}</td><td>{fmtPrice(signal.take_profit_1)} / {fmtPrice(signal.take_profit_2)} / {fmtPrice(signal.take_profit_3)}</td><td>{fmtPrice(signal.stop_loss)}</td><td>{fmtRr(signal)}</td><td>{signal.decision_quality_score ?? signal.setup_score}/100 · {aiLabel(signal)}</td><td>{signal.square_status ?? 'NOT_QUEUED'}{signal.square_error_reason ? ` (${signal.square_error_reason.slice(0, 60)})` : ''}</td><td>{signal.status}</td><td>{new Date(signal.generated_at).toLocaleString()}</td></tr>)}
         {!data.history.items.length && <tr><td colSpan={13}>No matching signals.</td></tr>}</tbody>
     </table></div>}
     {data && <div className="signal-history-pagination"><span>{data.history.total} signals · page {page} of {pageCount}</span><button type="button" className="button-secondary" disabled={page <= 1 || busy} onClick={() => setPage((value) => value - 1)}>Previous</button><button type="button" className="button-secondary" disabled={page >= pageCount || busy} onClick={() => setPage((value) => value + 1)}>Next</button></div>}

@@ -10,8 +10,8 @@ import {
 } from './signal-quality-gate';
 import {
   getAiHubSignalId,
-  isAiHubPaidUsageAuthorized,
   isAiHubSignalSupervisorRequested,
+  isAiHubSupervisorCallAuthorized,
   requestAiHubSignalAdvisories,
   type AiHubSignalAdvisory,
 } from './ai-hub-signal-supervisor';
@@ -465,7 +465,7 @@ export async function persistSignalScan(
   if (isAiHubSignalSupervisorRequested()) {
     let btcRegime: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE' = 'UNAVAILABLE';
     const timeframe = candidates.find(candidate => candidate.status === 'READY')?.timeframe;
-    if (timeframe && isAiHubPaidUsageAuthorized()) {
+    if (timeframe && isAiHubSupervisorCallAuthorized()) {
       const client = await pool().connect();
       try {
         btcRegime = await resolveFreshBtcRegimeFromSnapshots(client, timeframe);

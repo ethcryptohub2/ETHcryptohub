@@ -21,12 +21,13 @@ export async function GET() {
                 d.quality_score AS decision_quality_score,
                 d.risk_reward::TEXT AS decision_risk_reward,
                 d.decision_status AS quality_decision_status,
+                d.reasons AS quality_reasons,
                 d.ai_advisory
            FROM public.user_signal_notifications n
            JOIN public.signal_events e ON e.id = n.event_id
            JOIN public.market_signals s ON s.id = n.signal_id
            LEFT JOIN LATERAL (
-             SELECT quality_score, risk_reward, decision_status, ai_advisory
+             SELECT quality_score, risk_reward, decision_status, reasons, ai_advisory
                FROM public.signal_quality_decisions qd
               WHERE qd.signal_id = s.id OR qd.signal_key = s.signal_key
               ORDER BY qd.id DESC
