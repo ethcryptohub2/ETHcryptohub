@@ -1347,9 +1347,9 @@ export async function activateFreshTradingCycle(
            started_at, ended_at, started_by, notes, archive_summary_json
          )
          VALUES (
-           $1, $2, $3, $4, 'ARCHIVED',
+           $1, $2, $3, $4::TEXT, 'ARCHIVED',
            COALESCE(
-             (SELECT MIN(created_at) FROM public.trade_executions WHERE exchange = 'BINANCE' AND environment = $4),
+             (SELECT MIN(created_at) FROM public.trade_executions WHERE exchange = 'BINANCE' AND environment::TEXT = $4::TEXT),
              NOW()
            ),
            NOW(),
