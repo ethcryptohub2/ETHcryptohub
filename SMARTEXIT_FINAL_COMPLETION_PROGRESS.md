@@ -62,3 +62,25 @@ Supervisor: Principal Software Architect & Multi-Agent Release Manager
     2. `e2e/auth.spec.ts:676` (`user & admin: Flash Messaging, Fresh Cycle preview, Square settings, and Copilot/notifications persistence`): failed at line `99` (`POST /api/auth/login` returned `429` due to Staging's `20/900s` per-peer / `10/900s` per-email login rate limit after 15 prior test logins).
 - **Future VPS Migration Plan (Concise)**:
   - Target single-region VPS (Docker Compose: Next.js web + dedicated `demo-trading-worker` / `ai-agent-worker` + Nginx/Caddy TLS) keeping Supabase Managed Postgres or self-hosted Postgres with daily `pg_dump` + WAL archiving, `BINANCE_CREDENTIALS_KEY` & `AI_PROVIDER_ENCRYPTION_KEY` rotated/migrated via encrypted `.env` vault, and rate-limited Staging/E2E IP allowlist or dedicated test-runner header.
+
+## 2026-12-07 (Evening) — 969-Record Reconciliation, Security Hardening, AI Hub Budget Fix & Post-Reconciliation Audit
+
+- **969-Record Staging Financial Reconciliation — PASS (Applied)**:
+  - Pre-write backup verified & refreshed at `C:\Users\91797\.local-backups\smartexit-staging-finance-backup-2026-12-07T1323Z\` (`trade_executions.json`: `1,331` rows, SHA-256 `785db69a...`; `binance_demo_reconciliation_records.json`: `6,880` rows, SHA-256 `f28b1dd0...`).
+  - Applied `793` verified `CLOSED_PENDING` + `176` verified `FAILED_PENDING` = `969` records in a single `BEGIN ... COMMIT` transaction on Staging `ghecpkpaxbrvehquhzkr`, excluding the 6 unresolved records (`#1407`, `#1406`, `#1405`, `#841`, `#1513`, `#1113`).
+  - Before -> After (`BINANCE` `DEMO` `CLOSED`+`RECONCILED`): `closed_reconciled: 355 -> 1148`, `closed_pending: 798 -> 5`, `failed_reconciled: 0 -> 176`, `failed_pending: 176 -> 0`, `prot_failed_pending: 1 -> 1`; `sum_gross: 96.63672559 -> 68.85488036`, `sum_comm: 308.27983500 -> 381.28310647`, `sum_fund: -4.86864344 -> -5.59080103`, `sum_net: -215.08227354 -> -316.58954783` USDT (exact `-101.50727429` USDT delta). Idempotency, daily/weekly/monthly reports, and 1,155-row CSV export verified.
+- **Capital Protection Snapshot (`2026-12-07T13:24:08.742Z`)**:
+  - `#1405 BULLAUSDT` (SHORT `-1930`, entry `0.0518415699482`, mark `0.00642000`, uPnL `+87.66361080` USDT): `0` openOrders, `0` openAlgoOrders. Fresh mark-anchored SL proposal (`STOP_MARKET` BUY `0.00655`, `MARK_PRICE`, `reduceOnly: true`) and closure proposal (`MARKET` BUY `1930`) prepared; no order placed.
+  - `#259 USDCUSDT` (SHORT `-99`, entry `1.000393`, mark `1.00012246`, uPnL `+0.02678346` USDT): `3` active algo protection orders intact.
+  - `4` orphan `TRAILING_STOP_MARKET` SELL algo orders confirmed on flat symbols (`AKEUSDT` `1000000310436566`, `HOTUSDT` `1000000309746276`, `IOSTUSDT` `1000000310108873`, `SOPHUSDT` `1000000310110784`); cancellation proposals prepared, not executed. Temporary Render signed-read vars deleted (`204`).
+- **Security & Legacy AI**:
+  - Applied `202612070001_force_rls_signal_quality_decisions.sql` to Staging (`rls_enabled: true, rls_forced: true`, `anon`/`authenticated` denied, `service_role` granted).
+  - Audited `.env*`, logs, APIs, and git history (noting historical Nov 8 `dec88fb1` `smtp gmail pass.txt` commit; no active keys in `HEAD`/logs). Documented encryption-key sync/migration plan (`AI_PROVIDER_ENCRYPTION_KEY`, `BINANCE_CREDENTIALS_KEY`) and legacy AI cleanup plan with Groq preserved.
+- **Independent AI Hub (`SmartExit-AI-Hub`)**:
+  - Fixed hardcoded `daily_budget_usd: 0` slot-budget override in `src/lib/provider-runtime.ts`, `src/lib/gateway.ts`, `src/app/api/admin/providers/[id]/route.ts` (`tsc` clean, `38/38` Vitest passed). Live Gemini inference **BLOCKED** before paid calls (`$0.00` spent) due to missing Vercel project link for `smartexit-ai-hub` and missing Supabase/admin credentials for `opgeftbicreahetfkpxi`.
+- **Signal Accuracy (Post-Reconciliation) — FAIL (`liveTradingAuthorized: false`)**:
+  - Fixed stale `binance_demo_reconciliation_records` join in `scripts/backtest-signal-quality.mjs`, restoring all `1,118` verified trades (`560` OOS). `1,027/1,118` (`91.9%`) reconciled executions had `market_signals.status = 'MISSED'` (tracker artifact).
+  - Baseline (`1,118` trades): WR `29.07%`, PF `0.619`, Net `-$316.59`, Max DD `$398.46`. Proposed stateful (`14` verified trades): WR `35.71%`, PF `0.296`, Net `-$18.87`; OOS (`9` trades): WR `44.44%`, PF `1.296`, Net `+$1.49`; untouched `holdout`: `0` verified trades. `STANDARD` & `HIGH_RISK` both remain `FAIL` for live trading; continue Shadow Mode.
+- **Flash Messaging, Square & Fresh Cycle**:
+  - Flash Messaging & Square acceptance: `53/53` tests pass; confirmed Staging `PUBLISHED` expired-subscription announcement (`id=1`) is a real admin-created offer (`0` receipts).
+  - Fresh Cycle readiness: `canActivate: false` blocked by `#1405` `PROTECTION_FAILED` (`9/9` tests pass).

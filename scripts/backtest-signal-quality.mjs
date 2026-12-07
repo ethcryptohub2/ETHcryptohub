@@ -311,11 +311,6 @@ async function main() {
       WHERE e.signal_id=s.id AND e.exchange='BINANCE' AND e.environment='DEMO'
         AND e.execution_status='CLOSED' AND e.reconciliation_status='RECONCILED'
         AND e.net_realized_pnl IS NOT NULL
-        AND EXISTS (
-          SELECT 1 FROM public.binance_demo_reconciliation_records evidence
-          WHERE evidence.user_id=e.user_id AND evidence.symbol=e.symbol
-            AND evidence.matched_execution_id=e.id AND evidence.record_type='TRADE_FILL'
-        )
     ) execution ON TRUE
     WHERE s.generated_at < NOW() - INTERVAL '15 minutes'
     ORDER BY s.generated_at, s.id`);

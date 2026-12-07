@@ -55,6 +55,7 @@ export const EXPECTED_MIGRATIONS = [
   '20261206160000_signal_quality_verdicts.sql',
   '20261206180000_admin_flash_messaging.sql',
   '20261206190000_trading_cycles.sql',
+  '202612070001_force_rls_signal_quality_decisions.sql',
 ];
 
 export const EXPECTED_VERIFICATION_FILES = EXPECTED_MIGRATIONS.map((name) => name);

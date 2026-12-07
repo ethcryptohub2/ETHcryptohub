@@ -272,3 +272,13 @@
    - Re-run `Flash Messaging` E2E test after the 15-minute `lib/auth-routes.ts` login rate-limit window clears, and align `e2e/auth.spec.ts:446` `savedScanAt` window check with `v2State` cycle boundary.
 5. **Backtesting & Commercial Data**:
    - Keep `liveTradingAuthorized: false` and automatic Demo entries OFF until commercial/permitted historical data and positive untouched OOS performance are verified.
+
+---
+
+## 2026-12-07 (Evening) — Updated Remaining Owner Approvals
+
+1. **#1405 `BULLAUSDT` & 4 Orphan Orders (Binance Demo)**: Approve either mark-anchored SL (`STOP_MARKET` BUY `1930` @ `0.00655`, `MARK_PRICE`) or Demo `MARKET` BUY closure (`+87.66` USDT uPnL at mark `0.00642`), plus cancellation of the 4 orphan `TRAILING_STOP_MARKET` orders (`AKEUSDT` `1000000310436566`, `HOTUSDT` `1000000309746276`, `IOSTUSDT` `1000000310108873`, `SOPHUSDT` `1000000310110784`).
+2. **Fresh Trading Cycle Activation**: After `#1405` remediation, submit `manualBackupConfirmed: true`, `ownerApprovalConfirmed: true`, `acknowledgeOpenPositionsPreserved: true` (for `#259`), and `START FRESH DEMO CYCLE`.
+3. **Independent AI Hub Live Deployment & Gemini Budget Test**: Link/deploy `C:\Users\91797\SmartExit-AI-Hub` to Vercel `smartexit-ai-hub` and provide Supabase/admin access (`opgeftbicreahetfkpxi`) + scoped `seh_...` key to run the `$0.50`/provider (`$1.00` total) Primary/Secondary inference & failover tests.
+4. **Optional Security Hygiene**: Rotate `GMAIL_APP_PASSWORD` if unchanged since `dec88fb1` (Nov 8, 2026); sync Staging `AI_PROVIDER_ENCRYPTION_KEY` & `BINANCE_CREDENTIALS_KEY` into local `.env.staging.local` only when needed.
+5. **Live Trading**: Keep `liveTradingAuthorized: false` and automatic Demo entries OFF until `#1405` is resolved and forward Shadow Mode accumulates sufficient positive OOS/holdout evidence.
