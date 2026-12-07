@@ -35,6 +35,18 @@ export type SignalQualityInput = {
   duplicate: boolean;
   approvedToday: number;
   consecutiveLosses: number;
+  lastLossAtMs?: number | null;
+  recoveryProbeActive?: boolean;
+};
+
+export type CircuitBreakerState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+
+export type CircuitBreakerDecision = {
+  state: CircuitBreakerState;
+  blocked: boolean;
+  riskMultiplier: number;
+  cooldownUntilMs: number | null;
+  cooldownRemainingMs: number | null;
 };
 
 export type SignalQualityPolicy = {
@@ -43,6 +55,9 @@ export type SignalQualityPolicy = {
   maximumApprovedDaily: number;
   maximumConsecutiveLosses: number;
   minimumQuoteVolume: number;
+  circuitBreakerCooldownMinutes?: number;
+  circuitBreakerMaxCooldownMinutes?: number;
+  reducedRiskMultiplier?: number;
 };
 
 export type SignalQualityDecision = {
@@ -53,6 +68,8 @@ export type SignalQualityDecision = {
   riskReward: number | null;
   reasons: string[];
   components: Record<string, number>;
+  circuitBreakerState: CircuitBreakerState;
+  riskMultiplier: number;
 };
 
 export type SignalGuardianInput = {
@@ -124,7 +141,94 @@ export const DEFAULT_SIGNAL_QUALITY_POLICY: SignalQualityPolicy = {
   maximumApprovedDaily: 5,
   maximumConsecutiveLosses: 2,
   minimumQuoteVolume: 10_000_000,
+  circuitBreakerCooldownMinutes: 240,
+  circuitBreakerMaxCooldownMinutes: 1440,
+  reducedRiskMultiplier: 0.5,
 };
+
+/**
+ * Evaluates consecutive-loss circuit-breaker state with cooldown and half-open
+ * single-probe recovery so capital is protected without permanent deadlock.
+ */
+export function evaluateCircuitBreakerState(input: {
+  consecutiveLosses: number;
+  lastLossAtMs?: number | null;
+  evaluatedAtMs: number;
+  recoveryProbeActive?: boolean;
+  policy?: Pick<
+    SignalQualityPolicy,
+    'maximumConsecutiveLosses' | 'circuitBreakerCooldownMinutes' | 'circuitBreakerMaxCooldownMinutes' | 'reducedRiskMultiplier'
+  >;
+}): CircuitBreakerDecision {
+  const maxLosses = input.policy?.maximumConsecutiveLosses ?? DEFAULT_SIGNAL_QUALITY_POLICY.maximumConsecutiveLosses;
+  if (input.consecutiveLosses < maxLosses) {
+    return {
+      state: 'CLOSED',
+      blocked: false,
+      riskMultiplier: 1,
+      cooldownUntilMs: null,
+      cooldownRemainingMs: 0,
+    };
+  }
+
+  const lastLossAtMs = input.lastLossAtMs ?? null;
+  if (
+    lastLossAtMs === null ||
+    !Number.isFinite(lastLossAtMs) ||
+    !Number.isFinite(input.evaluatedAtMs) ||
+    input.evaluatedAtMs < lastLossAtMs
+  ) {
+    return {
+      state: 'OPEN',
+      blocked: true,
+      riskMultiplier: 0,
+      cooldownUntilMs: null,
+      cooldownRemainingMs: null,
+    };
+  }
+
+  const baseCooldownMinutes =
+    input.policy?.circuitBreakerCooldownMinutes ?? DEFAULT_SIGNAL_QUALITY_POLICY.circuitBreakerCooldownMinutes ?? 240;
+  const maxCooldownMinutes =
+    input.policy?.circuitBreakerMaxCooldownMinutes ?? DEFAULT_SIGNAL_QUALITY_POLICY.circuitBreakerMaxCooldownMinutes ?? 1440;
+  const reducedRisk =
+    input.policy?.reducedRiskMultiplier ?? DEFAULT_SIGNAL_QUALITY_POLICY.reducedRiskMultiplier ?? 0.5;
+
+  const excessLosses = Math.max(0, input.consecutiveLosses - maxLosses);
+  const cooldownMinutes = Math.min(
+    maxCooldownMinutes,
+    baseCooldownMinutes * Math.pow(2, Math.min(excessLosses, 4)),
+  );
+  const cooldownUntilMs = lastLossAtMs + cooldownMinutes * 60_000;
+
+  if (input.evaluatedAtMs < cooldownUntilMs) {
+    return {
+      state: 'OPEN',
+      blocked: true,
+      riskMultiplier: 0,
+      cooldownUntilMs,
+      cooldownRemainingMs: cooldownUntilMs - input.evaluatedAtMs,
+    };
+  }
+
+  if (input.recoveryProbeActive) {
+    return {
+      state: 'HALF_OPEN',
+      blocked: true,
+      riskMultiplier: 0,
+      cooldownUntilMs,
+      cooldownRemainingMs: 0,
+    };
+  }
+
+  return {
+    state: 'HALF_OPEN',
+    blocked: false,
+    riskMultiplier: reducedRisk,
+    cooldownUntilMs,
+    cooldownRemainingMs: 0,
+  };
+}
 
 export type SignalExecutionCostModel = {
   spreadBps: number;
@@ -385,7 +489,14 @@ export function evaluateSignalQuality(
     reasons.push('NET_RISK_REWARD_BELOW_MINIMUM');
   }
   if (input.approvedToday >= policy.maximumApprovedDaily) reasons.push('DAILY_SIGNAL_CAP_REACHED');
-  if (input.consecutiveLosses >= policy.maximumConsecutiveLosses) reasons.push('CONSECUTIVE_LOSS_CIRCUIT_BREAKER');
+  const circuitBreaker = evaluateCircuitBreakerState({
+    consecutiveLosses: input.consecutiveLosses,
+    lastLossAtMs: input.lastLossAtMs,
+    evaluatedAtMs: input.evaluatedAtMs,
+    recoveryProbeActive: input.recoveryProbeActive,
+    policy,
+  });
+  if (circuitBreaker.blocked) reasons.push('CONSECUTIVE_LOSS_CIRCUIT_BREAKER');
   if (score < policy.minimumScore) reasons.push('QUALITY_SCORE_BELOW_MINIMUM');
   return {
     approved: reasons.length === 0,
@@ -395,5 +506,7 @@ export function evaluateSignalQuality(
     riskReward,
     reasons,
     components,
+    circuitBreakerState: circuitBreaker.state,
+    riskMultiplier: circuitBreaker.blocked ? 0 : circuitBreaker.riskMultiplier,
   };
 }

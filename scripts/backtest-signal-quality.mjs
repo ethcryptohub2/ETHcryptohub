@@ -1,6 +1,10 @@
 import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { evaluateSignalQuality } from '../lib/signal-quality-supervisor.ts';
+import {
+  computeSignalExecutionCosts,
+  DEFAULT_SIGNAL_QUALITY_POLICY,
+  evaluateSignalQuality,
+} from '../lib/signal-quality-supervisor.ts';
 import { assertDatabaseTargetIsolation, isDatabaseConfigured, pool, query } from '../lib/db.ts';
 
 const STAGING_PROJECT_REF = 'ghecpkpaxbrvehquhzkr';
@@ -28,7 +32,70 @@ function assertVerifiedStagingTarget() {
 
 let queryStarted = false;
 
-function metrics(rows) {
+const REFERENCE_NOTIONAL_USD = 100;
+
+function computeLifecycleOutcome(row, riskMultiplier = 1) {
+  if (row.status !== 'COMPLETED' && row.status !== 'STOP_LOSS_HIT') return null;
+  const closedAtMs = timestampMs(row.signal_closed_at);
+  const entry = finiteNumber(row.entry_price);
+  const stop = finiteNumber(row.initial_stop);
+  const tp2 = finiteNumber(row.tp2);
+  const tp3 = finiteNumber(row.tp3);
+  if (!Number.isFinite(closedAtMs) || entry === null || entry <= 0 || stop === null || stop <= 0) return null;
+  const exit = row.status === 'STOP_LOSS_HIT'
+    ? stop
+    : (row.scanner_type === 'HIGH_RISK' ? (tp2 ?? tp3) : (tp3 ?? tp2));
+  if (exit === null || exit <= 0) return null;
+  const dir = row.side === 'LONG' ? 1 : row.side === 'SHORT' ? -1 : 0;
+  if (dir === 0) return null;
+  const grossReturn = dir * (exit - entry) / entry;
+  const isWin = grossReturn > 0;
+  const costs = computeSignalExecutionCosts(row.scanner_type, finiteNumber(row.quote_volume));
+  const notional = REFERENCE_NOTIONAL_USD * riskMultiplier;
+  const grossPnl = notional * grossReturn;
+  const fees = notional * (2 * costs.feeBpsPerLeg) / 10_000;
+  const slippage = notional * ((isWin ? 1 : 2) * costs.slippageBpsPerSide) / 10_000;
+  const spread = notional * ((isWin ? 1 : 2) * costs.halfSpreadBps) / 10_000;
+  const funding = notional * costs.fundingAllowanceBps / 10_000;
+  const netPnl = grossPnl - fees - slippage - spread - funding;
+  return { closedAtMs, grossPnl, netPnl, fees, slippage, spread, funding };
+}
+
+function summarizeFinancialSeries(items) {
+  const wins = items.filter((item) => item.netPnl > 0);
+  const losses = items.filter((item) => item.netPnl < 0);
+  const grossProfit = wins.reduce((sum, item) => sum + item.netPnl, 0);
+  const grossLoss = Math.abs(losses.reduce((sum, item) => sum + item.netPnl, 0));
+  let equity = 0; let peak = 0; let drawdown = 0;
+  let grossPnl = 0; let fees = 0; let slippage = 0; let spread = 0; let funding = 0;
+  for (const item of items) {
+    equity += item.netPnl;
+    peak = Math.max(peak, equity);
+    drawdown = Math.max(drawdown, peak - equity);
+    grossPnl += item.grossPnl;
+    fees += item.fees;
+    slippage += item.slippage;
+    spread += item.spread;
+    funding += item.funding;
+  }
+  return {
+    trades: items.length,
+    wins: wins.length,
+    losses: losses.length,
+    winRate: items.length ? wins.length / items.length : null,
+    profitFactor: grossLoss > 0 ? grossProfit / grossLoss : null,
+    expectancy: items.length ? equity / items.length : null,
+    grossPnl,
+    netPnl: equity,
+    fees,
+    slippage,
+    spread,
+    funding,
+    maximumDrawdown: drawdown,
+  };
+}
+
+function metrics(rows, approvedById = null) {
   const realized = rows.map((row) => row.netPnl).filter((value) => typeof value === 'number' && Number.isFinite(value));
   const wins = realized.filter((value) => value > 0);
   const losses = realized.filter((value) => value < 0);
@@ -36,6 +103,12 @@ function metrics(rows) {
   const grossLoss = Math.abs(losses.reduce((sum, value) => sum + value, 0));
   let equity = 0; let peak = 0; let drawdown = 0;
   for (const value of realized) { equity += value; peak = Math.max(peak, equity); drawdown = Math.max(drawdown, peak - equity); }
+  const lifecycleItems = rows
+    .map((row) => {
+      const mult = approvedById ? (approvedById.get(row.id)?.riskMultiplier ?? 1) : 1;
+      return computeLifecycleOutcome(row, mult);
+    })
+    .filter((item) => item !== null);
   return {
     signals: rows.length,
     verifiedTrades: realized.length,
@@ -47,6 +120,7 @@ function metrics(rows) {
     netPnl: equity,
     maximumDrawdown: drawdown,
     missed: rows.filter((row) => row.status === 'MISSED').length,
+    lifecycleAccounting: summarizeFinancialSeries(lifecycleItems),
   };
 }
 
@@ -134,7 +208,7 @@ export function summarizeZeroOosDiagnosis(input) {
   };
 }
 
-function mappedInput(row, approvedToday, consecutiveLosses) {
+function mappedInput(row, approvedToday, consecutiveLosses, lastLossAtMs = null, recoveryProbeActive = false) {
   const ema9 = finiteNumber(row.ema9);
   const ema20 = finiteNumber(row.ema20);
   const emaDirection = row.ema_dir ??
@@ -176,6 +250,8 @@ function mappedInput(row, approvedToday, consecutiveLosses) {
     duplicate: false,
     approvedToday,
     consecutiveLosses,
+    lastLossAtMs,
+    recoveryProbeActive,
   };
 }
 
@@ -183,7 +259,7 @@ async function main() {
   assertVerifiedStagingTarget();
   queryStarted = true;
   const result = await query(`SELECT s.id::text, s.scanner_type, s.symbol, s.side, s.timeframe,
-      s.generated_at, s.status, s.setup_score, s.entry_price::text, s.initial_stop::text,
+      s.generated_at, s.status, s.closed_at AS signal_closed_at, s.setup_score, s.entry_price::text, s.initial_stop::text,
       s.tp1::text, s.tp2::text, s.tp3::text,
       s.last_candle_close_at,
       snapshot.market_structure_snapshot->>'source' AS structure_source,
@@ -244,14 +320,26 @@ async function main() {
     WHERE s.generated_at < NOW() - INTERVAL '15 minutes'
     ORDER BY s.generated_at, s.id`);
   const rows = result.rows;
-  const normalized = rows.map((row) => ({ ...row, netPnl: row.net_pnl === null ? null : Number(row.net_pnl) }));
+  const normalized = rows.map((row) => ({
+    ...row,
+    netPnl: row.net_pnl === null ? null : Number(row.net_pnl),
+    lifecycleOutcome: computeLifecycleOutcome(row, 1),
+  }));
   const approved = [];
+  const approvedById = new Map();
   const statelessApproved = [];
   const approvedClosures = [];
   const rejectionReasonCounts = new Map();
   const rejectionReasonCountsByScanner = new Map();
-  let consecutiveLosses = 0; let day = ''; let approvedToday = 0;
-  let deadlockSignalIndex = null; let deadlockAt = null;
+  let consecutiveLosses = 0; let lastLossAtMs = null; let day = ''; let approvedToday = 0;
+  let lastBreakerTripIndex = null; let lastBreakerTripAt = null;
+  const circuitBreakerStats = {
+    trips: 0,
+    cooldownBlocks: 0,
+    halfOpenProbes: 0,
+    recoveryWins: 0,
+    recoveryLosses: 0,
+  };
   for (let index = 0; index < normalized.length; index += 1) {
     const row = normalized[index];
     const signalAt = timestampMs(row.generated_at);
@@ -262,17 +350,33 @@ async function main() {
     }
     while (approvedClosures.length > 0 && approvedClosures[0].at <= signalAt) {
       const event = approvedClosures.shift();
-      consecutiveLosses = event.pnl < 0 ? consecutiveLosses + 1 : 0;
+      if (event.pnl < 0) {
+        consecutiveLosses += 1;
+        lastLossAtMs = event.at;
+        if (event.isRecovery) circuitBreakerStats.recoveryLosses += 1;
+        if (consecutiveLosses === DEFAULT_SIGNAL_QUALITY_POLICY.maximumConsecutiveLosses) {
+          circuitBreakerStats.trips += 1;
+          lastBreakerTripIndex = index;
+          lastBreakerTripAt = row.generated_at instanceof Date ? row.generated_at.toISOString() : String(row.generated_at);
+        }
+      } else {
+        if (event.isRecovery) circuitBreakerStats.recoveryWins += 1;
+        consecutiveLosses = 0;
+        lastLossAtMs = null;
+      }
     }
-    if (consecutiveLosses >= 2 && deadlockAt === null) {
-      deadlockSignalIndex = index;
-      deadlockAt = row.generated_at instanceof Date ? row.generated_at.toISOString() : String(row.generated_at);
-    }
-    const baseInput = mappedInput(row, approvedToday, consecutiveLosses);
+    const recoveryProbeActive =
+      consecutiveLosses >= DEFAULT_SIGNAL_QUALITY_POLICY.maximumConsecutiveLosses &&
+      lastLossAtMs !== null &&
+      approvedClosures.some((c) => c.openedAt > lastLossAtMs && c.at > signalAt);
+    const baseInput = mappedInput(row, approvedToday, consecutiveLosses, lastLossAtMs, recoveryProbeActive);
     const decision = evaluateSignalQuality(baseInput);
-    const statelessDecision = evaluateSignalQuality({ ...baseInput, approvedToday: 0, consecutiveLosses: 0 });
+    const statelessDecision = evaluateSignalQuality({ ...baseInput, approvedToday: 0, consecutiveLosses: 0, lastLossAtMs: null, recoveryProbeActive: false });
     if (statelessDecision.approved) {
       statelessApproved.push({ ...row, qualityScore: statelessDecision.score });
+    }
+    if (decision.reasons.includes('CONSECUTIVE_LOSS_CIRCUIT_BREAKER')) {
+      circuitBreakerStats.cooldownBlocks += 1;
     }
     for (const reason of decision.reasons) {
       rejectionReasonCounts.set(reason, (rejectionReasonCounts.get(reason) ?? 0) + 1);
@@ -282,9 +386,30 @@ async function main() {
     }
     if (decision.approved) {
       approvedToday += 1;
-      approved.push({ ...row, qualityScore: decision.score });
-      if (row.closed_at && row.netPnl !== null && Number.isFinite(row.netPnl)) {
-        approvedClosures.push({ at: timestampMs(row.closed_at), pnl: row.netPnl });
+      if (decision.circuitBreakerState === 'HALF_OPEN') {
+        circuitBreakerStats.halfOpenProbes += 1;
+      }
+      const approvedRow = {
+        ...row,
+        qualityScore: decision.score,
+        riskMultiplier: decision.riskMultiplier,
+        circuitBreakerState: decision.circuitBreakerState,
+      };
+      approved.push(approvedRow);
+      approvedById.set(row.id, approvedRow);
+      const closureAt = row.closed_at && row.netPnl !== null && Number.isFinite(row.netPnl)
+        ? timestampMs(row.closed_at)
+        : row.lifecycleOutcome?.closedAtMs ?? null;
+      const closurePnl = row.closed_at && row.netPnl !== null && Number.isFinite(row.netPnl)
+        ? row.netPnl
+        : (row.lifecycleOutcome ? row.lifecycleOutcome.netPnl * decision.riskMultiplier : null);
+      if (closureAt !== null && Number.isFinite(closureAt) && closurePnl !== null && Number.isFinite(closurePnl)) {
+        approvedClosures.push({
+          openedAt: signalAt,
+          at: closureAt,
+          pnl: closurePnl,
+          isRecovery: decision.circuitBreakerState === 'HALF_OPEN',
+        });
         approvedClosures.sort((a, b) => a.at - b.at);
       }
     }
@@ -300,7 +425,7 @@ async function main() {
       testStart: test[0]?.generated_at ?? null,
       testEnd: test.at(-1)?.generated_at ?? null,
       baseline: metrics(test),
-      proposed: metrics(test.filter((row) => approvedIds.has(row.id))),
+      proposed: metrics(test.filter((row) => approvedIds.has(row.id)), approvedById),
     };
   });
 
@@ -314,7 +439,7 @@ async function main() {
       testStart: test[0]?.generated_at ?? null,
       testEnd: test.at(-1)?.generated_at ?? null,
       baseline: metrics(test),
-      proposed: metrics(test.filter((row) => approvedIds.has(row.id))),
+      proposed: metrics(test.filter((row) => approvedIds.has(row.id)), approvedById),
     };
   });
   const strategyResults = Object.fromEntries(['STANDARD', 'HIGH_RISK'].map((scannerType) => {
@@ -327,17 +452,17 @@ async function main() {
     return [scannerType, {
       completeHistory: {
         baseline: metrics(allSignals),
-        proposed: metrics(strategyApproved),
+        proposed: metrics(strategyApproved, approvedById),
         statelessDiagnostic: metrics(allSignals.filter((row) => statelessApprovedIds.has(row.id))),
       },
       outOfSample: {
         baseline: metrics(oosSignals),
-        proposed: metrics(oosSignals.filter((row) => strategyApprovedIds.has(row.id))),
+        proposed: metrics(oosSignals.filter((row) => strategyApprovedIds.has(row.id)), approvedById),
         statelessDiagnostic: metrics(oosSignals.filter((row) => statelessApprovedIds.has(row.id))),
       },
       verifiedTradeHorizon: {
         baseline: metrics(strategyVerifiedOos),
-        proposed: metrics(strategyVerifiedOos.filter((row) => strategyApprovedIds.has(row.id))),
+        proposed: metrics(strategyVerifiedOos.filter((row) => strategyApprovedIds.has(row.id)), approvedById),
         statelessDiagnostic: metrics(strategyVerifiedOos.filter((row) => statelessApprovedIds.has(row.id))),
       },
     }];
@@ -347,15 +472,15 @@ async function main() {
   const trainValidationHoldout = {
     train: {
       baseline: metrics(normalized.slice(0, trainEnd)),
-      proposed: metrics(normalized.slice(0, trainEnd).filter((row) => approvedIds.has(row.id))),
+      proposed: metrics(normalized.slice(0, trainEnd).filter((row) => approvedIds.has(row.id)), approvedById),
     },
     validation: {
       baseline: metrics(normalized.slice(trainEnd, valEnd)),
-      proposed: metrics(normalized.slice(trainEnd, valEnd).filter((row) => approvedIds.has(row.id))),
+      proposed: metrics(normalized.slice(trainEnd, valEnd).filter((row) => approvedIds.has(row.id)), approvedById),
     },
     holdout: {
       baseline: metrics(normalized.slice(valEnd)),
-      proposed: metrics(normalized.slice(valEnd).filter((row) => approvedIds.has(row.id))),
+      proposed: metrics(normalized.slice(valEnd).filter((row) => approvedIds.has(row.id)), approvedById),
     },
   };
   const regimeBreakdown = Object.fromEntries(
@@ -370,12 +495,17 @@ async function main() {
   const formatCounts = (counts) => Object.fromEntries([...counts.entries()].sort(([a], [b]) => a.localeCompare(b)));
 
   const outOfSampleBaseline = metrics(testRows);
-  const outOfSampleProposed = metrics(testRows.filter((row) => approvedIds.has(row.id)));
+  const outOfSampleProposed = metrics(testRows.filter((row) => approvedIds.has(row.id)), approvedById);
+  const oosApprovedCount = outOfSampleProposed.signals;
+  const isDeadlocked =
+    oosApprovedCount === 0 &&
+    (rejectionReasonCounts.get('CONSECUTIVE_LOSS_CIRCUIT_BREAKER') ?? 0) > 0 &&
+    lastBreakerTripAt !== null;
   const zeroOosDiagnosis = summarizeZeroOosDiagnosis({
     outOfSampleBaseline,
     outOfSampleProposed,
-    deadlockSignalIndex,
-    deadlockAt,
+    deadlockSignalIndex: isDeadlocked ? lastBreakerTripIndex : null,
+    deadlockAt: isDeadlocked ? lastBreakerTripAt : null,
     rejectedByCircuitBreaker: rejectionReasonCounts.get('CONSECUTIVE_LOSS_CIRCUIT_BREAKER') ?? 0,
     statelessOosApprovals: {
       STANDARD: strategyResults.STANDARD.outOfSample.statelessDiagnostic.signals,
@@ -385,12 +515,22 @@ async function main() {
 
   const report = {
     generatedAt: new Date().toISOString(),
-    methodology: 'Fixed policy; chronological 30% warmup followed by five equal, non-overlapping forward test folds plus 50/25/25 train/validation/holdout split. Decisions use only signal-time snapshots and prior approved closed outcomes; daily caps reset at UTC day boundaries while the loss breaker persists across days.',
-    caveats: ['Historical MFE/MAE is unavailable from signal rows alone.', 'Missing net P&L is excluded from financial metrics.', 'Results do not authorize customer enforcement.'],
-    policy: { minimumScore: 85, minimumRiskReward: 2, maximumApprovedDaily: 5, maximumConsecutiveLosses: 2, minimumQuoteVolume: 10_000_000 },
+    methodology: 'Fixed policy; chronological 30% warmup followed by five equal, non-overlapping forward test folds plus 50/25/25 train/validation/holdout split. Decisions use only signal-time snapshots and prior approved closed outcomes; daily caps reset at UTC day boundaries while the loss breaker enforces escalated cooldown (240m-1440m) and 0.5x half-open single-probe recovery.',
+    caveats: ['Historical MFE/MAE is unavailable from signal rows alone.', 'Missing reconciled net P&L is excluded from reconciled execution metrics; lifecycleAccounting models $100 reference notional with Binance USD-M fees, spread, slippage, and funding allowances.', 'Results do not authorize customer enforcement.'],
+    policy: {
+      minimumScore: DEFAULT_SIGNAL_QUALITY_POLICY.minimumScore,
+      minimumRiskReward: DEFAULT_SIGNAL_QUALITY_POLICY.minimumRiskReward,
+      maximumApprovedDaily: DEFAULT_SIGNAL_QUALITY_POLICY.maximumApprovedDaily,
+      maximumConsecutiveLosses: DEFAULT_SIGNAL_QUALITY_POLICY.maximumConsecutiveLosses,
+      minimumQuoteVolume: DEFAULT_SIGNAL_QUALITY_POLICY.minimumQuoteVolume,
+      circuitBreakerCooldownMinutes: DEFAULT_SIGNAL_QUALITY_POLICY.circuitBreakerCooldownMinutes,
+      circuitBreakerMaxCooldownMinutes: DEFAULT_SIGNAL_QUALITY_POLICY.circuitBreakerMaxCooldownMinutes,
+      reducedRiskMultiplier: DEFAULT_SIGNAL_QUALITY_POLICY.reducedRiskMultiplier,
+    },
+    circuitBreakerStats,
     zeroOosDiagnosis,
     completeHistory: metrics(normalized),
-    completeHistoryProposed: metrics(approved),
+    completeHistoryProposed: metrics(approved, approvedById),
     outOfSampleBaseline,
     outOfSampleProposed,
     trainValidationHoldout,

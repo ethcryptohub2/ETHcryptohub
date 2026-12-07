@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 
 type TestRole = 'admin' | 'user';
 type Identity = {
@@ -6,6 +6,12 @@ type Identity = {
   email: string;
   role: TestRole;
 };
+type CachedSession = {
+  origin: string;
+  identity: Identity;
+  storageState: Awaited<ReturnType<BrowserContext['storageState']>>;
+};
+const roleSessionCache = new Map<TestRole, CachedSession>();
 
 const defaultPreviewUrl = process.env.SMARTEXIT_TEST_BASE_URL ?? 'https://smartexit-staging.onrender.com';
 
@@ -95,7 +101,15 @@ async function getIdentity(page: Page, origin: string) {
 
 async function signIn(page: Page, origin: string, role: TestRole) {
   const account = credentials(role);
-  const response = await submitLogin(page, account.email.toUpperCase(), account.password);
+  let response = await submitLogin(page, account.email.toUpperCase(), account.password);
+  for (let attempt = 0; attempt < 2 && response.status() === 429; attempt += 1) {
+    const retryAfterSec = Number(response.headers()['retry-after'] ?? '');
+    const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0
+      ? Math.min(15_000, retryAfterSec * 1_000)
+      : (attempt + 1) * 3_000;
+    await page.waitForTimeout(waitMs);
+    response = await submitLogin(page, account.email.toUpperCase(), account.password);
+  }
   expect(response.status()).toBe(200);
   await expect(page).toHaveURL(/\/dashboard(?:\?.*)?$/);
   await expect(page.getByRole('heading', { name: /Trading Dashboard/i })).toBeVisible();
@@ -146,18 +160,61 @@ async function revokeSession(page: Page, origin: string) {
   throw new Error('The test session could not be revoked through the app logout endpoint.');
 }
 
+async function restoreCachedSession(page: Page, role: TestRole): Promise<{ origin: string; identity: Identity } | null> {
+  const cached = roleSessionCache.get(role);
+  if (!cached) return null;
+  if (cached.storageState.cookies.length > 0) {
+    await page.context().addCookies(cached.storageState.cookies);
+  }
+  const meResponse = await page.request.get(`${cached.origin}/api/auth/me`);
+  if (!meResponse.ok()) {
+    roleSessionCache.delete(role);
+    return null;
+  }
+  const body = await meResponse.json() as { data: Identity | null };
+  if (!body.data || body.data.role !== role) {
+    roleSessionCache.delete(role);
+    return null;
+  }
+  return { origin: cached.origin, identity: body.data };
+}
+
+async function ensureSignedIn(
+  page: Page,
+  role: TestRole,
+  options: { freshLogin?: boolean } = {},
+): Promise<{ origin: string; identity: Identity; cached: boolean }> {
+  if (!options.freshLogin) {
+    const restored = await restoreCachedSession(page, role);
+    if (restored) {
+      return { ...restored, cached: true };
+    }
+  }
+  const origin = await openLoginPage(page);
+  const identity = await signIn(page, origin, role);
+  if (!options.freshLogin) {
+    const storageState = await page.context().storageState();
+    roleSessionCache.set(role, { origin, identity, storageState });
+    return { origin, identity, cached: true };
+  }
+  return { origin, identity, cached: false };
+}
+
 async function withSignedInPage(
   page: Page,
   role: TestRole,
   verify: (origin: string, identity: Identity) => Promise<void>,
+  options: { freshLogin?: boolean } = {},
 ) {
   let origin: string | undefined;
+  let shouldRevoke = false;
   try {
-    origin = await openLoginPage(page);
-    const identity = await signIn(page, origin, role);
-    await verify(origin, identity);
+    const session = await ensureSignedIn(page, role, options);
+    origin = session.origin;
+    shouldRevoke = !session.cached;
+    await verify(session.origin, session.identity);
   } finally {
-    if (origin) await revokeSession(page, origin);
+    if (origin && shouldRevoke) await revokeSession(page, origin);
   }
 }
 
@@ -210,40 +267,32 @@ async function withAdminAndUser(
 ) {
   const adminContext = await browser.newContext();
   let adminPage: Page | undefined;
-  let adminOrigin: string | undefined;
-  let userOrigin: string | undefined;
   try {
     adminPage = await adminContext.newPage();
-    adminOrigin = await openLoginPage(adminPage);
-    const adminIdentity = await signIn(adminPage, adminOrigin, 'admin');
-
-    userOrigin = await openLoginPage(userPage);
-    const userIdentity = await signIn(userPage, userOrigin, 'user');
-    expect(userOrigin).toBe(adminOrigin);
-    expect(userIdentity.id !== adminIdentity.id).toBe(true);
-    await verify(adminPage, userOrigin, adminIdentity.id);
+    const adminSession = await ensureSignedIn(adminPage, 'admin');
+    const userSession = await ensureSignedIn(userPage, 'user');
+    expect(userSession.origin).toBe(adminSession.origin);
+    expect(userSession.identity.id !== adminSession.identity.id).toBe(true);
+    await verify(adminPage, userSession.origin, adminSession.identity.id);
   } finally {
-    let cleanupFailed = false;
-    if (adminPage && adminOrigin) {
-      try {
-        await revokeSession(adminPage, adminOrigin);
-      } catch {
-        cleanupFailed = true;
-      }
-    }
-    if (userOrigin) {
-      try {
-        await revokeSession(userPage, userOrigin);
-      } catch {
-        cleanupFailed = true;
-      }
-    }
     await adminContext.close();
-    if (cleanupFailed) {
-      throw new Error('One or more test sessions could not be revoked through the app logout endpoint.');
-    }
   }
 }
+
+test.afterAll(async ({ browser }) => {
+  for (const [role, cached] of roleSessionCache.entries()) {
+    const context = await browser.newContext({ storageState: cached.storageState });
+    try {
+      const page = await context.newPage();
+      await revokeSession(page, cached.origin);
+    } catch {
+      // Best-effort cleanup of cached test sessions.
+    } finally {
+      await context.close();
+      roleSessionCache.delete(role);
+    }
+  }
+});
 
 test('admin: login persists across refresh and logout invalidates the session', async ({ page }) => {
   await withSignedInPage(page, 'admin', async (origin) => {
@@ -269,7 +318,7 @@ test('admin: login persists across refresh and logout invalidates the session', 
     expect((await page.context().cookies(origin))
       .some((cookie) => cookie.name === 'ethcryptohub_session')).toBe(false);
     expect((await page.request.get(`${origin}/api/trading/settings`)).status()).toBe(401);
-  });
+  }, { freshLogin: true });
 });
 
 test('admin: invalid password is rejected without creating a session', async ({ page }) => {
@@ -422,7 +471,12 @@ test('user: Staging reporting and scanner acceptance', async ({ page }) => {
       const snapshot = await readCoverage(1);
       first = snapshot;
       const state = snapshot.v2State;
-      return Boolean(state?.completedAt && state.totalBatches > 0 && state.completedBatches === state.totalBatches);
+      return Boolean(
+        (state?.state === 'COMPLETED' || state?.state === 'WAITING_FOR_NEXT_CYCLE') &&
+        state?.completedAt &&
+        state.totalBatches > 0 &&
+        state.completedBatches === state.totalBatches,
+      );
     }, {
       message: 'wait for active scanner cycle to complete before running strict coverage assertions',
       timeout: 75_000,
@@ -579,7 +633,7 @@ test('user: login persists across refresh and logout invalidates the session', a
     expect((await page.context().cookies(origin))
       .some((cookie) => cookie.name === 'ethcryptohub_session')).toBe(false);
     expect((await page.request.get(`${origin}/api/trading/settings`)).status()).toBe(401);
-  });
+  }, { freshLogin: true });
 });
 
 test('user: Admin routes and APIs reject the non-admin account', async ({ page }) => {

@@ -18,6 +18,7 @@ type GateSettings = {
   minimum_risk_reward: string | number;
   maximum_approved_daily: number;
   maximum_consecutive_losses: number;
+  reduced_risk_multiplier?: string | number;
   symbol_cooldown_minutes: number;
 };
 
@@ -137,19 +138,36 @@ export async function resolveFreshBtcRegimeFromSnapshots(
   return 'UNAVAILABLE';
 }
 
-async function consecutiveLosses(client: PoolClient) {
-  const result = await client.query<{ net_realized_pnl: string }>(
-    `SELECT net_realized_pnl::text
+async function consecutiveLossState(client: PoolClient, maximumConsecutiveLosses: number) {
+  const result = await client.query<{ net_realized_pnl: string; closed_at: Date | string | null }>(
+    `SELECT net_realized_pnl::text, closed_at
        FROM public.trade_executions
       WHERE environment='DEMO' AND execution_status='CLOSED' AND net_realized_pnl IS NOT NULL
       ORDER BY closed_at DESC NULLS LAST, id DESC LIMIT 10`,
   );
   let count = 0;
+  let lastLossAtMs: number | null = null;
   for (const row of result.rows) {
     if (Number(row.net_realized_pnl) >= 0) break;
+    if (count === 0 && row.closed_at !== null && row.closed_at !== undefined) {
+      const parsed = new Date(row.closed_at).getTime();
+      if (Number.isFinite(parsed)) lastLossAtMs = parsed;
+    }
     count += 1;
   }
-  return count;
+  let recoveryProbeActive = false;
+  if (count >= maximumConsecutiveLosses && lastLossAtMs !== null) {
+    const activeProbe = await client.query(
+      `SELECT 1 FROM public.trade_executions
+        WHERE environment='DEMO'
+          AND execution_status IN ('PENDING', 'OPEN', 'PROTECTED')
+          AND created_at > $1
+        LIMIT 1`,
+      [new Date(lastLossAtMs).toISOString()],
+    );
+    recoveryProbeActive = Boolean(activeProbe.rowCount);
+  }
+  return { count, lastLossAtMs, recoveryProbeActive };
 }
 
 export async function evaluateSharedSignalApproval(
@@ -239,19 +257,29 @@ export async function evaluateSharedSignalApproval(
   const resolvedBtcRegime = (enriched.btcRegime ?? input.btcRegime) === 'UNAVAILABLE'
     ? await resolveFreshBtcRegimeFromSnapshots(client, input.timeframe)
     : (enriched.btcRegime ?? input.btcRegime);
+  const lossState = settings.enabled
+    ? await consecutiveLossState(client, settings.maximum_consecutive_losses)
+    : { count: 0, lastLossAtMs: null, recoveryProbeActive: false };
+  const parsedReducedRisk = Number(settings.reduced_risk_multiplier);
+  const reducedRiskMultiplier = Number.isFinite(parsedReducedRisk) && parsedReducedRisk > 0 && parsedReducedRisk <= 1
+    ? parsedReducedRisk
+    : DEFAULT_SIGNAL_QUALITY_POLICY.reducedRiskMultiplier;
   const qualityDecision = evaluateSignalQuality({
     ...input,
     ...enriched,
     btcRegime: resolvedBtcRegime,
     duplicate: duplicateSignal,
     approvedToday: counts.rows[0]?.approved ?? 0,
-    consecutiveLosses: settings.enabled ? await consecutiveLosses(client) : 0,
+    consecutiveLosses: lossState.count,
+    lastLossAtMs: lossState.lastLossAtMs,
+    recoveryProbeActive: lossState.recoveryProbeActive,
   }, settings.enabled ? {
     ...DEFAULT_SIGNAL_QUALITY_POLICY,
     minimumScore: settings.minimum_quality_score,
     minimumRiskReward: Number(settings.minimum_risk_reward),
     maximumApprovedDaily: settings.maximum_approved_daily,
     maximumConsecutiveLosses: settings.maximum_consecutive_losses,
+    reducedRiskMultiplier,
   } : DEFAULT_SIGNAL_QUALITY_POLICY);
   const reasons = [...new Set([...qualityDecision.reasons, ...guardian.reasons])];
   const deterministicApproved = guardian.allowed && !duplicateSignal &&
