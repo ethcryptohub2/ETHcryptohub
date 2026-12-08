@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
-import { gunzipSync, gzipSync } from 'node:zlib';
 import type { QueryResultRow } from 'pg';
 import { tradingExecutionGate } from './binance-futures';
 import { binanceRateLimiter, BinanceCooldownError } from './binance-rate-limit';
@@ -58,9 +57,7 @@ export function isBackgroundScannerEnabled(): boolean {
 const SCANNER_V2_STATE_KEY = 'scanner_v2_state';
 const SCANNER_V2_LOCK_KEY = 'scanner_v2_lock';
 const COINAPI_QUOTA_KEY = 'coinapi_daily_quota';
-const CANDLE_CACHE_SNAPSHOT_KEY = 'scanner_candle_cache_snapshot';
 const LOCK_TTL_MS = 480_000; // 8m lease for full cold-start warmups
-const MAX_CANDLE_SNAPSHOT_BYTES = 262_144;
 const AUTOMATION_TICK_INTERVAL_MS = 45_000;
 const globalForScheduler = globalThis as typeof globalThis & {
   __smartexitInstanceOwnerId?: string;
@@ -94,56 +91,6 @@ async function persistCoinApiQuotaToDb(): Promise<void> {
      ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
     [COINAPI_QUOTA_KEY, JSON.stringify(state)],
   );
-}
-
-let candleHydration: Promise<number> | null = null;
-
-async function hydrateCandleCacheFromDb(): Promise<number> {
-  if (sharedCandleCache.size() > 0) return 0;
-  if (candleHydration) return candleHydration;
-  candleHydration = (async () => {
-  const res = await safeDbQuery<{ value_json: { gzipBase64?: string } | null }>(
-    `SELECT CASE
-              WHEN pg_column_size(value_json) > $2 THEN NULL
-              ELSE value_json
-            END AS value_json
-       FROM public.app_settings
-      WHERE key = $1
-      LIMIT 1`,
-    [CANDLE_CACHE_SNAPSHOT_KEY, MAX_CANDLE_SNAPSHOT_BYTES],
-  );
-  const b64 = res.rows[0]?.value_json?.gzipBase64;
-  if (!b64) return 0;
-  try {
-    const json = gunzipSync(Buffer.from(b64, 'base64')).toString('utf8');
-    const entries = JSON.parse(json);
-    return Array.isArray(entries) ? sharedCandleCache.importSnapshot(entries) : 0;
-  } catch {
-    return 0;
-  }
-  })();
-  try {
-    return await candleHydration;
-  } finally {
-    candleHydration = null;
-  }
-}
-
-async function persistCandleCacheToDb(): Promise<void> {
-  const entries = sharedCandleCache.exportSnapshot(220);
-  if (entries.length === 0) return;
-  try {
-    const gzipBase64 = gzipSync(Buffer.from(JSON.stringify(entries), 'utf8')).toString('base64');
-    if (gzipBase64.length > MAX_CANDLE_SNAPSHOT_BYTES) return;
-    await safeDbQuery(
-      `INSERT INTO public.app_settings (key, value_json, updated_at)
-       VALUES ($1, $2::jsonb, NOW())
-       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
-      [CANDLE_CACHE_SNAPSHOT_KEY, JSON.stringify({ gzipBase64, entries: entries.length, savedAt: new Date().toISOString() })],
-    );
-  } catch {
-    // Non-fatal persistence warning
-  }
 }
 
 async function acquireGlobalV2Lock(now = Date.now()): Promise<boolean> {
@@ -361,7 +308,6 @@ async function executeCoordinatedV2Cycle(options: {
 
   const cb = await ensureBinanceCooldownHydrated(startedMs);
   await hydrateCoinApiQuotaFromDb();
-  await hydrateCandleCacheFromDb();
   const existing = await getScannerV2State();
   const mdSettings = await getStoredMarketDataSettings();
   const coinapiKey = resolveCoinApiKey(mdSettings);
@@ -760,9 +706,6 @@ async function executeCoordinatedV2Cycle(options: {
     await saveScannerV2State(finalState);
     if (useFailoverMode) {
       await persistCoinApiQuotaToDb();
-    }
-    if (sharedCandleCache.size() > 0) {
-      await persistCandleCacheToDb();
     }
     return finalState;
   } catch (err) {

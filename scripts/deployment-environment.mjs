@@ -11,12 +11,15 @@ const requiredVariables = [
   'BINANCE_CREDENTIALS_KEY',
   'CRON_SECRET',
 ];
-const executionGates = [
+const buildForbiddenGates = [
+  'BINANCE_FUTURES_LIVE_TRADING_APPROVED',
+  'BINANCE_FUTURES_LIVE_TRADING_ENABLED',
+  'SMARTEXIT_BYBIT_DEMO_ORDER_SUBMISSION_ENABLED',
+];
+const runtimeDemoGates = [
   'BINANCE_FUTURES_TRADING_ENABLED',
   'BINANCE_FUTURES_DEMO_TRADING_ENABLED',
   'BINANCE_FUTURES_DEMO_VERIFIED',
-  'BINANCE_FUTURES_LIVE_TRADING_APPROVED',
-  'SMARTEXIT_BYBIT_DEMO_ORDER_SUBMISSION_ENABLED',
 ];
 const unapprovedStagingServiceGates = [
   'SMARTEXIT_ADMIN_DEMO_REMOTE_SERVICE_ENABLED',
@@ -172,14 +175,17 @@ export function validateDeploymentEnvironment(env, binanceSource = '') {
     }
   }
 
-  const invalidGates = executionGates.filter((name) => {
-    const value = env[name]?.trim().toLowerCase();
-    return value !== undefined && value !== '' && value !== 'false';
-  });
+  const enabled = (names) => names.filter((name) => !isDisabled(env[name]));
+  const liveForbidden = enabled(buildForbiddenGates);
+  const demoRuntime = enabled(runtimeDemoGates);
+  const tradingEnvironment = (env.SMARTEXIT_TRADING_ENVIRONMENT ?? env.TRADING_ENVIRONMENT ?? '').trim().toUpperCase();
+  const runtimeDemoAllowed = isPreviewOrStaging && tradingEnvironment === 'DEMO' && liveForbidden.length === 0;
+  const invalidGates = [...liveForbidden, ...(runtimeDemoAllowed ? [] : demoRuntime)];
   if (!isDisabled(env.BINANCE_DEMO_REMOTE_TESTS_AUTHORIZED)) {
     errors.push('Remote Demo test authorization must not persist in a deployment environment.');
   }
   checks.executionGatesDisabled = invalidGates.length === 0;
+  checks.runtimeDemoGatesSeparated = runtimeDemoAllowed || demoRuntime.length === 0;
   if (invalidGates.length) errors.push(`Trading gates must remain unset or false: ${invalidGates.join(', ')}.`);
   if (isPreviewOrStaging) {
     const enabledServices = unapprovedStagingServiceGates.filter((name) => !isDisabled(env[name]));

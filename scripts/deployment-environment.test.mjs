@@ -86,6 +86,28 @@ test('Preview rejects opt-in Demo services and public provider traffic for this 
   }
 });
 
+test('Staging preview allows runtime Demo flags and still rejects Live trading', () => {
+  const report = validateDeploymentEnvironment({
+    ...validPreview,
+    SMARTEXIT_TRADING_ENVIRONMENT: 'DEMO',
+    BINANCE_FUTURES_TRADING_ENABLED: 'true',
+    BINANCE_FUTURES_DEMO_TRADING_ENABLED: 'true',
+    BINANCE_FUTURES_DEMO_VERIFIED: 'true',
+  }, demoSource);
+  assert.equal(report.valid, true, report.errors.join('\n'));
+  assert.equal(report.checks.executionGatesDisabled, true);
+  assert.equal(report.checks.runtimeDemoGatesSeparated, true);
+
+  const live = validateDeploymentEnvironment({
+    ...validPreview,
+    SMARTEXIT_TRADING_ENVIRONMENT: 'DEMO',
+    BINANCE_FUTURES_LIVE_TRADING_APPROVED: 'true',
+    BINANCE_FUTURES_DEMO_TRADING_ENABLED: 'true',
+  }, demoSource);
+  assert.equal(live.valid, false);
+  assert.ok(live.errors.some((error) => error.includes('BINANCE_FUTURES_LIVE_TRADING_APPROVED')));
+});
+
 test('Preview fails closed on Production key reuse and enabled trading gates', () => {
   const reusedKey = '2'.repeat(64);
   const reusedFingerprint = createHash('sha256').update(Buffer.from(reusedKey, 'hex')).digest('hex');
