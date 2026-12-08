@@ -19,6 +19,7 @@ function extractDatabaseProjectRef(env: NodeJS.ProcessEnv): string | null {
   if (connectionString) {
     try {
       const url = new URL(connectionString);
+      if (/\.neon\.tech$/i.test(url.hostname)) return 'neon';
       const directHost = /^db\.([a-z0-9-]+)\.supabase\.co$/i.exec(url.hostname);
       if (directHost) return directHost[1].toLowerCase();
       const user = decodeURIComponent(url.username);
@@ -56,6 +57,9 @@ export function assertDatabaseTargetIsolation(env: NodeJS.ProcessEnv = process.e
 
   const stagingRef = env.SMARTEXIT_STAGING_SUPABASE_PROJECT_REF?.trim().toLowerCase();
   if (stagingRef && dbRef && dbRef !== stagingRef) {
+    if (dbRef === 'neon' && env.SMARTEXIT_STAGING_RELATIONAL_DATABASE?.trim().toLowerCase() === 'neon') {
+      return;
+    }
     throw new Error(`Database project ref (${dbRef}) does not match configured Staging project (${stagingRef}).`);
   }
 }

@@ -6,6 +6,7 @@ import { sharedCandleCache } from '../../../lib/candle-cache';
 import { isDatabaseConfigured, query } from '../../../lib/db';
 import { getScannerV2State } from '../../../lib/scanner-scheduler';
 import { binanceWsKlineEngine } from '../../../lib/ws-kline-engine';
+import { pingMongo } from '../../../lib/mongo';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -39,6 +40,7 @@ export async function GET(request: NextRequest) {
       dbOk = false;
     }
   }
+  const mongo = await pingMongo();
 
   const wsHealth = binanceWsKlineEngine.getHealth();
   const cb = binanceRateLimiter.getStatus();
@@ -62,6 +64,7 @@ export async function GET(request: NextRequest) {
         ok: dbOk,
         latencyMs: dbLatencyMs,
       },
+      mongo,
       binanceRateLimit: {
         state: cb.state,
         usedWeight1m: cb.usedWeight1m,

@@ -47,6 +47,16 @@ test('valid Preview requires project isolation, staging key fingerprint, and dis
   assert.equal(report.checks.demoEndpointPinnedWithoutFallback, true);
 });
 
+test('Neon is an approved Staging relational target while Supabase remains the Auth identity', () => {
+  const report = validateDeploymentEnvironment({
+    ...validPreview,
+    DATABASE_URL: 'postgresql://neon-user:placeholder@ep-round-fire-bi162cxa-pooler.c-5.ap-southeast-1.aws.neon.tech/smartexit_clean_staging',
+    SMARTEXIT_STAGING_RELATIONAL_DATABASE: 'neon',
+  }, demoSource);
+  assert.equal(report.valid, true, report.errors.join('\n'));
+  assert.equal(report.checks.databaseProjectMatches, true);
+});
+
 test('Preview fails closed on unknown or Production database identity', () => {
   const unknown = validateDeploymentEnvironment({
     ...validPreview,

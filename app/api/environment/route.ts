@@ -17,6 +17,7 @@ function extractDatabaseRef(env: NodeJS.ProcessEnv): string | null {
   if (conn) {
     try {
       const url = new URL(conn);
+      if (/\.neon\.tech$/i.test(url.hostname)) return 'neon';
       const direct = /^db\.([a-z0-9-]+)\.supabase\.co$/i.exec(url.hostname);
       if (direct) return direct[1].toLowerCase();
       const user = decodeURIComponent(url.username);
@@ -44,8 +45,8 @@ export async function GET() {
   const publicRef = extractPublicRef(env.NEXT_PUBLIC_SUPABASE_URL);
   const dbRef = extractDatabaseRef(env);
 
-  // Safety Gate: If database and public references are both present, they MUST match.
-  if (publicRef && dbRef && publicRef !== dbRef) {
+  // Supabase Auth and a Neon relational database are separate Staging dependencies.
+  if (publicRef && dbRef && dbRef !== 'neon' && publicRef !== dbRef) {
     return Response.json(
       {
         ok: false,
@@ -81,7 +82,9 @@ export async function GET() {
       ok: true,
       status: 'STAGING',
       label: 'Staging · Sydney',
-      projectRef: activeRef || stagingExpectedRef,
+      projectRef: dbRef === 'neon' ? 'neon:smartexit-clean-staging' : activeRef || stagingExpectedRef,
+      relationalDatabase: dbRef === 'neon' ? 'neon' : 'supabase',
+      authProjectRef: publicRef || stagingExpectedRef,
       region: 'ap-southeast-2',
       hosting: env.RENDER ? 'Render Staging' : (vercelEnv ? 'Vercel Preview' : 'Staging'),
       liveTradingEnabled: false,

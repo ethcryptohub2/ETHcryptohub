@@ -58,6 +58,7 @@ function projectRefFromDatabase(env) {
   if (connectionString) {
     try {
       const url = new URL(connectionString);
+      if (/\.neon\.tech$/i.test(url.hostname)) return 'neon';
       const directHost = /^db\.([a-z0-9-]+)\.supabase\.co$/i.exec(url.hostname);
       if (directHost) return directHost[1].toLowerCase();
       const user = decodeURIComponent(url.username);
@@ -149,12 +150,18 @@ export function validateDeploymentEnvironment(env, binanceSource = '') {
     errors.push('SMARTEXIT_STAGING_SUPABASE_PROJECT_REF must identify the approved Staging project.');
   }
   checks.publicProjectMatches = Boolean(expectedRef && publicRef === expectedRef);
-  checks.databaseProjectMatches = Boolean(expectedRef && dbRef === expectedRef);
+  const neonRelationalTarget =
+    isPreviewOrStaging &&
+    env.SMARTEXIT_STAGING_RELATIONAL_DATABASE?.trim().toLowerCase() === 'neon' &&
+    dbRef === 'neon';
+  checks.databaseProjectMatches = neonRelationalTarget || Boolean(expectedRef && dbRef === expectedRef);
   if (!checks.publicProjectMatches) {
     errors.push('The Supabase public URL does not match the approved project reference.');
   }
   if (!checks.databaseProjectMatches) {
-    errors.push('The database target could not be verified as the approved Supabase project.');
+    errors.push(neonRelationalTarget
+      ? 'The Neon database target could not be verified.'
+      : 'The database target could not be verified as the approved Supabase project.');
   }
 
   if (isPreviewOrStaging) {
