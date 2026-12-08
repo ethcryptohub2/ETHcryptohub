@@ -5,8 +5,11 @@ import { processPersistedSignalLifecycle } from './signal-lifecycle';
 import { TABLE_PAGE_SIZE } from './pagination';
 import {
   attachSignalToQualityDecision,
+  emitFinalSignalApproved,
   evaluateSharedSignalApproval,
   resolveFreshBtcRegimeFromSnapshots,
+  type FinalApprovedSignalEvent,
+  type FinalSignalApprovedListener,
 } from './signal-quality-gate';
 import {
   getAiHubSignalId,
@@ -285,12 +288,12 @@ function stableSignalKey(candidate: MarketScannerCandidate) {
   return `${candidate.symbol}:${candidate.timeframe}:${candidate.side}:${closeAt}`;
 }
 
-export async function insertSignal(
+async function insertSignalWithOutcome(
   client: PoolClient,
   candidate: MarketScannerCandidate,
   settings: NotificationSystemSettings,
   aiAdvisory?: AiHubSignalAdvisory,
-) {
+): Promise<{ id: string; approvedEvent: FinalApprovedSignalEvent } | null> {
   if (
     candidate.status !== 'READY' ||
     (candidate.side !== 'LONG' && candidate.side !== 'SHORT') ||
@@ -311,6 +314,9 @@ export async function insertSignal(
   ) return null;
 
   const signalKey = stableSignalKey(candidate);
+  const atrDelta = candidate.supertrend.atr * settings.entryZoneAtrFraction;
+  const entryZoneLow = Math.max(candidate.setup.entryPrice * 0.000001, candidate.setup.entryPrice - atrDelta);
+  const entryZoneHigh = candidate.setup.entryPrice + atrDelta;
   const quality = await evaluateSharedSignalApproval(client, {
     signalKey,
     scannerType: 'STANDARD',
@@ -320,7 +326,12 @@ export async function insertSignal(
     generatedAtMs: Date.parse(candidate.lastCandleCloseAt),
     evaluatedAtMs: Date.now(),
     entryPrice: candidate.setup.entryPrice,
+    currentPrice: candidate.price ?? candidate.setup.entryPrice,
+    entryZoneLow,
+    entryZoneHigh,
     stopLoss: candidate.setup.initialStop,
+    tp1: candidate.setup.tp1,
+    tp2: candidate.setup.tp2,
     tp3: candidate.setup.tp3,
     setupScore: candidate.score.value,
     quoteVolume24h: candidate.quoteVolume24h,
@@ -346,9 +357,6 @@ export async function insertSignal(
     inputSnapshot: candidate,
   });
   if (!quality.effectiveApproved) return null;
-  const atrDelta = candidate.supertrend.atr * settings.entryZoneAtrFraction;
-  const entryZoneLow = Math.max(candidate.setup.entryPrice * 0.000001, candidate.setup.entryPrice - atrDelta);
-  const entryZoneHigh = candidate.setup.entryPrice + atrDelta;
   const validityMinutes = settings.validityMinutes[candidate.timeframe] ?? DEFAULT_VALIDITY[candidate.timeframe];
   const inserted = await client.query<{ id: string }>(
     `INSERT INTO public.market_signals (
@@ -460,14 +468,49 @@ export async function insertSignal(
       JSON.stringify(['BINANCE_USDM_TICKER_LAST_PRICE', 'BINANCE_USDM_KLINES']),
     ],
   );
-  return id;
+  return {
+    id,
+    approvedEvent: {
+      signalId: id,
+      signalKey,
+      scannerType: 'STANDARD',
+      symbol: candidate.symbol,
+      timeframe: candidate.timeframe,
+      side: candidate.side,
+      entryPrice: candidate.setup.entryPrice,
+      stopLoss: candidate.setup.initialStop,
+      tp1: candidate.setup.tp1,
+      tp2: candidate.setup.tp2,
+      tp3: candidate.setup.tp3,
+      technicalScore: quality.score,
+      aiScore: quality.aiScore,
+      riskReward: quality.riskReward,
+      decisionId: quality.decisionId,
+      approvedAt: new Date().toISOString(),
+    },
+  };
+}
+
+export async function insertSignal(
+  client: PoolClient,
+  candidate: MarketScannerCandidate,
+  settings: NotificationSystemSettings,
+  aiAdvisory?: AiHubSignalAdvisory,
+) {
+  const outcome = await insertSignalWithOutcome(client, candidate, settings, aiAdvisory);
+  return outcome?.id ?? null;
 }
 
 export async function persistSignalScan(
   candidates: MarketScannerCandidate[],
   settings: NotificationSystemSettings,
-  options: { dispatchNotifications?: boolean } = {},
-): Promise<{ created: number; createdSignalIds: string[]; signals: Record<string, { id: string; generatedAt: string; expiresAt: string; status: SignalStatus }> }> {
+  options: { dispatchNotifications?: boolean; onApprovedSignal?: FinalSignalApprovedListener } = {},
+): Promise<{
+  created: number;
+  createdSignalIds: string[];
+  approvedSignals: FinalApprovedSignalEvent[];
+  signals: Record<string, { id: string; generatedAt: string; expiresAt: string; status: SignalStatus }>;
+}> {
   let aiAdvisories: Map<string, AiHubSignalAdvisory> | null = null;
   if (isAiHubSignalSupervisorRequested()) {
     let btcRegime: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE' = 'UNAVAILABLE';
@@ -486,21 +529,26 @@ export async function persistSignalScan(
   }
 
   let createdSignalIds: string[] = [];
+  let approvedSignals: FinalApprovedSignalEvent[] = [];
   try {
     await retryDatabaseWrite(async () => {
       createdSignalIds = [];
+      approvedSignals = [];
       const client = await pool().connect();
       try {
         await client.query('BEGIN');
         for (const candidate of candidates) {
           const hubSignalId = getAiHubSignalId(candidate);
-          const createdId = await insertSignal(
+          const outcome = await insertSignalWithOutcome(
             client,
             candidate,
             settings,
             hubSignalId ? aiAdvisories?.get(hubSignalId) : undefined,
           );
-          if (createdId) createdSignalIds.push(createdId);
+          if (outcome) {
+            createdSignalIds.push(outcome.id);
+            approvedSignals.push(outcome.approvedEvent);
+          }
         }
         await client.query('COMMIT');
       } catch (error) {
@@ -519,6 +567,17 @@ export async function persistSignalScan(
     throw error;
   }
 
+  for (const approvedEvent of approvedSignals) {
+    if (options.onApprovedSignal) {
+      try {
+        await options.onApprovedSignal(approvedEvent);
+      } catch (error) {
+        console.error('Standard signal onApprovedSignal hook failed:', error instanceof Error ? error.message : 'Unknown hook error.');
+      }
+    }
+    await emitFinalSignalApproved(approvedEvent);
+  }
+
   if (options.dispatchNotifications !== false) {
     try {
       await dispatchSignalEvents(settings);
@@ -526,7 +585,12 @@ export async function persistSignalScan(
       console.error('Standard signal event dispatch failed; pending outbox events remain retryable:', error instanceof Error ? error.message : 'Unknown event dispatch error.');
     }
   }
-  return { created: createdSignalIds.length, createdSignalIds, signals: await getPersistedSignalMetadata(candidates) };
+  return {
+    created: createdSignalIds.length,
+    createdSignalIds,
+    approvedSignals,
+    signals: await getPersistedSignalMetadata(candidates),
+  };
 }
 
 export async function getPersistedSignalMetadata(candidates: MarketScannerCandidate[]) {

@@ -442,17 +442,77 @@ function createCustomerBinanceLifecycle(
   });
 }
 
-async function getSignal(signalId: string): Promise<Signal> {
-  const result = await query<Signal>(
-    `SELECT id::TEXT, signal_key, scanner_type, symbol, side, entry_price::TEXT, initial_stop::TEXT,
-            entry_zone_low::TEXT, entry_zone_high::TEXT, tp1::TEXT, tp2::TEXT, tp3::TEXT,
-            generated_at, expires_at, status, entry_status
-       FROM public.market_signals
-      WHERE id = $1 AND public.signal_quality_allows(id)`,
+export function isMarkPriceWithinEntryZone(markPrice: number, entryZoneLow: number, entryZoneHigh: number): boolean {
+  return (
+    Number.isFinite(markPrice) &&
+    markPrice > 0 &&
+    Number.isFinite(entryZoneLow) &&
+    Number.isFinite(entryZoneHigh) &&
+    entryZoneLow > 0 &&
+    entryZoneHigh >= entryZoneLow &&
+    markPrice >= entryZoneLow &&
+    markPrice <= entryZoneHigh
+  );
+}
+
+export function classifyDemoSkipReason(reasonMessage: string, fallbackStatus?: string): string {
+  const msg = reasonMessage || '';
+  if (msg.includes('PRICE_OUTSIDE_ENTRY_RANGE') || msg.includes("outside this signal's valid entry zone")) {
+    return 'PRICE_OUTSIDE_ENTRY_RANGE';
+  }
+  if (msg.includes('AI_NOT_APPROVED')) return 'AI_NOT_APPROVED';
+  if (msg.includes('DAILY_EXECUTION_CAP') || msg.includes('Daily Demo execution cap')) return 'DAILY_EXECUTION_CAP';
+  if (msg.includes('MAX_OPEN_POSITIONS') || msg.includes('maximum concurrent open') || msg.includes('Maximum open positions')) {
+    return 'MAX_OPEN_POSITIONS';
+  }
+  if (msg.includes('DAILY_LOSS_LIMIT') || msg.includes('maximum daily loss') || msg.includes('daily-loss limit')) {
+    return 'DAILY_LOSS_LIMIT';
+  }
+  if (
+    msg.includes('DUPLICATE_SYMBOL') ||
+    msg.includes('An open position already exists for this pair') ||
+    msg.includes('Existing open orders') ||
+    msg.includes('Existing conditional orders') ||
+    msg.includes('already has an execution record')
+  ) {
+    return 'DUPLICATE_SYMBOL';
+  }
+  if (msg.includes('MAX_COMBINED_EXPOSURE') || msg.includes('maximum aggregate open exposure')) {
+    return 'MAX_COMBINED_EXPOSURE';
+  }
+  if (msg.includes('TP1_ALREADY_REACHED') || msg.includes('TP1 has already been reached')) {
+    return 'TP1_ALREADY_REACHED';
+  }
+  if (msg.includes('Emergency stop') || msg.includes('kill switch')) return 'EMERGENCY_STOP_ACTIVE';
+  if (msg.includes('no longer active') || msg.includes('too old') || msg.includes('SIGNAL_EXPIRED')) {
+    return 'SIGNAL_EXPIRED';
+  }
+  if (fallbackStatus === 'FAILED' || fallbackStatus === 'PROTECTION_FAILED') return fallbackStatus;
+  return 'EXECUTION_SKIPPED';
+}
+
+async function getSignal(signalId: string, requireAiApprove = false): Promise<Signal> {
+  const result = await query<Signal & { ai_approved: boolean }>(
+    `SELECT s.id::TEXT, s.signal_key, s.scanner_type, s.symbol, s.side, s.entry_price::TEXT, s.initial_stop::TEXT,
+            s.entry_zone_low::TEXT, s.entry_zone_high::TEXT, s.tp1::TEXT, s.tp2::TEXT, s.tp3::TEXT,
+            s.generated_at, s.expires_at, s.status, s.entry_status,
+            EXISTS (
+              SELECT 1
+                FROM public.signal_quality_decisions qd
+               WHERE (qd.signal_id = s.id OR qd.signal_key = s.signal_key)
+                 AND qd.deterministic_approved = TRUE
+                 AND qd.ai_advisory->>'source' = 'AI_HUB'
+                 AND qd.ai_advisory->>'decision' = 'APPROVE'
+            ) AS ai_approved
+       FROM public.market_signals s
+      WHERE s.id = $1 AND public.signal_quality_allows(s.id)`,
     [signalId],
   );
   const signal = result.rows[0];
   if (!signal) throw new BinanceFuturesError('Signal not found.', 404);
+  if (requireAiApprove && !signal.ai_approved) {
+    throw new BinanceFuturesError('AI_NOT_APPROVED: Signal is not AI-approved for automatic Demo execution.', 409);
+  }
   if (signal.status !== 'ACTIVE' || signal.entry_status !== 'OPEN' || Date.parse(signal.expires_at) <= Date.now()) {
     throw new BinanceFuturesError('This signal is no longer active and cannot be executed.', 409);
   }
@@ -567,10 +627,54 @@ export async function fetchDailyIncomeNetRealized(
     .reduce((total, entry) => total + Number(entry.income), 0);
 }
 
+const MAX_STANDARD_OPEN_POSITIONS = 3;
+const MAX_HIGH_RISK_OPEN_POSITIONS = 2;
 const MAX_COMBINED_OPEN_POSITIONS = 5;
 const MAX_COMBINED_DAILY_LOSS_PERCENT = 2;
 const MAX_COMBINED_OPEN_NOTIONAL_USDT = 500;
+const MAX_DEMO_NOTIONAL_USDT = 100;
+const MAX_DEMO_LEVERAGE = 5;
 const MAX_DAILY_DEMO_EXECUTIONS = 5;
+
+function maxOpenPositionsForStrategy(strategy: 'STANDARD' | 'HIGH_RISK_SCALPING', profileMax: number | null): number {
+  const strategyHardCap = strategy === 'HIGH_RISK_SCALPING' ? MAX_HIGH_RISK_OPEN_POSITIONS : MAX_STANDARD_OPEN_POSITIONS;
+  return Math.min(profileMax ?? strategyHardCap, strategyHardCap, MAX_COMBINED_OPEN_POSITIONS);
+}
+
+async function assertMarkPriceInEntryRange(
+  adapter: BinanceAdapter,
+  signal: Signal,
+  stopPrice?: string,
+  targetPrice?: string,
+): Promise<number> {
+  const markPrice = await getMarkPrice(adapter, signal.symbol);
+  const zoneLow = Number(signal.entry_zone_low);
+  const zoneHigh = Number(signal.entry_zone_high);
+  if (!isMarkPriceWithinEntryZone(markPrice, zoneLow, zoneHigh)) {
+    throw new BinanceFuturesError(
+      `PRICE_OUTSIDE_ENTRY_RANGE: Current Binance mark price (${markPrice}) is outside this signal's valid entry zone [${zoneLow}, ${zoneHigh}].`,
+      409,
+    );
+  }
+  if (hasReachedTarget(signal.side, markPrice.toString(), signal.tp1)) {
+    throw new BinanceFuturesError(
+      'TP1_ALREADY_REACHED: TP1 has already been reached; a new position cannot safely arm its trailing stop.',
+      409,
+    );
+  }
+  if (stopPrice !== undefined && targetPrice !== undefined) {
+    const validBrackets = signal.side === 'LONG'
+      ? Number(stopPrice) < markPrice && markPrice < Number(targetPrice)
+      : Number(targetPrice) < markPrice && markPrice < Number(stopPrice);
+    if (!validBrackets) {
+      throw new BinanceFuturesError(
+        'PRICE_OUTSIDE_ENTRY_RANGE: Current Binance mark price moved past stop or take-profit trigger.',
+        409,
+      );
+    }
+  }
+  return markPrice;
+}
 
 export async function assertStrategyRiskLimits(
   adapter: BinanceAdapter,
@@ -731,14 +835,8 @@ async function computeOrder(
   await assertStrategyRiskLimits(adapter, profile, Number(balance.walletBalance));
   const [info, markPrice] = await Promise.all([
     getSymbolInfo(adapter, signal.symbol),
-    getMarkPrice(adapter, signal.symbol),
+    assertMarkPriceInEntryRange(adapter, signal),
   ]);
-  if (markPrice < Number(signal.entry_zone_low) || markPrice > Number(signal.entry_zone_high)) {
-    throw new BinanceFuturesError("Current Binance mark price is outside this signal's valid entry zone.", 409);
-  }
-  if (hasReachedTarget(signal.side, markPrice.toString(), signal.tp1)) {
-    throw new BinanceFuturesError('TP1 has already been reached; a new position cannot safely arm its trailing stop.', 409);
-  }
   const lotType = info.filters.find((filter) => filter.filterType === 'MARKET_LOT_SIZE' && Number(filter.stepSize) > 0)
     ? 'MARKET_LOT_SIZE'
     : 'LOT_SIZE';
@@ -765,6 +863,9 @@ async function computeOrder(
   
   // Enforce customer's authoritative saved strategy leverage against Binance symbol bracket limits
   const requestedLeverage = profile.leverage || 1;
+  if (environment === 'DEMO' && requestedLeverage > MAX_DEMO_LEVERAGE) {
+    throw new BinanceFuturesError(`Selected leverage (${requestedLeverage}x) exceeds Demo max leverage (${MAX_DEMO_LEVERAGE}x). Trade skipped.`, 422);
+  }
   if (!maxLeverage || requestedLeverage > maxLeverage) {
     throw new BinanceFuturesError(`Selected leverage (${requestedLeverage}x) exceeds this pair's Binance limit (${maxLeverage || 'unavailable'}x). Trade skipped.`, 422);
   }
@@ -775,9 +876,14 @@ async function computeOrder(
   const equity = Number(balance.walletBalance);
   const available = Number(balance.availableBalance);
   
-  // Authoritative risk sizing from customer strategy profile
-  const maxNotionalCap = Number(profile.max_notional_usdt ?? 500.00);
-  const maxRiskPct = Number(profile.risk_percentage || 1.0);
+  // Authoritative risk sizing from customer strategy profile (Demo capped at $100 notional, 1% Standard / 0.5% High-Risk)
+  const maxNotionalCap = environment === 'DEMO'
+    ? Math.min(Number(profile.max_notional_usdt ?? MAX_DEMO_NOTIONAL_USDT), MAX_DEMO_NOTIONAL_USDT)
+    : Number(profile.max_notional_usdt ?? 500.00);
+  const maxRiskCap = environment === 'DEMO'
+    ? (profile.strategy === 'HIGH_RISK_SCALPING' ? 0.5 : 1.0)
+    : Number(profile.risk_percentage || 1.0);
+  const maxRiskPct = Math.min(Number(profile.risk_percentage || maxRiskCap), maxRiskCap);
   const riskAmount = (equity * maxRiskPct) / 100;
 
   let calculatedNotional: number;
@@ -1061,7 +1167,7 @@ export async function executeSignal(
     await assertLiveAccess(userId, environment, mode, signalForPolicy.scanner_type === 'HIGH_RISK' ? 'HIGH_RISK' : 'STANDARD');
   }
   await assertEmergencyStopClear(userId, environment);
-  const signal = await getSignal(signalId);
+  const signal = await getSignal(signalId, environment === 'DEMO' && mode === 'AUTOMATIC');
   const strategy = strategyForSignal(signal.scanner_type);
   assertSignalStrategy(signal.scanner_type, strategy);
   const profile = await requireExecutableStrategy(userId, strategy, 'BINANCE', environment, mode);
@@ -1125,8 +1231,9 @@ export async function executeSignal(
     try {
       await client.query('BEGIN');
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`demo-exec:${userId}`]);
-      const openRows = await client.query<{ cnt: number }>(
-        `SELECT COUNT(*)::int AS cnt
+      const openRows = await client.query<{ cnt: number; total_notional: number }>(
+        `SELECT COUNT(*)::int AS cnt,
+                COALESCE(SUM(notional_usdt), 0)::float8 AS total_notional
            FROM public.trade_executions
           WHERE user_id = $1
             AND environment = $2
@@ -1134,8 +1241,25 @@ export async function executeSignal(
             AND execution_status IN ('EXECUTING', 'OPEN', 'ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED')`,
         [userId, environment],
       );
-      if ((openRows.rows[0]?.cnt ?? 0) >= Math.min(profile.max_open_positions ?? MAX_COMBINED_OPEN_POSITIONS, MAX_COMBINED_OPEN_POSITIONS)) {
-        throw new BinanceFuturesError('The account has reached the maximum concurrent open or in-flight Demo position limit.', 409);
+      if ((openRows.rows[0]?.cnt ?? 0) >= MAX_COMBINED_OPEN_POSITIONS) {
+        throw new BinanceFuturesError('MAX_OPEN_POSITIONS: The account has reached the maximum combined concurrent open or in-flight Demo position limit (5).', 409);
+      }
+      if ((openRows.rows[0]?.total_notional ?? 0) + Number(prepared.notionalUsdt) > MAX_COMBINED_OPEN_NOTIONAL_USDT) {
+        throw new BinanceFuturesError(`MAX_COMBINED_EXPOSURE: Combined Demo open exposure ($${MAX_COMBINED_OPEN_NOTIONAL_USDT} max) would be exceeded.`, 409);
+      }
+      const strategyOpenRows = await client.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt
+           FROM public.trade_executions
+          WHERE user_id = $1
+            AND environment = $2
+            AND strategy = $3
+            AND closed_at IS NULL
+            AND execution_status IN ('EXECUTING', 'OPEN', 'ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED')`,
+        [userId, environment, strategy],
+      );
+      const strategyLimit = maxOpenPositionsForStrategy(strategy, profile.max_open_positions);
+      if ((strategyOpenRows.rows[0]?.cnt ?? 0) >= strategyLimit) {
+        throw new BinanceFuturesError(`MAX_OPEN_POSITIONS: ${strategy} has reached its maximum concurrent open Demo position limit (${strategyLimit}).`, 409);
       }
       const dailyRows = await client.query<{ cnt: number }>(
         `SELECT COUNT(*)::int AS cnt
@@ -1147,7 +1271,7 @@ export async function executeSignal(
         [userId, environment],
       );
       if ((dailyRows.rows[0]?.cnt ?? 0) >= MAX_DAILY_DEMO_EXECUTIONS) {
-        throw new BinanceFuturesError(`Daily Demo execution cap (${MAX_DAILY_DEMO_EXECUTIONS}/day) reached.`, 409);
+        throw new BinanceFuturesError(`DAILY_EXECUTION_CAP: Daily Demo execution cap (${MAX_DAILY_DEMO_EXECUTIONS}/day) reached.`, 409);
       }
       const res = await client.query<{ id: string }>(insertSql, insertValues);
       await client.query('COMMIT');
@@ -1211,7 +1335,7 @@ export async function executeSignal(
     }
 
     const [currentSignal, currentProfile] = await Promise.all([
-      getSignal(signalId),
+      getSignal(signalId, environment === 'DEMO' && mode === 'AUTOMATIC'),
       requireExecutableStrategy(userId, strategy, 'BINANCE', environment, mode),
     ]);
     if (
@@ -1244,6 +1368,8 @@ export async function executeSignal(
       }, async () => undefined, executionId);
       await assertEmergencyStopClear(userId, 'LIVE');
       await assertLiveAccess(userId, 'LIVE', mode, signal.scanner_type);
+    } else {
+      await assertMarkPriceInEntryRange(adapter, currentSignal, prepared.stopPrice, prepared.targetPrice);
     }
 
     let order: unknown;
@@ -2013,6 +2139,7 @@ export interface DemoAutoTelemetryEntry {
   exchange: string;
   environment: string;
   status: 'EXECUTED' | 'SKIPPED' | 'FAILED';
+  reasonCode?: string;
   reasonMessage: string;
   executionId?: string;
 }
@@ -2038,7 +2165,7 @@ async function appendDemoAutoTelemetry(events: DemoAutoTelemetryEntry[]) {
   }
 }
 
-export async function processNewAutomaticTrades(signalIds: string[]) {
+export async function dispatchDemoExecution(signalIds: string[]) {
   if (process.env.WORKER_SAFE_MODE === 'true' ||
       process.env.DEMO_ORDER_DISPATCH_ENABLED !== 'true' ||
       process.env.SMARTEXIT_CUSTOMER_DEMO_AUTO_EXECUTION_ENABLED !== 'true' ||
@@ -2092,23 +2219,75 @@ export async function processNewAutomaticTrades(signalIds: string[]) {
   if (!candidateSignalIds.length) return;
   const telemetryEvents: DemoAutoTelemetryEntry[] = [];
   for (const signalId of candidateSignalIds) {
-    const signal = await query<{ scanner_type: Signal['scanner_type']; symbol?: string; side?: string }>(
-      `SELECT scanner_type, symbol, side FROM public.market_signals s
-        WHERE s.id = $1 AND public.signal_quality_allows(s.id)
-          AND EXISTS (
-            SELECT 1
-              FROM public.signal_quality_decisions qd
-             WHERE (qd.signal_id = s.id OR qd.signal_key = s.signal_key)
-               AND qd.deterministic_approved = TRUE
-               AND qd.ai_advisory->>'source' = 'AI_HUB'
-               AND qd.ai_advisory->>'decision' = 'APPROVE'
-          )
-          AND s.entry_expires_at > statement_timestamp() AND s.expires_at > statement_timestamp()`,
+    const signal = await query<{
+      scanner_type: Signal['scanner_type'];
+      symbol?: string;
+      side?: string;
+      status?: string;
+      quality_allows?: boolean;
+      not_expired?: boolean;
+      ai_approved?: boolean;
+      ai_decision?: string | null;
+    }>(
+      `SELECT s.scanner_type, s.symbol, s.side, s.status,
+              public.signal_quality_allows(s.id) AS quality_allows,
+              (s.entry_expires_at > statement_timestamp() AND s.expires_at > statement_timestamp()) AS not_expired,
+              EXISTS (
+                SELECT 1
+                  FROM public.signal_quality_decisions qd
+                 WHERE (qd.signal_id = s.id OR qd.signal_key = s.signal_key)
+                   AND qd.deterministic_approved = TRUE
+                   AND qd.ai_advisory->>'source' = 'AI_HUB'
+                   AND qd.ai_advisory->>'decision' = 'APPROVE'
+              ) AS ai_approved,
+              (
+                SELECT qd.ai_advisory->>'decision'
+                  FROM public.signal_quality_decisions qd
+                 WHERE (qd.signal_id = s.id OR qd.signal_key = s.signal_key)
+                 ORDER BY qd.created_at DESC NULLS LAST
+                 LIMIT 1
+              ) AS ai_decision
+         FROM public.market_signals s
+        WHERE s.id = $1`,
       [signalId],
     );
     const sigRow = signal.rows[0];
     if (!sigRow) continue;
     const strategy = strategyForSignal(sigRow.scanner_type);
+    if (!sigRow.not_expired || sigRow.status !== 'ACTIVE') {
+      if (signalIds.includes(signalId)) {
+        telemetryEvents.push({
+          at: new Date().toISOString(),
+          userId: 0,
+          signalId,
+          symbol: sigRow.symbol ?? '',
+          side: sigRow.side ?? '',
+          strategy,
+          exchange: 'BINANCE',
+          environment: 'DEMO',
+          status: 'SKIPPED',
+          reasonCode: 'SIGNAL_EXPIRED',
+          reasonMessage: `SIGNAL_EXPIRED: Signal ${sigRow.symbol ?? signalId} is ${sigRow.status ?? 'INACTIVE'} or expired.`,
+        });
+      }
+      continue;
+    }
+    if (!sigRow.quality_allows || !sigRow.ai_approved) {
+      telemetryEvents.push({
+        at: new Date().toISOString(),
+        userId: 0,
+        signalId,
+        symbol: sigRow.symbol ?? '',
+        side: sigRow.side ?? '',
+        strategy,
+        exchange: 'BINANCE',
+        environment: 'DEMO',
+        status: 'SKIPPED',
+        reasonCode: 'AI_NOT_APPROVED',
+        reasonMessage: `AI_NOT_APPROVED: Signal ${sigRow.symbol ?? signalId} is not AI-approved (decision=${sigRow.ai_decision ?? 'NONE'}, qualityAllows=${Boolean(sigRow.quality_allows)}).`,
+      });
+      continue;
+    }
     const configuredUsers = await query<{ user_id: number; environment: TradingEnvironment; exchange: string }>(
       `SELECT DISTINCT s.user_id, s.environment, s.exchange
          FROM public.user_strategy_settings s
@@ -2155,7 +2334,8 @@ export async function processNewAutomaticTrades(signalIds: string[]) {
           exchange: profileExchange || 'BINANCE',
           environment,
           status: 'SKIPPED',
-          reasonMessage: `Daily Demo execution cap (${MAX_DAILY_DEMO_EXECUTIONS}/day) reached.`,
+          reasonCode: 'DAILY_EXECUTION_CAP',
+          reasonMessage: `DAILY_EXECUTION_CAP: Daily Demo execution cap (${MAX_DAILY_DEMO_EXECUTIONS}/day) reached.`,
         });
         continue;
       }
@@ -2201,10 +2381,12 @@ export async function processNewAutomaticTrades(signalIds: string[]) {
                 exchange,
                 environment: env,
                 status: 'EXECUTED',
+                reasonCode: 'EXECUTED',
                 reasonMessage: `Protected Demo order executed (${outcome.id ?? 'recorded'}).`,
                 executionId: 'id' in outcome && typeof outcome.id === 'string' ? outcome.id : undefined,
               });
             } else if (st !== 'SKIPPED_EXISTING' && st !== 'DUPLICATE') {
+              const reasonMsg = 'error' in outcome && typeof outcome.error === 'string' ? outcome.error.slice(0, 240) : st;
               telemetryEvents.push({
                 at: new Date().toISOString(),
                 userId,
@@ -2215,7 +2397,8 @@ export async function processNewAutomaticTrades(signalIds: string[]) {
                 exchange,
                 environment: env,
                 status: st === 'FAILED' || st === 'PROTECTION_FAILED' ? 'FAILED' : 'SKIPPED',
-                reasonMessage: 'error' in outcome && typeof outcome.error === 'string' ? outcome.error.slice(0, 240) : st,
+                reasonCode: classifyDemoSkipReason(reasonMsg, st),
+                reasonMessage: reasonMsg,
               });
             }
           }
@@ -2236,6 +2419,7 @@ export async function processNewAutomaticTrades(signalIds: string[]) {
             exchange,
             environment: env,
             status: 'SKIPPED',
+            reasonCode: classifyDemoSkipReason(msg),
             reasonMessage: msg,
           });
           return null;
@@ -2246,6 +2430,10 @@ export async function processNewAutomaticTrades(signalIds: string[]) {
     }
   }
   await appendDemoAutoTelemetry(telemetryEvents);
+}
+
+export async function processNewAutomaticTrades(signalIds: string[]) {
+  return dispatchDemoExecution(signalIds);
 }
 
 export async function listUserExecutions(userId: number, input: {

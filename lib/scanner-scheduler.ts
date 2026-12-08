@@ -28,6 +28,7 @@ import {
   persistSignalScan,
   processSignalLifecycle,
 } from './notifications';
+import { triggerImmediateSquarePublishForSignals } from './social-automation/instant-publish';
 import {
   getEnabledScannerSymbols,
   getScannerSyncState,
@@ -581,13 +582,20 @@ async function executeCoordinatedV2Cycle(options: {
         const persisted = await persistSignalScan(result.candidates, settings, {
           dispatchNotifications: options.deliverNotifications ?? true,
         });
-        const batchCreatedIds: string[] = [...persisted.createdSignalIds];
         if ((options.deliverNotifications ?? true) && persisted.created > 0) {
           await flushSignalNotifications();
+        }
+        if (persisted.createdSignalIds.length > 0) {
+          triggerImmediateSquarePublishForSignals({
+            signalIds: persisted.createdSignalIds,
+            reason: 'V2 Standard AI-Approved Final Signal',
+          });
+          await triggerImmediateDemoExecution(persisted.createdSignalIds, 'V2 Standard Auto-Execution');
         }
 
         // Shared-cache High-Risk Strategy evaluation (zero extra REST candle requests)
         let hrCreated = 0;
+        const hrCreatedIds: string[] = [];
         if (
           highRiskSettings?.enabled &&
           (timeframe === '5m' || timeframe === '15m') &&
@@ -630,7 +638,7 @@ async function executeCoordinatedV2Cycle(options: {
                 await client.query('COMMIT');
                 if (hrRes) {
                   hrCreated += 1;
-                  batchCreatedIds.push(hrRes.centralId);
+                  hrCreatedIds.push(hrRes.centralId);
                 }
               }
             } catch (error) {
@@ -640,20 +648,12 @@ async function executeCoordinatedV2Cycle(options: {
               client.release();
             }
           }
-        }
-
-        if (
-          batchCreatedIds.length > 0 &&
-          isBackgroundScannerEnabled() &&
-          process.env.WORKER_SAFE_MODE !== 'true' &&
-          process.env.DEMO_ORDER_DISPATCH_ENABLED === 'true' &&
-          tradingExecutionGate('DEMO')
-        ) {
-          try {
-            const { processNewAutomaticTrades } = await import('./trading-execution');
-            await processNewAutomaticTrades(batchCreatedIds);
-          } catch (err) {
-            console.warn('[V2 Batch Auto-Execution] Dispatch warning:', err instanceof Error ? err.message : err);
+          if (hrCreatedIds.length > 0) {
+            triggerImmediateSquarePublishForSignals({
+              signalIds: hrCreatedIds,
+              reason: 'V2 High-Risk AI-Approved Final Signal',
+            });
+            await triggerImmediateDemoExecution(hrCreatedIds, 'V2 High-Risk Auto-Execution');
           }
         }
 
@@ -804,6 +804,24 @@ export function stopFiveMinuteScheduler(): void {
   }
 }
 
+async function triggerImmediateDemoExecution(signalIds: string[], contextLabel: string): Promise<void> {
+  if (
+    signalIds.length === 0 ||
+    !isBackgroundScannerEnabled() ||
+    process.env.WORKER_SAFE_MODE === 'true' ||
+    process.env.DEMO_ORDER_DISPATCH_ENABLED !== 'true' ||
+    !tradingExecutionGate('DEMO')
+  ) {
+    return;
+  }
+  try {
+    const { dispatchDemoExecution } = await import('./trading-execution');
+    await dispatchDemoExecution(signalIds);
+  } catch (err) {
+    console.warn(`[${contextLabel}] Immediate Demo dispatch warning:`, err instanceof Error ? err.message : err);
+  }
+}
+
 async function runDemoAutomationTick(workerId: string): Promise<void> {
   if (!isBackgroundScannerEnabled() || globalForScheduler.__smartexitAutomationBusy) return;
   globalForScheduler.__smartexitAutomationBusy = true;
@@ -843,7 +861,7 @@ async function runDemoAutomationTick(workerId: string): Promise<void> {
     }
 
     if (!safeMode) {
-      const { reconcileBinanceDemoProtection, processNewAutomaticTrades } = await import('./trading-execution');
+      const { reconcileBinanceDemoProtection, dispatchDemoExecution } = await import('./trading-execution');
       const reconciled = await reconcileBinanceDemoProtection(10).catch((err) => {
         console.warn('[Automation] Demo protection reconciliation error:', err instanceof Error ? err.message : err);
         return null;
@@ -853,7 +871,7 @@ async function runDemoAutomationTick(workerId: string): Promise<void> {
           (r) => r.status === 'FAILED' || r.status === 'PROTECTION_FAILED',
         ).length;
       }
-      await processNewAutomaticTrades([]).catch((err) => {
+      await dispatchDemoExecution([]).catch((err) => {
         console.warn('[Automation] Demo signal dispatch error:', err instanceof Error ? err.message : err);
       });
     }

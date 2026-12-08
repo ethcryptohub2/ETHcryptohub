@@ -89,6 +89,10 @@ const responseSchema = z.object({
   provider: z.string().optional(),
   provider_type: z.string().optional(),
   model: z.string().optional(),
+  input_tokens: z.number().int().min(0).optional(),
+  output_tokens: z.number().int().min(0).optional(),
+  total_tokens: z.number().int().min(0).optional(),
+  latency_ms: z.number().finite().min(0).optional(),
 }).strict();
 
 export type AiHubSignalAdvisory =
@@ -105,12 +109,16 @@ export type AiHubSignalAdvisory =
       provider?: string;
       provider_type?: string;
       model?: string;
+      input_tokens?: number;
+      output_tokens?: number;
+      total_tokens?: number;
     }
   | {
       source: 'AI_HUB_GATE';
       status: 'WAIT';
       reason: string;
       shadow_mode: true;
+      latency_ms?: number;
     };
 
 export function isAiHubSignalSupervisorRequested(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -366,7 +374,7 @@ async function requestPreparedSupervisorAdvisories(
       continue;
     }
     const quality = evaluateSignalQuality(input, DEFAULT_SIGNAL_QUALITY_POLICY);
-    if (!quality.approved) {
+    if (!quality.approved || quality.score < 90 || quality.riskReward === null || quality.riskReward < 2) {
       decisions.set(candidate.id, waitAdvisory('TECHNICAL_PREFILTER_REJECTED'));
       continue;
     }
@@ -489,6 +497,13 @@ async function requestPreparedSupervisorAdvisories(
           }
 
           const latencyMs = Math.max(0, Date.now() - requestStartedAt);
+          const hubLatencyMs = parsed.data.latency_ms ?? latencyMs;
+          const inputTokens = parsed.data.input_tokens;
+          const outputTokens = parsed.data.output_tokens;
+          const totalTokens = parsed.data.total_tokens ??
+            (inputTokens !== undefined && outputTokens !== undefined
+              ? inputTokens + outputTokens
+              : undefined);
           const cacheTimestamp = Date.now();
           for (const decision of parsed.data.decisions) {
             const advisory: AiHubSignalAdvisory = {
@@ -499,11 +514,14 @@ async function requestPreparedSupervisorAdvisories(
               risks: decision.risks,
               shadow_mode: true,
               ...(parsed.data.cached !== undefined ? { cached: parsed.data.cached } : {}),
-              latency_ms: latencyMs,
+              latency_ms: hubLatencyMs,
               request_id: parsed.data.request_id,
               ...(parsed.data.provider ? { provider: parsed.data.provider } : {}),
               ...(parsed.data.provider_type ? { provider_type: parsed.data.provider_type } : {}),
               ...(parsed.data.model ? { model: parsed.data.model } : {}),
+              ...(inputTokens !== undefined ? { input_tokens: inputTokens } : {}),
+              ...(outputTokens !== undefined ? { output_tokens: outputTokens } : {}),
+              ...(totalTokens !== undefined ? { total_tokens: totalTokens } : {}),
             };
             decisions.set(decision.id, advisory);
             if (useLiveCache) {

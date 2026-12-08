@@ -31,6 +31,7 @@ const noStore = { 'Cache-Control': 'no-store' };
 type QualityDecisionSummary = {
   signalKey: string;
   qualityScore: number;
+  aiScore: number | null;
   decisionStatus: string;
   deterministicApproved: boolean;
   effectiveApproved: boolean;
@@ -38,6 +39,8 @@ type QualityDecisionSummary = {
   reasons: string[];
   aiStatus: string | null;
   aiVerdict: string | null;
+  aiReason: string | null;
+  isFinalApproved: boolean;
 };
 
 type PersistedVerifiedSignal = {
@@ -73,16 +76,30 @@ function parseQualityDecisionSummary(row: {
     ? row.ai_advisory as Record<string, unknown>
     : null;
   const rawAiVerdict = advisory?.verdict ?? advisory?.decision;
+  const aiVerdict = typeof rawAiVerdict === 'string' ? rawAiVerdict : null;
+  const aiScore = typeof advisory?.quality_score === 'number' && Number.isFinite(advisory.quality_score)
+    ? advisory.quality_score
+    : null;
+  const aiReason = typeof advisory?.reason === 'string' && advisory.reason.trim()
+    ? advisory.reason.trim()
+    : Array.isArray(advisory?.risks) && typeof advisory.risks[0] === 'string'
+      ? advisory.risks[0]
+      : null;
+  const deterministicApproved = Boolean(row.deterministic_approved);
+  const isFinalApproved = deterministicApproved && advisory?.source === 'AI_HUB' && aiVerdict === 'APPROVE';
   return {
     signalKey: String(row.signal_key),
     qualityScore: Number(row.quality_score ?? 0),
+    aiScore,
     decisionStatus: String(row.decision_status ?? 'WAIT'),
-    deterministicApproved: Boolean(row.deterministic_approved),
+    deterministicApproved,
     effectiveApproved: Boolean(row.effective_approved),
     shadowMode: Boolean(row.shadow_mode),
     reasons: Array.isArray(row.reasons) ? row.reasons.map((r) => String(r)) : [],
     aiStatus: typeof advisory?.status === 'string' ? advisory.status : null,
-    aiVerdict: typeof rawAiVerdict === 'string' ? rawAiVerdict : null,
+    aiVerdict,
+    aiReason,
+    isFinalApproved,
   };
 }
 

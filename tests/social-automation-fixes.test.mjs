@@ -456,7 +456,7 @@ test('Worker enforces minimum interval before chart upload, decrements retry cou
           approved_at: null,
           content: null,
           custom_content_edited: false,
-          scheduled_for: null,
+          scheduled_for: new Date(Date.now() - 1000).toISOString(),
           payload: {
             publicSignalId: 'SE-888',
             signalSnapshotSource: 'public.market_signals',

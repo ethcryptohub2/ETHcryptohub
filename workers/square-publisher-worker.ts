@@ -15,11 +15,18 @@ import {
   verifySquareSignalEligibility,
 } from '../lib/social-automation/signal-eligibility';
 import { resolveSymbolPrecision } from '../lib/social-automation/symbol-precision';
+import {
+  isImmediateSignalEvent,
+  triggerImmediateSquarePublishForSignals,
+  wakeSquarePublisherWorker,
+} from '../lib/social-automation/instant-publish';
 import type {
   SquareEventType,
   SquareSignalPayload,
   SquareTemplateSettings,
 } from '../lib/social-automation/types';
+
+export { triggerImmediateSquarePublishForSignals, wakeSquarePublisherWorker };
 
 const workerId =
   process.env.SQUARE_WORKER_ID?.trim()
@@ -161,16 +168,81 @@ async function checkNonEntryReadyFreshness(
   }
   if (
     eventType === 'ENTRY_TRIGGERED'
-    && (persisted.status === 'EXPIRED'
+    && (persisted.status !== 'ACTIVE'
       || (persisted.expires_at && Number.isFinite(Date.parse(persisted.expires_at)) && Date.now() >= Date.parse(persisted.expires_at)))
   ) {
     return {
       ok: false,
       nextStatus: 'STALE',
-      reason: 'Signal expired before entry confirmation could be published.',
+      reason: persisted.status === 'EXPIRED'
+        ? 'Signal expired before entry confirmation could be published.'
+        : `Signal already reached ${persisted.status} before entry confirmation could be published.`,
     };
   }
   return { ok: true };
+}
+
+type EntryReadyResolution =
+  | { action: 'PROCEED'; effectiveEventType: 'ENTRY_READY' | 'ENTRY_TRIGGERED' }
+  | { action: 'STALE' | 'CANCELLED'; reason: string };
+
+async function resolveEntryReadyTransition(
+  queueId: string,
+  signalId: string,
+  payload: SquareSignalPayload,
+  config: WorkerSettings,
+  checkMaxAge = true,
+): Promise<EntryReadyResolution> {
+  const currentSignal = await query<{ status: string; entry_status: string; expires_at: string }>(
+    `SELECT status,entry_status,expires_at FROM public.market_signals WHERE id=$1`,
+    [signalId],
+  );
+  const persisted = currentSignal.rows[0];
+  if (!persisted) {
+    return { action: 'STALE', reason: 'Signal record is missing.' };
+  }
+  if (['CANCELLED', 'INVALIDATED', 'ENTRY_INVALIDATED', 'MISSED', 'AMBIGUOUS'].includes(persisted.status)) {
+    return { action: 'CANCELLED', reason: `Signal was ${persisted.status.toLowerCase()} before publishing.` };
+  }
+  if (persisted.status !== 'ACTIVE') {
+    return { action: 'STALE', reason: `Signal already reached ${persisted.status} before publishing.` };
+  }
+  if (Date.now() >= Date.parse(payload.expiresAt) || Date.now() >= Date.parse(persisted.expires_at)) {
+    return { action: 'STALE', reason: 'Signal expired before publishing.' };
+  }
+  if (persisted.entry_status === 'ENTERED') {
+    const existingTriggered = await query<{ id: string }>(
+      `SELECT q2.id::TEXT AS id
+         FROM public.square_post_queue q2
+         JOIN public.square_signal_events e2 ON e2.id = q2.signal_event_id
+        WHERE e2.signal_id = $1
+          AND e2.event_type = 'ENTRY_TRIGGERED'
+          AND q2.id::TEXT <> $2
+          AND q2.status IN (
+            'PENDING', 'SCHEDULED', 'RETRY_SCHEDULED', 'PROCESSING',
+            'AWAITING_APPROVAL', 'PUBLISHED', 'UNKNOWN_SUBMISSION_OUTCOME', 'DRY_RUN'
+          )
+        LIMIT 1`,
+      [signalId, String(queueId)],
+    ).catch(() => ({ rows: [] as Array<{ id: string }> }));
+    if (existingTriggered.rows.length > 0) {
+      return { action: 'STALE', reason: 'Superseded by ENTRY_TRIGGERED event for this signal.' };
+    }
+    if (config.event_toggles.ENTRY_TRIGGERED === false) {
+      return { action: 'STALE', reason: 'Signal entered entry zone and ENTRY_TRIGGERED updates are disabled.' };
+    }
+    return { action: 'PROCEED', effectiveEventType: 'ENTRY_TRIGGERED' };
+  }
+  if (persisted.entry_status !== 'OPEN') {
+    return { action: 'STALE', reason: `Signal entry status is ${persisted.entry_status}.` };
+  }
+  if (checkMaxAge) {
+    const age = Date.now() - Date.parse(payload.generatedAt);
+    if (!Number.isFinite(age) || age < 0 || age > config.maximum_signal_age_seconds * 1000) {
+      return { action: 'STALE', reason: 'Signal is stale, no longer awaiting entry, or expired.' };
+    }
+  }
+  return { action: 'PROCEED', effectiveEventType: 'ENTRY_READY' };
 }
 
 async function renewLease(queueId: string): Promise<boolean> {
@@ -191,6 +263,7 @@ async function markSubmissionStarted(
   signalStrategy: 'STANDARD' | 'HIGH_RISK' | null,
   signalSide: 'LONG' | 'SHORT' | null,
   manualOverride = false,
+  bypassMinimumInterval = manualOverride,
 ): Promise<boolean> {
   const result = await query(
     `WITH lock_guard AS (
@@ -214,14 +287,23 @@ async function markSubmissionStarted(
              OR ($5='HIGH_RISK' AND settings.high_risk_enabled=true))
         AND ($6::TEXT IS NULL OR ($6='LONG' AND settings.long_enabled=true)
              OR ($6='SHORT' AND settings.short_enabled=true))
-        AND ($7::BOOLEAN OR settings.minimum_interval_seconds <= 0 OR NOT EXISTS (
+        AND ($8::BOOLEAN OR settings.minimum_interval_seconds <= 0 OR NOT EXISTS (
           SELECT 1
             FROM public.square_post_history h
            WHERE h.status IN ('PUBLISHED','UNKNOWN_SUBMISSION_OUTCOME')
              AND h.created_at > NOW() - make_interval(secs => settings.minimum_interval_seconds)
         ))
       RETURNING q.id`,
-    [queueId, workerId, config.publishing_mode, eventType, signalStrategy, signalSide, manualOverride],
+    [
+      queueId,
+      workerId,
+      config.publishing_mode,
+      eventType,
+      signalStrategy,
+      signalSide,
+      manualOverride,
+      bypassMinimumInterval,
+    ],
   );
   return result.rowCount === 1;
 }
@@ -299,6 +381,7 @@ export async function processOneSquareJob(): Promise<boolean> {
 
     const payload = job.payload as unknown as SquareSignalPayload;
     const eventType = job.event_type as SquareEventType;
+    let effectiveEventType: SquareEventType = eventType;
     if (disabledUntilVerified.has(eventType)
       || config.event_toggles[eventType] === false
       || (strategy(job.payload) === 'STANDARD' && !config.standard_enabled)
@@ -309,18 +392,12 @@ export async function processOneSquareJob(): Promise<boolean> {
       return true;
     }
     if (eventType === 'ENTRY_READY') {
-      const age = Date.now() - Date.parse(payload.generatedAt);
-      const currentSignal = await query<{ status: string; entry_status: string; expires_at: string }>(
-        `SELECT status,entry_status,expires_at FROM public.market_signals WHERE id=$1`,
-        [job.signal_id],
-      );
-      const persisted = currentSignal.rows[0];
-      if (!Number.isFinite(age) || age < 0 || age > config.maximum_signal_age_seconds * 1000
-        || !persisted || persisted.status !== 'ACTIVE' || persisted.entry_status !== 'OPEN'
-        || Date.now() >= Date.parse(payload.expiresAt) || Date.now() >= Date.parse(persisted.expires_at)) {
-        await releaseLease(job.id, 'STALE', 'Signal is stale, no longer awaiting entry, or expired.');
+      const resolution = await resolveEntryReadyTransition(job.id, job.signal_id, payload, config, true);
+      if (resolution.action !== 'PROCEED') {
+        await releaseLease(job.id, resolution.action, resolution.reason);
         return true;
       }
+      effectiveEventType = resolution.effectiveEventType;
     } else {
       const freshness = await checkNonEntryReadyFreshness(eventType, job.signal_id);
       if (!freshness.ok) {
@@ -333,7 +410,7 @@ export async function processOneSquareJob(): Promise<boolean> {
       queueId: job.id,
       signalId: job.signal_id,
       eventId: job.event_id,
-      eventType,
+      eventType: effectiveEventType,
       payload,
       maximumSignalAgeSeconds: config.maximum_signal_age_seconds,
       allowFixtureInDryRun: config.publishing_mode === 'DRY_RUN',
@@ -373,12 +450,12 @@ export async function processOneSquareJob(): Promise<boolean> {
 
     const renderedDefault = renderSquareTemplate(
       enrichedPayload,
-      eventType,
+      effectiveEventType,
       config.custom_hashtags_enabled ? config.custom_hashtags ?? [] : [],
       config.automatic_cashtags,
       config.templates ?? {},
     );
-    const text = job.custom_content_edited && typeof job.content === 'string' && job.content.trim().length > 0
+    let text = job.custom_content_edited && typeof job.content === 'string' && job.content.trim().length > 0
       ? job.content.trim()
       : renderedDefault;
     if (isManual && !job.approved_at) {
@@ -401,6 +478,7 @@ export async function processOneSquareJob(): Promise<boolean> {
       await releaseLease(job.id, 'CANCELLED', 'Publish requires a persisted signal snapshot with exact Entry, SL, TP1, TP2, and TP3 levels.');
       return true;
     }
+    const immediateSignalPost = isImmediateSignalEvent(effectiveEventType, job.scheduled_for);
     if (mustPublish) {
       const nextWindow = nextSquarePublishingWindow(config.publishing_schedule);
       if (nextWindow) {
@@ -413,22 +491,24 @@ export async function processOneSquareJob(): Promise<boolean> {
         );
         return true;
       }
-      const lastPost = await query<{ created_at: string | null }>(
-        `SELECT MAX(created_at) AS created_at
-           FROM public.square_post_history
-          WHERE status IN ('PUBLISHED','UNKNOWN_SUBMISSION_OUTCOME')`,
-      );
-      const lastPostAt = lastPost.rows[0]?.created_at ? Date.parse(lastPost.rows[0].created_at) : 0;
-      if (lastPostAt && Date.now() - lastPostAt < config.minimum_interval_seconds * 1000) {
-        await query(
-          `UPDATE public.square_post_queue SET status='RETRY_SCHEDULED',
-           next_attempt_at=to_timestamp($2),lease_owner=NULL,lease_until=NULL,
-           attempt_count=GREATEST(0, attempt_count-1),
-           error_reason='Minimum interval between posts is active.',updated_at=NOW()
-           WHERE id=$1 AND status='PROCESSING' AND lease_owner=$3`,
-          [job.id, (lastPostAt + config.minimum_interval_seconds * 1000) / 1000, workerId],
+      if (!immediateSignalPost && config.minimum_interval_seconds > 0) {
+        const lastPost = await query<{ created_at: string | null }>(
+          `SELECT MAX(created_at) AS created_at
+             FROM public.square_post_history
+            WHERE status IN ('PUBLISHED','UNKNOWN_SUBMISSION_OUTCOME')`,
         );
-        return true;
+        const lastPostAt = lastPost.rows[0]?.created_at ? Date.parse(lastPost.rows[0].created_at) : 0;
+        if (lastPostAt && Date.now() - lastPostAt < config.minimum_interval_seconds * 1000) {
+          await query(
+            `UPDATE public.square_post_queue SET status='RETRY_SCHEDULED',
+             next_attempt_at=to_timestamp($2),lease_owner=NULL,lease_until=NULL,
+             attempt_count=GREATEST(0, attempt_count-1),
+             error_reason='Minimum interval between posts is active.',updated_at=NOW()
+             WHERE id=$1 AND status='PROCESSING' AND lease_owner=$3`,
+            [job.id, (lastPostAt + config.minimum_interval_seconds * 1000) / 1000, workerId],
+          );
+          return true;
+        }
       }
     }
 
@@ -488,7 +568,7 @@ export async function processOneSquareJob(): Promise<boolean> {
       await updateHeartbeat('ONLINE');
       return true;
     }
-    const finalOutcome = ['TP3_HIT', 'SL_HIT', 'TRAILING_EXIT', 'SIGNAL_EXPIRED', 'SIGNAL_CANCELLED'].includes(eventType);
+    const finalOutcome = ['TP3_HIT', 'SL_HIT', 'TRAILING_EXIT', 'SIGNAL_EXPIRED', 'SIGNAL_CANCELLED'].includes(effectiveEventType);
     postQuotaDate = await reserveSquareQuota('POST', 1, finalOutcome);
     if (!postQuotaDate) {
       await releaseLease(job.id, 'QUOTA_HOLD', 'Daily posting quota is exhausted.');
@@ -535,26 +615,35 @@ export async function processOneSquareJob(): Promise<boolean> {
     const credential = await getStoredSquareCredential();
     if (!credential) throw new Error('Binance Square credential is not configured.');
     if (eventType === 'ENTRY_READY') {
-      const latestSignal = await query<{ status: string; entry_status: string; expires_at: string }>(
-        `SELECT status,entry_status,expires_at FROM public.market_signals WHERE id=$1`,
-        [job.signal_id],
-      );
-      const persisted = latestSignal.rows[0];
-      if (!persisted || persisted.status !== 'ACTIVE' || persisted.entry_status !== 'OPEN'
-        || Date.now() >= Date.parse(payload.expiresAt) || Date.now() >= Date.parse(persisted.expires_at)) {
+      const latestResolution = await resolveEntryReadyTransition(job.id, job.signal_id, payload, config, false);
+      if (latestResolution.action !== 'PROCEED') {
         await finalizeSquareQuota('POST', 'RELEASE', postQuotaDate);
         postQuotaReserved = false;
         postQuotaDate = null;
-        await releaseLease(job.id, 'STALE', 'Signal is no longer awaiting entry or has expired before submission.');
+        await releaseLease(job.id, latestResolution.action, latestResolution.reason);
         return true;
+      }
+      if (latestResolution.effectiveEventType !== effectiveEventType) {
+        effectiveEventType = latestResolution.effectiveEventType;
+        if (!job.custom_content_edited) {
+          text = renderSquareTemplate(
+            enrichedPayload,
+            effectiveEventType,
+            config.custom_hashtags_enabled ? config.custom_hashtags ?? [] : [],
+            config.automatic_cashtags,
+            config.templates ?? {},
+          );
+        }
       }
     }
     const submissionMarked = await markSubmissionStarted(
       job.id,
       config,
-      eventType,
+      effectiveEventType,
       strategy(job.payload),
       side(job.payload),
+      false,
+      isImmediateSignalEvent(effectiveEventType, job.scheduled_for),
     );
     if (!submissionMarked) {
       await finalizeSquareQuota('POST', 'RELEASE', postQuotaDate);
@@ -798,6 +887,7 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
 
     const payload = job.payload as unknown as SquareSignalPayload;
     const eventType = job.event_type as SquareEventType;
+    let effectiveEventType: SquareEventType = eventType;
     if (disabledUntilVerified.has(eventType)
       || config.event_toggles[eventType] === false
       || (strategy(job.payload) === 'STANDARD' && !config.standard_enabled)
@@ -818,27 +908,20 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
     }
 
     if (eventType === 'ENTRY_READY') {
-      const age = Date.now() - Date.parse(payload.generatedAt);
-      const currentSignal = await query<{ status: string; entry_status: string; expires_at: string }>(
-        `SELECT status,entry_status,expires_at FROM public.market_signals WHERE id=$1`,
-        [job.signal_id],
-      );
-      const persisted = currentSignal.rows[0];
-      if (!Number.isFinite(age) || age < 0 || age > config.maximum_signal_age_seconds * 1000
-        || !persisted || persisted.status !== 'ACTIVE' || persisted.entry_status !== 'OPEN'
-        || Date.now() >= Date.parse(payload.expiresAt) || Date.now() >= Date.parse(persisted.expires_at)) {
-        const reason = 'Signal is stale, no longer awaiting entry, or expired.';
-        await releaseLease(job.id, 'STALE', reason);
+      const resolution = await resolveEntryReadyTransition(job.id, job.signal_id, payload, config, true);
+      if (resolution.action !== 'PROCEED') {
+        await releaseLease(job.id, resolution.action, resolution.reason);
         return {
           ok: false,
           httpStatus: 409,
-          status: 'STALE',
+          status: resolution.action,
           postId: null,
           publicUrl: null,
           chartAttached: false,
-          errorReason: reason,
+          errorReason: resolution.reason,
         };
       }
+      effectiveEventType = resolution.effectiveEventType;
     } else {
       const freshness = await checkNonEntryReadyFreshness(eventType, job.signal_id);
       if (!freshness.ok) {
@@ -859,7 +942,7 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
       queueId: job.id,
       signalId: job.signal_id,
       eventId: job.event_id,
-      eventType,
+      eventType: effectiveEventType,
       payload,
       maximumSignalAgeSeconds: config.maximum_signal_age_seconds,
       allowFixtureInDryRun: config.publishing_mode === 'DRY_RUN',
@@ -893,7 +976,7 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
 
     const renderedDefault = renderSquareTemplate(
       enrichedPayload,
-      eventType,
+      effectiveEventType,
       config.custom_hashtags_enabled ? config.custom_hashtags ?? [] : [],
       config.automatic_cashtags,
       config.templates ?? {},
@@ -1013,7 +1096,7 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
       };
     }
 
-    const finalOutcome = ['TP3_HIT', 'SL_HIT', 'TRAILING_EXIT', 'SIGNAL_EXPIRED', 'SIGNAL_CANCELLED'].includes(eventType);
+    const finalOutcome = ['TP3_HIT', 'SL_HIT', 'TRAILING_EXIT', 'SIGNAL_EXPIRED', 'SIGNAL_CANCELLED'].includes(effectiveEventType);
     postQuotaDate = await reserveSquareQuota('POST', 1, finalOutcome);
     if (!postQuotaDate) {
       const reason = 'Daily posting quota is exhausted.';
@@ -1063,9 +1146,10 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
     const submissionMarked = await markSubmissionStarted(
       job.id,
       config,
-      eventType,
+      effectiveEventType,
       strategy(job.payload),
       side(job.payload),
+      true,
       true,
     );
     if (!submissionMarked) {
@@ -1188,6 +1272,29 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
   }
 }
 
+function waitForNextPollOrWake(delayMs: number): Promise<void> {
+  const globalState = globalThis as Record<string, unknown>;
+  if (globalState.__smartexitSquareWorkerWakeRequested) {
+    globalState.__smartexitSquareWorkerWakeRequested = false;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (globalState.__smartexitSquareWorkerWake === finish) {
+        globalState.__smartexitSquareWorkerWake = undefined;
+      }
+      globalState.__smartexitSquareWorkerWakeRequested = false;
+      resolve();
+    };
+    const timer = setTimeout(finish, delayMs);
+    globalState.__smartexitSquareWorkerWake = finish;
+  });
+}
+
 export async function runSquarePublisherWorker() {
   let lastCleanup = 0;
   let lastHeartbeat = 0;
@@ -1206,7 +1313,7 @@ export async function runSquarePublisherWorker() {
         lastCleanup = Date.now();
       }
       const processed = await processOneSquareJob();
-      await new Promise((resolve) => setTimeout(resolve, processed ? 250 : 1500));
+      await waitForNextPollOrWake(processed ? 50 : 1500);
     } catch (error) {
       const safeReason = 'Publisher worker loop failed; it will retry after a short delay.';
       console.error(safeReason, error);
@@ -1216,13 +1323,14 @@ export async function runSquarePublisherWorker() {
       } catch (heartbeatError) {
         console.error('Square worker failure status could not be recorded.', heartbeatError);
       }
-      await new Promise((resolve) => setTimeout(resolve, 5_000));
+      await waitForNextPollOrWake(5_000);
     }
   }
 }
 
 export function ensureSquareWorkerStarted() {
   const globalState = globalThis as Record<string, unknown>;
+  globalState.__smartexitSquareKickRunner = ensureSquareWorkerStarted;
   if (globalState.__smartexitSquareWorkerStarted) return;
   globalState.__smartexitSquareWorkerStarted = true;
   void runSquarePublisherWorker();

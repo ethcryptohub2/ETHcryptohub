@@ -51,7 +51,9 @@ export async function claimNextSquareJob(workerId: string): Promise<ClaimedSquar
                  AND prior_event.event_sequence < next_event.event_sequence
                  AND prior_queue.status NOT IN ('PUBLISHED','DRY_RUN','FAILED','STALE','CANCELLED')
             )
-          ORDER BY CASE WHEN q.status = 'SCHEDULED' THEN 0 ELSE 1 END,
+          ORDER BY CASE WHEN q.scheduled_for IS NULL THEN 0
+                        WHEN q.status = 'SCHEDULED' THEN 1
+                        ELSE 2 END,
                    q.next_attempt_at ASC,
                    q.created_at ASC
           FOR UPDATE SKIP LOCKED

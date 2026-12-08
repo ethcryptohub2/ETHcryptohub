@@ -7,6 +7,8 @@ import {
   evaluateSignalGuardian,
   evaluateSignalQuality,
   normalizeSignalSymbol,
+  validatePostAiRevalidation,
+  type PostAiRevalidationResult,
   type SignalQualityInput,
 } from './signal-quality-supervisor';
 
@@ -22,9 +24,77 @@ type GateSettings = {
   symbol_cooldown_minutes: number;
 };
 
+export type AiDecisionStatus = 'APPROVE' | 'WAIT' | 'REJECT' | 'PENDING_AI';
+
+export type AiDecisionTelemetry = {
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+  latency_ms: number | null;
+  provider: string | null;
+  provider_type: string | null;
+  model: string | null;
+  request_id: string | null;
+  cached: boolean;
+};
+
+export type FinalApprovedSignalEvent = {
+  signalId: string;
+  signalKey: string;
+  scannerType: 'STANDARD' | 'HIGH_RISK';
+  symbol: string;
+  timeframe: string;
+  side: 'LONG' | 'SHORT';
+  entryPrice: number;
+  stopLoss: number;
+  tp1: number;
+  tp2: number;
+  tp3: number | null;
+  technicalScore: number;
+  aiScore: number | null;
+  riskReward: number | null;
+  decisionId: string | null;
+  approvedAt: string;
+};
+
+export type FinalSignalApprovedListener = (event: FinalApprovedSignalEvent) => Promise<void> | void;
+
+const finalSignalApprovedListeners = new Set<FinalSignalApprovedListener>();
+
+/**
+ * Registers an async listener invoked only when a fresh signal passes
+ * deterministic qualification (90-100, net R:R >= 2.0), AI Hub APPROVE,
+ * and post-AI revalidation and is persisted to market_signals.
+ */
+export function onFinalSignalApproved(listener: FinalSignalApprovedListener): () => void {
+  finalSignalApprovedListeners.add(listener);
+  return () => {
+    finalSignalApprovedListeners.delete(listener);
+  };
+}
+
+/**
+ * Emits a freshly AI-approved final actionable signal to registered listeners
+ * (e.g., immediate Demo execution and Square publishing) without failing persistence.
+ */
+export async function emitFinalSignalApproved(event: FinalApprovedSignalEvent): Promise<void> {
+  for (const listener of finalSignalApprovedListeners) {
+    try {
+      await listener(event);
+    } catch (error) {
+      console.error(
+        '[signal-quality-gate] final signal listener failed:',
+        error instanceof Error ? error.message : 'Unknown listener error.',
+      );
+    }
+  }
+}
+
 export type QualityGateResult = {
   decisionId: string | null;
   status: 'APPROVE' | 'REJECT' | 'WAIT';
+  aiStatus: AiDecisionStatus;
+  aiScore: number | null;
   riskFlags: string[];
   deterministicApproved: boolean;
   effectiveApproved: boolean;
@@ -32,6 +102,8 @@ export type QualityGateResult = {
   score: number;
   riskReward: number | null;
   reasons: string[];
+  postAiRevalidation: PostAiRevalidationResult;
+  telemetry: AiDecisionTelemetry;
 };
 
 function asFiniteNumber(value: unknown): number | null {
@@ -177,6 +249,9 @@ export async function evaluateSharedSignalApproval(
     structureReversalConfirmed: boolean | null;
     aiAdvisory?: AiHubSignalAdvisory;
     inputSnapshot?: unknown;
+    currentPrice?: number | null;
+    entryZoneLow?: number | null;
+    entryZoneHigh?: number | null;
   },
 ): Promise<QualityGateResult> {
   const relation = await client.query<{ present: boolean }>(
@@ -195,13 +270,75 @@ export async function evaluateSharedSignalApproval(
             ) AS present`,
   );
   if (!relation.rows[0]?.present) {
-    return { decisionId: null, status: 'WAIT', riskFlags: ['QUALITY_SCHEMA_NOT_DEPLOYED'], deterministicApproved: false, effectiveApproved: false, shadowMode: false, score: input.setupScore ?? 0, riskReward: null, reasons: ['QUALITY_SCHEMA_NOT_DEPLOYED'] };
+    const emptyRevalidation: PostAiRevalidationResult = {
+      passed: false,
+      checkedAt: new Date(input.evaluatedAtMs).toISOString(),
+      reasons: ['QUALITY_SCHEMA_NOT_DEPLOYED'],
+      currentPrice: input.currentPrice ?? null,
+      ageMs: null,
+    };
+    return {
+      decisionId: null,
+      status: 'WAIT',
+      aiStatus: 'PENDING_AI',
+      aiScore: null,
+      riskFlags: ['QUALITY_SCHEMA_NOT_DEPLOYED'],
+      deterministicApproved: false,
+      effectiveApproved: false,
+      shadowMode: false,
+      score: input.setupScore ?? 0,
+      riskReward: null,
+      reasons: ['QUALITY_SCHEMA_NOT_DEPLOYED'],
+      postAiRevalidation: emptyRevalidation,
+      telemetry: {
+        input_tokens: null,
+        output_tokens: null,
+        total_tokens: null,
+        latency_ms: null,
+        provider: null,
+        provider_type: null,
+        model: null,
+        request_id: null,
+        cached: false,
+      },
+    };
   }
   await client.query('SELECT pg_advisory_xact_lock(734221, 1)');
   const settingsResult = await client.query<GateSettings>('SELECT * FROM public.signal_quality_settings WHERE id=1');
   const settings = settingsResult.rows[0];
   if (!settings) {
-    return { decisionId: null, status: 'WAIT', riskFlags: ['QUALITY_SETTINGS_NOT_CONFIGURED'], deterministicApproved: false, effectiveApproved: false, shadowMode: false, score: input.setupScore ?? 0, riskReward: null, reasons: ['QUALITY_SETTINGS_NOT_CONFIGURED'] };
+    const emptyRevalidation: PostAiRevalidationResult = {
+      passed: false,
+      checkedAt: new Date(input.evaluatedAtMs).toISOString(),
+      reasons: ['QUALITY_SETTINGS_NOT_CONFIGURED'],
+      currentPrice: input.currentPrice ?? null,
+      ageMs: null,
+    };
+    return {
+      decisionId: null,
+      status: 'WAIT',
+      aiStatus: 'PENDING_AI',
+      aiScore: null,
+      riskFlags: ['QUALITY_SETTINGS_NOT_CONFIGURED'],
+      deterministicApproved: false,
+      effectiveApproved: false,
+      shadowMode: false,
+      score: input.setupScore ?? 0,
+      riskReward: null,
+      reasons: ['QUALITY_SETTINGS_NOT_CONFIGURED'],
+      postAiRevalidation: emptyRevalidation,
+      telemetry: {
+        input_tokens: null,
+        output_tokens: null,
+        total_tokens: null,
+        latency_ms: null,
+        provider: null,
+        provider_type: null,
+        model: null,
+        request_id: null,
+        cached: false,
+      },
+    };
   }
   const normalizedSymbol = normalizeSignalSymbol(input.symbol);
   const activeSignal = normalizedSymbol
@@ -289,27 +426,134 @@ export async function evaluateSharedSignalApproval(
     recoveryProbeActive: lossState.recoveryProbeActive,
   }, settings.enabled ? {
     ...DEFAULT_SIGNAL_QUALITY_POLICY,
-    minimumScore: settings.minimum_quality_score,
-    minimumRiskReward: Number(settings.minimum_risk_reward),
+    minimumScore: Math.max(DEFAULT_SIGNAL_QUALITY_POLICY.minimumScore, settings.minimum_quality_score),
+    minimumRiskReward: Math.max(DEFAULT_SIGNAL_QUALITY_POLICY.minimumRiskReward, Number(settings.minimum_risk_reward)),
     maximumApprovedDaily: settings.maximum_approved_daily,
     maximumConsecutiveLosses: settings.maximum_consecutive_losses,
     reducedRiskMultiplier,
   } : DEFAULT_SIGNAL_QUALITY_POLICY);
-  const reasons = [...new Set([...qualityDecision.reasons, ...guardian.reasons])];
-  const deterministicApproved = guardian.allowed && !duplicateSignal &&
-    (!settings.enabled || qualityDecision.approved);
-  const status = duplicateSignal || !guardian.allowed
-    ? 'REJECT'
-    : !qualityDecision.evidenceComplete
-      ? 'WAIT'
-      : !settings.enabled
-        ? 'WAIT'
-        : qualityDecision.status;
-  const riskFlags = reasons;
+
+  const snapRecord = asRecord(input.inputSnapshot);
+  const resolvedCurrentPrice = input.currentPrice !== undefined
+    ? input.currentPrice
+    : asFiniteNumber(snapRecord?.price ?? snapRecord?.lastPrice);
+
+  const postAiRevalidation = validatePostAiRevalidation({
+    timeframe: input.timeframe,
+    side: input.side,
+    generatedAtMs: input.generatedAtMs,
+    revalidatedAtMs: input.evaluatedAtMs,
+    entryPrice: input.entryPrice,
+    currentPrice: resolvedCurrentPrice,
+    stopLoss: input.stopLoss,
+    tp1: enriched.tp1 ?? input.tp1,
+    atr: input.atr,
+    entryZoneLow: input.entryZoneLow,
+    entryZoneHigh: input.entryZoneHigh,
+    guardianAllowed: guardian.allowed,
+    duplicateSignal,
+  });
+
+  const rawAdvisory = guardian.allowed
+    ? input.aiAdvisory ?? await getSignalQualitySupervisorAdvisory(client)
+    : { status: 'SKIPPED', reason: 'DETERMINISTIC_GUARDIAN_REJECTION' };
+
+  const deterministicApproved = guardian.allowed && !duplicateSignal && qualityDecision.approved;
   const shadowMode = !settings.enabled || settings.shadow_mode || !settings.customer_enforcement_enabled;
-  const evidenceAllowsAdmission = qualityDecision.evidenceComplete;
-  const effectiveApproved = guardian.allowed && !duplicateSignal && evidenceAllowsAdmission &&
-    (shadowMode || qualityDecision.approved);
+
+  let aiStatus: AiDecisionStatus = 'PENDING_AI';
+  let aiScore: number | null = null;
+  let aiReason = 'AI_VERIFICATION_REQUIRED';
+  let aiApproved = false;
+  const aiReasons: string[] = [];
+  let telemetry: AiDecisionTelemetry = {
+    input_tokens: null,
+    output_tokens: null,
+    total_tokens: null,
+    latency_ms: null,
+    provider: null,
+    provider_type: null,
+    model: null,
+    request_id: null,
+    cached: false,
+  };
+
+  const advisoryObj = asRecord(rawAdvisory);
+  if (advisoryObj?.source === 'AI_HUB') {
+    const decision = advisoryObj.decision;
+    aiScore = asFiniteNumber(advisoryObj.quality_score);
+    const inputTokens = asFiniteNumber(advisoryObj.input_tokens);
+    const outputTokens = asFiniteNumber(advisoryObj.output_tokens);
+    const totalTokens = asFiniteNumber(advisoryObj.total_tokens) ??
+      (inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null);
+    telemetry = {
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
+      total_tokens: totalTokens,
+      latency_ms: asFiniteNumber(advisoryObj.latency_ms),
+      provider: typeof advisoryObj.provider === 'string' ? advisoryObj.provider : null,
+      provider_type: typeof advisoryObj.provider_type === 'string' ? advisoryObj.provider_type : null,
+      model: typeof advisoryObj.model === 'string' ? advisoryObj.model : null,
+      request_id: typeof advisoryObj.request_id === 'string' ? advisoryObj.request_id : null,
+      cached: advisoryObj.cached === true,
+    };
+
+    if (decision === 'APPROVE') {
+      if (!deterministicApproved) {
+        aiStatus = 'REJECT';
+        aiReason = qualityDecision.reasons[0] ?? guardian.reasons[0] ?? 'TECHNICAL_PREFILTER_REJECTED';
+        aiReasons.push('TECHNICAL_PREFILTER_REJECTED');
+      } else if (!postAiRevalidation.passed) {
+        const priceInvalid = postAiRevalidation.reasons.some((r) =>
+          r.includes('PRICE') || r.includes('STOP') || r.includes('TP1'));
+        aiStatus = priceInvalid ? 'REJECT' : 'WAIT';
+        aiReason = postAiRevalidation.reasons[0] ?? 'POST_AI_REVALIDATION_FAILED';
+        aiReasons.push(...postAiRevalidation.reasons);
+      } else {
+        aiStatus = 'APPROVE';
+        aiReason = 'AI_APPROVED';
+        aiApproved = true;
+      }
+    } else if (decision === 'REJECT') {
+      aiStatus = 'REJECT';
+      aiReason = 'AI_HUB_REJECT';
+      aiReasons.push('AI_HUB_REJECT');
+    } else {
+      aiStatus = 'WAIT';
+      aiReason = 'AI_HUB_WAIT';
+      aiReasons.push('AI_HUB_WAIT');
+    }
+  } else if (advisoryObj?.source === 'AI_HUB_GATE') {
+    aiStatus = 'WAIT';
+    aiReason = typeof advisoryObj.reason === 'string' ? advisoryObj.reason : 'AI_HUB_GATE_WAIT';
+    telemetry.latency_ms = asFiniteNumber(advisoryObj.latency_ms);
+    aiReasons.push(aiReason);
+  } else {
+    aiStatus = !guardian.allowed
+      ? 'REJECT'
+      : !qualityDecision.approved && qualityDecision.evidenceComplete
+        ? 'REJECT'
+        : 'PENDING_AI';
+    aiReason = typeof advisoryObj?.reason === 'string'
+      ? advisoryObj.reason
+      : !guardian.allowed
+        ? 'DETERMINISTIC_GUARDIAN_REJECTION'
+        : !qualityDecision.approved
+          ? 'TECHNICAL_PREFILTER_REJECTED'
+          : 'AI_VERIFICATION_REQUIRED';
+    if (deterministicApproved) {
+      aiReasons.push('AI_VERIFICATION_REQUIRED');
+    }
+  }
+
+  const reasons = [...new Set([...qualityDecision.reasons, ...guardian.reasons, ...aiReasons])];
+  const effectiveApproved = deterministicApproved && aiApproved && postAiRevalidation.passed;
+  const status: 'APPROVE' | 'REJECT' | 'WAIT' = effectiveApproved
+    ? 'APPROVE'
+    : duplicateSignal || !guardian.allowed || (qualityDecision.evidenceComplete && !qualityDecision.approved) || aiStatus === 'REJECT'
+      ? 'REJECT'
+      : 'WAIT';
+  const riskFlags = reasons;
   const guardianEvidence = {
     normalizedSymbol: guardian.normalizedSymbol,
     cooldownMinutes: settings.symbol_cooldown_minutes,
@@ -325,10 +569,28 @@ export async function evaluateSharedSignalApproval(
       : null,
     structureReversalConfirmed: input.structureReversalConfirmed,
   };
-  const inputSnapshot = JSON.stringify({ candidate: input.inputSnapshot ?? {}, guardian: guardianEvidence });
-  const advisory = guardian.allowed
-    ? input.aiAdvisory ?? await getSignalQualitySupervisorAdvisory(client)
-    : { status: 'SKIPPED', reason: 'DETERMINISTIC_GUARDIAN_REJECTION' };
+  const inputSnapshot = JSON.stringify({
+    candidate: input.inputSnapshot ?? {},
+    guardian: guardianEvidence,
+    post_ai_revalidation: postAiRevalidation,
+  });
+  const persistedAdvisory = {
+    ...(advisoryObj ?? {}),
+    status: aiStatus,
+    reason: aiReason,
+    technical_score: qualityDecision.score,
+    ai_score: aiScore,
+    input_tokens: telemetry.input_tokens,
+    output_tokens: telemetry.output_tokens,
+    total_tokens: telemetry.total_tokens,
+    latency_ms: telemetry.latency_ms,
+    provider: telemetry.provider,
+    provider_type: telemetry.provider_type,
+    model: telemetry.model,
+    request_id: telemetry.request_id,
+    cached: telemetry.cached,
+    post_ai_revalidation: postAiRevalidation,
+  };
   const saved = await client.query<{ id: string }>(
     `INSERT INTO public.signal_quality_decisions (
        signal_key, scanner_type, symbol, side, timeframe, quality_score, risk_reward,
@@ -349,7 +611,7 @@ export async function evaluateSharedSignalApproval(
       qualityDecision.riskReward, deterministicApproved, effectiveApproved, shadowMode, status,
       JSON.stringify(riskFlags), JSON.stringify(reasons),
       JSON.stringify({ ...qualityDecision.components, symbolGuardian: guardian.allowed ? 1 : 0 }),
-      JSON.stringify(advisory), inputSnapshot],
+      JSON.stringify(persistedAdvisory), inputSnapshot],
   );
   let savedId = saved.rows[0]?.id;
   if (!savedId) {
@@ -382,6 +644,8 @@ export async function evaluateSharedSignalApproval(
   return {
     decisionId: savedId,
     status,
+    aiStatus,
+    aiScore,
     riskFlags,
     deterministicApproved,
     effectiveApproved,
@@ -389,6 +653,8 @@ export async function evaluateSharedSignalApproval(
     score: qualityDecision.score,
     riskReward: qualityDecision.riskReward,
     reasons,
+    postAiRevalidation,
+    telemetry,
   };
 }
 

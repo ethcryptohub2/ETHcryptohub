@@ -26,7 +26,13 @@ import {
   calculateSupertrend,
   type MarketCandle,
 } from '../smartexit/apps/api/src/services/market-scanner';
-import { attachSignalToQualityDecision, evaluateSharedSignalApproval } from './signal-quality-gate';
+import {
+  attachSignalToQualityDecision,
+  emitFinalSignalApproved,
+  evaluateSharedSignalApproval,
+  type FinalApprovedSignalEvent,
+  type FinalSignalApprovedListener,
+} from './signal-quality-gate';
 import {
   getAiHubHighRiskSignalId,
   requestAiHubHighRiskSignalAdvisories,
@@ -355,7 +361,12 @@ export async function insertHighRiskSignal(
     generatedAtMs: Date.parse(setup.lastCandleCloseAt),
     evaluatedAtMs: Date.now(),
     entryPrice: setup.entryPrice,
+    currentPrice: setup.lastPrice,
+    entryZoneLow: setup.entryZoneLow,
+    entryZoneHigh: setup.entryZoneHigh,
     stopLoss: setup.stop,
+    tp1: setup.tp1,
+    tp2: setup.tp2,
     tp3: setup.tp3 ?? setup.tp2,
     setupScore: setup.score,
     quoteVolume24h: setup.context.quoteVolume24h,
@@ -459,11 +470,34 @@ export async function insertHighRiskSignal(
       JSON.stringify(['BINANCE_USDM_TICKER_LAST_PRICE', 'BINANCE_USDM_KLINES']),
     ],
   );
-  return { centralId, legacyId };
+  return {
+    centralId,
+    legacyId,
+    approvedEvent: {
+      signalId: centralId,
+      signalKey: qualityKey,
+      scannerType: 'HIGH_RISK' as const,
+      symbol,
+      timeframe,
+      side: setup.side,
+      entryPrice: setup.entryPrice,
+      stopLoss: setup.stop,
+      tp1: setup.tp1,
+      tp2: setup.tp2,
+      tp3: setup.tp3 ?? null,
+      technicalScore: quality.score,
+      aiScore: quality.aiScore,
+      riskReward: quality.riskReward,
+      decisionId: quality.decisionId,
+      approvedAt: new Date().toISOString(),
+    } satisfies FinalApprovedSignalEvent,
+  };
 }
 
 export async function runHighRiskScalpingScan(
-  request: typeof fetch = globalThis.fetch, now = Date.now(), options: { deliverNotifications?: boolean } = {},
+  request: typeof fetch = globalThis.fetch,
+  now = Date.now(),
+  options: { deliverNotifications?: boolean; onApprovedSignal?: FinalSignalApprovedListener } = {},
 ) {
   const settings = await getHighRiskScalpingSettings();
   const snapshot = await markets.list();
@@ -530,15 +564,19 @@ export async function runHighRiskScalpingScan(
 
   const aiAdvisories = await requestAiHubHighRiskSignalAdvisories(setups);
   let nextSetup = 0;
+  const createdSignalIds: string[] = [];
+  const approvedSignals: FinalApprovedSignalEvent[] = [];
   const persistWorker = async () => {
     while (nextSetup < setups.length) {
       const setup = setups[nextSetup++]!;
       let centralId: string | null = null;
       let legacyId: string | null = null;
+      let approvedEvent: FinalApprovedSignalEvent | null = null;
       try {
         await retryDatabaseWrite(async () => {
           centralId = null;
           legacyId = null;
+          approvedEvent = null;
           const client = await pool().connect();
           try {
             await client.query('BEGIN');
@@ -551,6 +589,7 @@ export async function runHighRiskScalpingScan(
             );
             centralId = persisted?.centralId ?? null;
             legacyId = persisted?.legacyId ?? null;
+            approvedEvent = persisted?.approvedEvent ?? null;
             if (persisted) {
               await client.query(
                 `INSERT INTO public.signal_user_entries (user_id, signal_id, entered_at)
@@ -579,8 +618,18 @@ export async function runHighRiskScalpingScan(
         console.error(`High-risk scalping persistence failed for ${setup.symbol} ${setup.timeframe}:`, error instanceof Error ? error.message : 'Unknown persistence error.');
         continue;
       }
-      if (centralId && legacyId) {
+      if (centralId && legacyId && approvedEvent) {
         created += 1;
+        createdSignalIds.push(centralId);
+        approvedSignals.push(approvedEvent);
+        if (options.onApprovedSignal) {
+          try {
+            await options.onApprovedSignal(approvedEvent);
+          } catch (error) {
+            console.error(`High-risk scalping onApprovedSignal hook failed for ${setup.symbol} ${setup.timeframe}:`, error instanceof Error ? error.message : 'Unknown hook error.');
+          }
+        }
+        await emitFinalSignalApproved(approvedEvent);
         if (options.deliverNotifications !== false) {
           try {
             await notifyNewSignal(legacyId, setup);
@@ -593,7 +642,7 @@ export async function runHighRiskScalpingScan(
     }
   };
   await Promise.all(Array.from({ length: Math.min(3, setups.length) }, () => persistWorker()));
-  return { enabled: true, scanned, created, failed, timeframes: settings.enabledTimeframes, batchSize: symbols.length, enabledPairs: enabled.length, scannedAt: new Date(now).toISOString() };
+  return { enabled: true, scanned, created, createdSignalIds, approvedSignals, failed, timeframes: settings.enabledTimeframes, batchSize: symbols.length, enabledPairs: enabled.length, scannedAt: new Date(now).toISOString() };
 }
 
 export async function listHighRiskScalpingSignals(userId: number) {

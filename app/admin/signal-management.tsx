@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { SignalDashboardSections } from '../scanner/signal-dashboard-sections';
 
 type SignalRow = {
   id: string;
@@ -119,6 +120,12 @@ export function AdminSignalManagement() {
 
   return <section className="card stack admin-signal-management" id="admin-signal-management">
     <div><p className="mono">RESTRICTED OPERATIONS</p><h2>Signal Management</h2><p className="muted">Search and monitor immutable scanner records. Historical records cannot be deleted here.</p></div>
+    <SignalDashboardSections
+      mode="admin"
+      scannerType={scannerType === 'STANDARD' || scannerType === 'HIGH_RISK' ? scannerType : 'ALL'}
+      symbolFilter={symbol}
+      title="Admin 4-Stage Signal & Execution Dashboard"
+    />
     {summary && failures && <div className="notification-preference-grid admin-stat-grid">
       <p>Total signals stored <strong>{summary.total ?? '0'}</strong></p>
       <p>Generated today <strong>{summary.generated_today ?? '0'}</strong></p>

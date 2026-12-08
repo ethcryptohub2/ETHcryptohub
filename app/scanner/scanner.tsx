@@ -18,6 +18,7 @@ import { Pagination } from '../../components/pagination';
 import { LiveMarketTickerBar } from '../../components/live-market-ticker';
 import { useLiveMarketFeed } from '../../lib/live-market-feed';
 import { useAlarmPreferences } from '../use-alarm-preferences';
+import { SignalDashboardSections } from './signal-dashboard-sections';
 
 const DEFAULT_LIVE_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'];
 const AUTO_SCAN_INTERVAL_SECONDS = 300;
@@ -52,6 +53,7 @@ type ScannerV2StateView = {
 type SignalQualitySummary = {
   signalKey?: string;
   qualityScore: number;
+  aiScore?: number | null;
   decisionStatus: string;
   deterministicApproved: boolean;
   effectiveApproved: boolean;
@@ -59,6 +61,8 @@ type SignalQualitySummary = {
   reasons: string[];
   aiStatus: string | null;
   aiVerdict: string | null;
+  aiReason?: string | null;
+  isFinalApproved?: boolean;
 };
 
 type PersistedVerifiedSignal = {
@@ -1105,6 +1109,13 @@ function StandardSignals({
         {notificationWarning && <div className="error" role="status">{notificationWarning}</div>}
 
         {/* Filter Tabs & Global Table Search Bar */}
+        <SignalDashboardSections
+          mode="customer"
+          scannerType="STANDARD"
+          symbolFilter={selection.symbol}
+          title="Standard Signals · 4-Stage AI Pipeline"
+        />
+
         <div className="scanner-filter-bar">
           <div className="scanner-filter-tabs">
             <button
@@ -1376,7 +1387,7 @@ function StandardSignals({
                                         ? '#f59e0b'
                                         : '#f87171',
                                   }}>
-                                    Gate {quality.qualityScore}/100
+                                    Tech {quality.qualityScore}/100 · AI {quality.aiScore ?? quality.aiVerdict ?? '—'}
                                   </small>
                                 )}
                               </div>
@@ -1495,23 +1506,37 @@ function StandardSignals({
 
                         {/* 10. Trade Action */}
                         <td>
-                          {signal?.id ? (
-                            <Link
-                              href={`/signals/${signal.id}`}
-                              className="button"
-                              style={{ fontSize: 11, padding: '3px 7px', borderRadius: 4, whiteSpace: 'nowrap' }}
-                            >
-                              ⚡ Trade Demo
-                            </Link>
-                          ) : (
-                            <Link
-                              href="/binance#exchange-credentials"
-                              className="button"
-                              style={{ fontSize: 11, padding: '3px 7px', borderRadius: 4, whiteSpace: 'nowrap' }}
-                            >
-                              ⚡ Trade Demo
-                            </Link>
-                          )}
+                          {(() => {
+                            const quality = persistedSignal?.qualityDecision ?? rescanQuality;
+                            const approvedForExecution = Boolean(
+                              signal?.id &&
+                              quality &&
+                              (quality.isFinalApproved ?? (quality.deterministicApproved && quality.aiVerdict === 'APPROVE')),
+                            );
+                            if (approvedForExecution && signal?.id) {
+                              return (
+                                <Link
+                                  href={`/signals/${signal.id}`}
+                                  className="button"
+                                  style={{ fontSize: 11, padding: '3px 7px', borderRadius: 4, whiteSpace: 'nowrap' }}
+                                >
+                                  ⚡ Trade Demo
+                                </Link>
+                              );
+                            }
+                            if (quality && (quality.decisionStatus === 'REJECT' || quality.aiVerdict === 'REJECT')) {
+                              return (
+                                <span className="table-badge" style={{ fontSize: 10, color: '#f87171', border: '1px solid rgba(239,68,68,0.4)' }}>
+                                  Rejected
+                                </span>
+                              );
+                            }
+                            return (
+                              <span className="muted mono" style={{ fontSize: 10, whiteSpace: 'nowrap' }}>
+                                Awaiting AI
+                              </span>
+                            );
+                          })()}
                         </td>
                       </tr>
 

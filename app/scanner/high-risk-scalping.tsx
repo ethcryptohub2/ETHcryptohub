@@ -10,6 +10,7 @@ import { ScannerTabs, type ScannerTab } from './scanner-tabs';
 import { SavedResultsRefresh, useSavedResultsPolling, type RefreshMinutes } from './saved-results-refresh';
 import { ScannerRadar } from '../../components/ui/scanner-radar';
 import { Pagination } from '../../components/pagination';
+import { SignalDashboardSections } from './signal-dashboard-sections';
 
 type Data = {
   active: StoredScalpingSignal[];
@@ -278,11 +279,23 @@ export function HighRiskScalping({
       <p className="muted">Signal expiry {new Date(signal.expiresAt).toLocaleString()}</p>
       {view === 'entered'
         ? <p className="success">{signal.userState === 'CLOSED' ? 'This recorded entry is closed.' : 'Marked entered by you.'}</p>
-        : view === 'active' && <div className="links"><span className="muted">Entry window {countdown(Math.min(Date.parse(signal.entryExpiresAt), Date.parse(signal.expiresAt)), now)}</span>
-          <button type="button" disabled={busy !== '' || !!loadError || loading} onClick={() => void markEntered(signal.id)}>
-            {busy === signal.id ? 'Saving…' : 'Mark as entered'}
-          </button>
-        </div>}
+        : view === 'active' && (
+          signal.qualityDecision?.deterministicApproved &&
+          signal.qualityDecision?.decisionStatus === 'APPROVE' &&
+          signal.qualityDecision?.aiVerdict === 'APPROVE' ? (
+            <div className="links"><span className="muted">Entry window {countdown(Math.min(Date.parse(signal.entryExpiresAt), Date.parse(signal.expiresAt)), now)}</span>
+              <button type="button" disabled={busy !== '' || !!loadError || loading} onClick={() => void markEntered(signal.id)}>
+                {busy === signal.id ? 'Saving…' : 'Mark as entered'}
+              </button>
+            </div>
+          ) : (
+            <p className="muted" style={{ margin: 0 }}>
+              {signal.qualityDecision?.decisionStatus === 'REJECT' || signal.qualityDecision?.aiVerdict === 'REJECT'
+                ? 'REJECTED (Terminal) — execution disabled.'
+                : 'Awaiting AI & Quality Gate approval — execution disabled.'}
+            </p>
+          )
+        )}
     </article>;
   }
 
@@ -346,6 +359,12 @@ export function HighRiskScalping({
       {notice && <p className="success" role="status">{notice}</p>}
       {!data && !loadError && <p className="muted">Loading scalping opportunities…</p>}
     </section>
+    <SignalDashboardSections
+      mode="customer"
+      scannerType="HIGH_RISK"
+      symbolFilter={symbol}
+      title="High-Risk Scalping · 4-Stage AI Pipeline"
+    />
     <section className="card stack"><h2>High-Risk setups</h2>
       <p className="muted">Browse the latest 200 saved High-Risk signal records. Refresh reads saved records without requesting new market data.</p>
       <nav className="links" aria-label="High-Risk signal records" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>

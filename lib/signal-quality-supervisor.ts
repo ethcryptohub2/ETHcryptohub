@@ -136,7 +136,7 @@ export function evaluateSignalGuardian(input: SignalGuardianInput): SignalGuardi
 }
 
 export const DEFAULT_SIGNAL_QUALITY_POLICY: SignalQualityPolicy = {
-  minimumScore: 85,
+  minimumScore: 90,
   minimumRiskReward: 2,
   maximumApprovedDaily: 5,
   maximumConsecutiveLosses: 2,
@@ -530,5 +530,84 @@ export function evaluateSignalQuality(
     components,
     circuitBreakerState: circuitBreaker.state,
     riskMultiplier: circuitBreaker.blocked ? 0 : circuitBreaker.riskMultiplier,
+  };
+}
+
+export type PostAiRevalidationInput = {
+  timeframe: string;
+  side: 'LONG' | 'SHORT';
+  generatedAtMs: number;
+  revalidatedAtMs: number;
+  entryPrice: number | null;
+  currentPrice?: number | null;
+  stopLoss: number | null;
+  tp1?: number | null;
+  atr?: number | null;
+  entryZoneLow?: number | null;
+  entryZoneHigh?: number | null;
+  guardianAllowed: boolean;
+  duplicateSignal: boolean;
+};
+
+export type PostAiRevalidationResult = {
+  passed: boolean;
+  checkedAt: string;
+  reasons: string[];
+  currentPrice: number | null;
+  ageMs: number | null;
+};
+
+/**
+ * Revalidates signal freshness, current market price, and entry eligibility
+ * after SmartExit AI Hub verification returns so stale or invalidated signals
+ * fail closed before persistence/execution.
+ */
+export function validatePostAiRevalidation(input: PostAiRevalidationInput): PostAiRevalidationResult {
+  const reasons: string[] = [];
+  if (!input.guardianAllowed) reasons.push('POST_AI_GUARDIAN_BLOCKED');
+  if (input.duplicateSignal) reasons.push('POST_AI_DUPLICATE_SIGNAL');
+
+  const interval = timeframeMs(input.timeframe);
+  const ageMs = Number.isFinite(input.revalidatedAtMs) && Number.isFinite(input.generatedAtMs)
+    ? input.revalidatedAtMs - input.generatedAtMs
+    : Number.NaN;
+  const fresh = interval !== null && Number.isFinite(ageMs) && ageMs >= 0 &&
+    ageMs <= Math.max(interval * 1.5, 5 * 60_000);
+  if (!fresh) reasons.push('POST_AI_STALE_ENTRY');
+
+  const currentPrice = input.currentPrice !== undefined ? input.currentPrice : null;
+  if (!isFinitePositive(input.entryPrice) || !isFinitePositive(input.stopLoss)) {
+    reasons.push('POST_AI_PRICE_INVALIDATED');
+  } else if (currentPrice !== null) {
+    if (!isFinitePositive(currentPrice)) {
+      reasons.push('POST_AI_PRICE_INVALIDATED');
+    } else {
+      const isLong = input.side === 'LONG';
+      if (isLong ? currentPrice <= input.stopLoss : currentPrice >= input.stopLoss) {
+        reasons.push('POST_AI_STOP_LOSS_BREACHED');
+      }
+      if (isFinitePositive(input.tp1) && (isLong ? currentPrice >= input.tp1 : currentPrice <= input.tp1)) {
+        reasons.push('POST_AI_TP1_ALREADY_REACHED');
+      }
+      const hasZone = isFinitePositive(input.entryZoneLow) && isFinitePositive(input.entryZoneHigh) &&
+        input.entryZoneHigh >= input.entryZoneLow;
+      const zoneOk = hasZone
+        ? currentPrice >= input.entryZoneLow! && currentPrice <= input.entryZoneHigh!
+        : true;
+      const maxDrift = Math.max(isFinitePositive(input.atr) ? input.atr : 0, input.entryPrice * 0.015);
+      if (!zoneOk && Math.abs(currentPrice - input.entryPrice) > maxDrift) {
+        reasons.push('POST_AI_ENTRY_DRIFT_EXCEEDED');
+      } else if (!hasZone && Math.abs(currentPrice - input.entryPrice) > maxDrift) {
+        reasons.push('POST_AI_ENTRY_DRIFT_EXCEEDED');
+      }
+    }
+  }
+
+  return {
+    passed: reasons.length === 0,
+    checkedAt: new Date(Number.isFinite(input.revalidatedAtMs) ? input.revalidatedAtMs : Date.now()).toISOString(),
+    reasons,
+    currentPrice: isFinitePositive(currentPrice) ? currentPrice : null,
+    ageMs: Number.isFinite(ageMs) ? ageMs : null,
   };
 }

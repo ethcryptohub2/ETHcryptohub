@@ -410,10 +410,12 @@ export function evaluateSignalPublishingEligibility(
     if (decisionRr === null || decisionRr < minRiskReward) {
       reasons.push('DECISION_RISK_REWARD_BELOW_MINIMUM');
     }
-    if (input.aiAssistedPublishingEnabled && aiVerdict !== 'APPROVE') {
+    if (signal?.quality_approved === false) {
+      reasons.push('SIGNAL_QUALITY_NOT_APPROVED');
+    }
+
+    if (aiVerdict !== 'APPROVE') {
       reasons.push(aiVerdict ? `AI_VERDICT_${aiVerdict}` : 'AI_APPROVAL_REQUIRED');
-    } else if (aiVerdict === 'REJECT' || aiVerdict === 'WAIT') {
-      reasons.push(`AI_VERDICT_${aiVerdict}`);
     }
   }
 
@@ -447,6 +449,9 @@ export function evaluateSignalPublishingEligibility(
     } else if (input.eventType === 'ENTRY_TRIGGERED') {
       if (['CANCELLED', 'INVALIDATED', 'ENTRY_INVALIDATED', 'MISSED', 'AMBIGUOUS', 'STOP_LOSS_HIT'].includes(signal.status)) {
         reasons.push(`SIGNAL_${signal.status}`);
+      } else if (['TP1_HIT', 'TP2_HIT', 'TP3_HIT', 'COMPLETED'].includes(signal.status)) {
+        reasons.push(`SIGNAL_${signal.status}`);
+        nextStatus = 'STALE';
       } else if (
         signal.status === 'EXPIRED'
         || (Number.isFinite(persistedExpiresMs) && nowMs >= persistedExpiresMs)
@@ -634,7 +639,24 @@ export async function verifySquareSignalEligibility(params: {
   }
 
   const settingsRow = qualitySettingsRes.rows[0];
-  const sourceEvent = sourceEventRes.rows[0] ?? null;
+  let sourceEvent = sourceEventRes.rows[0] ?? null;
+  if (
+    params.eventType === 'ENTRY_TRIGGERED'
+    && asRecord(sourceEvent?.metadata)?.priceSource !== 'BINANCE_USDM_KLINES_HIGH_LOW'
+  ) {
+    const fallbackEventRes = await query<SourceSignalEventRow>(
+      `SELECT event_type, event_price::TEXT AS event_price, metadata
+         FROM public.signal_events
+        WHERE signal_id = $1
+          AND event_type = 'ENTRY_TRIGGERED'
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1`,
+      [params.signalId],
+    ).catch(() => ({ rows: [] as SourceSignalEventRow[] }));
+    if (fallbackEventRes.rows[0]) {
+      sourceEvent = fallbackEventRes.rows[0];
+    }
+  }
   const isMilestoneEvent = ['ENTRY_TRIGGERED', 'TP1_HIT', 'TP2_HIT', 'TP3_HIT', 'SL_HIT'].includes(params.eventType);
 
   return evaluateSignalPublishingEligibility({
