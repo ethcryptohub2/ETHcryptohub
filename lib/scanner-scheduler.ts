@@ -60,6 +60,7 @@ const SCANNER_V2_LOCK_KEY = 'scanner_v2_lock';
 const COINAPI_QUOTA_KEY = 'coinapi_daily_quota';
 const CANDLE_CACHE_SNAPSHOT_KEY = 'scanner_candle_cache_snapshot';
 const LOCK_TTL_MS = 480_000; // 8m lease for full cold-start warmups
+const MAX_CANDLE_SNAPSHOT_BYTES = 262_144;
 const AUTOMATION_TICK_INTERVAL_MS = 45_000;
 const globalForScheduler = globalThis as typeof globalThis & {
   __smartexitInstanceOwnerId?: string;
@@ -95,11 +96,21 @@ async function persistCoinApiQuotaToDb(): Promise<void> {
   );
 }
 
+let candleHydration: Promise<number> | null = null;
+
 async function hydrateCandleCacheFromDb(): Promise<number> {
   if (sharedCandleCache.size() > 0) return 0;
-  const res = await safeDbQuery<{ value_json: { gzipBase64?: string } }>(
-    `SELECT value_json FROM public.app_settings WHERE key = $1 LIMIT 1`,
-    [CANDLE_CACHE_SNAPSHOT_KEY],
+  if (candleHydration) return candleHydration;
+  candleHydration = (async () => {
+  const res = await safeDbQuery<{ value_json: { gzipBase64?: string } | null }>(
+    `SELECT CASE
+              WHEN pg_column_size(value_json) > $2 THEN NULL
+              ELSE value_json
+            END AS value_json
+       FROM public.app_settings
+      WHERE key = $1
+      LIMIT 1`,
+    [CANDLE_CACHE_SNAPSHOT_KEY, MAX_CANDLE_SNAPSHOT_BYTES],
   );
   const b64 = res.rows[0]?.value_json?.gzipBase64;
   if (!b64) return 0;
@@ -110,6 +121,12 @@ async function hydrateCandleCacheFromDb(): Promise<number> {
   } catch {
     return 0;
   }
+  })();
+  try {
+    return await candleHydration;
+  } finally {
+    candleHydration = null;
+  }
 }
 
 async function persistCandleCacheToDb(): Promise<void> {
@@ -117,6 +134,7 @@ async function persistCandleCacheToDb(): Promise<void> {
   if (entries.length === 0) return;
   try {
     const gzipBase64 = gzipSync(Buffer.from(JSON.stringify(entries), 'utf8')).toString('base64');
+    if (gzipBase64.length > MAX_CANDLE_SNAPSHOT_BYTES) return;
     await safeDbQuery(
       `INSERT INTO public.app_settings (key, value_json, updated_at)
        VALUES ($1, $2::jsonb, NOW())
@@ -147,7 +165,7 @@ async function acquireGlobalV2Lock(now = Date.now()): Promise<boolean> {
     );
     return res.rows.length > 0;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -251,9 +269,6 @@ export async function getScannerV2State(): Promise<ScannerV2PersistedState> {
   const now = Date.now();
   const cb = await ensureBinanceCooldownHydrated(now);
   await hydrateCoinApiQuotaFromDb();
-  if (sharedCandleCache.size() === 0) {
-    await hydrateCandleCacheFromDb();
-  }
   const mdSettings = await getStoredMarketDataSettings();
   const coinapiKey = resolveCoinApiKey(mdSettings);
   syncProviderTrackersWithConfig(

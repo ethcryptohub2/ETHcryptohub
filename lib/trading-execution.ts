@@ -2172,13 +2172,22 @@ export async function dispatchDemoExecution(signalIds: string[]) {
       !isStagingDemoAutoEntryEnabled()) {
     return;
   }
-  const openProtectionFailure = await query<{ id: string }>(
-    `SELECT id::TEXT FROM public.trade_executions
-      WHERE environment = 'DEMO'
-        AND closed_at IS NULL
-        AND (protection_status = 'FAILED' OR execution_status = 'PROTECTION_FAILED')
-      LIMIT 1`,
-  ).catch(() => ({ rows: [] as Array<{ id: string }> }));
+  let openProtectionFailure: { rows: Array<{ id: string }> };
+  try {
+    openProtectionFailure = await query<{ id: string }>(
+      `SELECT id::TEXT FROM public.trade_executions
+        WHERE environment = 'DEMO'
+          AND closed_at IS NULL
+          AND (protection_status = 'FAILED' OR execution_status = 'PROTECTION_FAILED')
+        LIMIT 1`,
+    );
+  } catch (error) {
+    console.warn(
+      '[Demo] Blocking new entries because the protection safety check is unavailable:',
+      error instanceof Error ? error.message : 'database error',
+    );
+    return;
+  }
   if (openProtectionFailure.rows.length > 0) {
     return;
   }

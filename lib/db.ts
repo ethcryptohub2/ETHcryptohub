@@ -1,5 +1,5 @@
 import { X509Certificate } from 'node:crypto';
-import { Pool, type PoolConfig, type QueryResultRow } from 'pg';
+import { Pool, type PoolClient, type PoolConfig, type QueryResultRow } from 'pg';
 import { assertDatabaseAccessAllowed, getUiPreviewFlagStatus } from './ui-preview-mode.mjs';
 
 const DEFAULT_PRODUCTION_SUPABASE_REF = 'kafsdnzzjawikoavkhvm';
@@ -128,8 +128,8 @@ export function isDatabaseConfigured() {
 }
 
 function resolvePoolMax(): number {
-  const parsed = Number(process.env.SMARTEXIT_DB_POOL_MAX ?? 8);
-  if (!Number.isFinite(parsed)) return 8;
+  const parsed = Number(process.env.SMARTEXIT_DB_POOL_MAX ?? 4);
+  if (!Number.isFinite(parsed)) return 4;
   return Math.max(2, Math.min(20, Math.trunc(parsed)));
 }
 
@@ -157,7 +157,6 @@ function config(): PoolConfig {
       idleTimeoutMillis: 15_000,
       connectionTimeoutMillis: 10_000,
       statement_timeout: statementTimeout,
-      query_timeout: statementTimeout + 5_000,
       application_name: 'ethcryptohub-next',
     };
   }
@@ -179,7 +178,6 @@ function config(): PoolConfig {
     idleTimeoutMillis: 15_000,
     connectionTimeoutMillis: 10_000,
     statement_timeout: statementTimeout,
-    query_timeout: statementTimeout + 5_000,
     application_name: 'ethcryptohub-next',
   };
 }
@@ -187,12 +185,48 @@ function config(): PoolConfig {
 export function pool(): Pool {
   assertDatabaseAccessEnabled();
   assertDatabaseTargetIsolation(process.env);
-  globalForPg.ethcryptohubPool ??= new Pool(config());
+  if (!globalForPg.ethcryptohubPool) {
+    const created = new Pool(config());
+    created.on('error', (error: Error) => {
+      console.error('Database pool client error:', error.message);
+    });
+    globalForPg.ethcryptohubPool = created;
+  }
   return globalForPg.ethcryptohubPool;
 }
 
+export function shouldDiscardDatabaseClient(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String(error.code) : '';
+  const message = error instanceof Error ? error.message : '';
+  if (
+    code === 'XX000' ||
+    code === '53300' ||
+    code.startsWith('08') ||
+    code === '57P01' ||
+    code === '57P02' ||
+    code === '57P03'
+  ) {
+    return true;
+  }
+  return /ECHECKOUTTIMEOUT|Query read timeout|Connection terminated|timeout exceeded|Client has encountered a connection error/i.test(message);
+}
+
 export async function query<Row extends QueryResultRow>(sql: string, values: readonly unknown[] = []) {
-  return pool().query<Row>(sql, [...values]);
+  const active = pool();
+  if (typeof active.connect !== 'function') {
+    return active.query<Row>(sql, [...values]);
+  }
+  const client: PoolClient = await active.connect();
+  let discard = false;
+  try {
+    return await client.query<Row>(sql, [...values]);
+  } catch (error) {
+    discard = shouldDiscardDatabaseClient(error);
+    throw error;
+  } finally {
+    client.release(discard);
+  }
 }
 
 function isRetryableDatabaseError(error: unknown) {

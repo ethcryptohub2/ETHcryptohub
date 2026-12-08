@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SignalDashboardSections } from '../scanner/signal-dashboard-sections';
 
 type SignalRow = {
@@ -87,7 +87,10 @@ export function AdminSignalManagement() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const loadInFlight = useRef(false);
   const load = useCallback(async () => {
+    if (loadInFlight.current) return;
+    loadInFlight.current = true;
     setBusy(true);
     setError('');
     const params = new URLSearchParams({ page: String(page) });
@@ -101,6 +104,7 @@ export function AdminSignalManagement() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Signal management is unavailable.');
     } finally {
+      loadInFlight.current = false;
       setBusy(false);
     }
   }, [page, symbol, scannerType]);

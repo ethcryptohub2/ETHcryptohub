@@ -197,7 +197,32 @@ async function detectCycleSchema(): Promise<{
   }
 }
 
-export async function getSignalDashboardData(options: {
+const inflightDashboards = new Map<string, Promise<SignalDashboardPayload>>();
+
+export function getSignalDashboardData(options: {
+  userId: number;
+  isAdmin: boolean;
+  scannerType?: DashboardScannerFilter;
+  symbol?: string;
+  cycleFilter?: DashboardCycleFilter;
+}): Promise<SignalDashboardPayload> {
+  const key = [
+    options.userId,
+    options.isAdmin ? 'admin' : 'user',
+    options.scannerType ?? 'ALL',
+    options.symbol?.trim().toUpperCase() || '',
+    options.cycleFilter ?? 'ALL',
+  ].join('|');
+  const existing = inflightDashboards.get(key);
+  if (existing) return existing;
+  const pending = computeSignalDashboardData(options).finally(() => {
+    if (inflightDashboards.get(key) === pending) inflightDashboards.delete(key);
+  });
+  inflightDashboards.set(key, pending);
+  return pending;
+}
+
+async function computeSignalDashboardData(options: {
   userId: number;
   isAdmin: boolean;
   scannerType?: DashboardScannerFilter;
