@@ -1,5 +1,6 @@
 import { X509Certificate } from 'node:crypto';
 import { Pool, type PoolClient, type PoolConfig, type QueryResultRow } from 'pg';
+import { Pool as NeonPool } from '@neondatabase/serverless';
 import { assertDatabaseAccessAllowed, getUiPreviewFlagStatus } from './ui-preview-mode.mjs';
 
 const DEFAULT_PRODUCTION_SUPABASE_REF = 'kafsdnzzjawikoavkhvm';
@@ -33,7 +34,7 @@ sahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPAmRGun
 UHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57demyPxgc
 Yxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 -----END CERTIFICATE-----`;
-const globalForPg = globalThis as typeof globalThis & { ethcryptohubPool?: Pool };
+const globalForPg = globalThis as typeof globalThis & { ethcryptohubPool?: Pool | NeonPool };
 
 function assertDatabaseAccessEnabled() {
   assertDatabaseAccessAllowed(process.env);
@@ -222,13 +223,31 @@ export function pool(): Pool {
   assertDatabaseAccessEnabled();
   assertDatabaseTargetIsolation(process.env);
   if (!globalForPg.ethcryptohubPool) {
-    const created = new Pool(config());
+    const connectionString = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
+    let created: Pool | NeonPool;
+    if (connectionString) {
+      try {
+        const url = new URL(connectionString);
+        if (/\.neon\.tech$/i.test(url.hostname)) {
+          created = new NeonPool({
+            connectionString,
+            max: resolvePoolMax(),
+          });
+        } else {
+          created = new Pool(config());
+        }
+      } catch {
+        created = new Pool(config());
+      }
+    } else {
+      created = new Pool(config());
+    }
     created.on('error', (error: Error) => {
       console.error('Database pool client error:', error.message);
     });
     globalForPg.ethcryptohubPool = created;
   }
-  return globalForPg.ethcryptohubPool;
+  return globalForPg.ethcryptohubPool as Pool;
 }
 
 export function shouldDiscardDatabaseClient(error: unknown): boolean {

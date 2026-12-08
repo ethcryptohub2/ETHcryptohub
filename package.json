@@ -31,6 +31,7 @@
   "dependencies": {
     "@neon/config": "^1.14.18",
     "@neon/env": "^2.1.21",
+    "@neondatabase/serverless": "^1.2.2",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.119.0",
     "@types/node": "^26.6.6",
