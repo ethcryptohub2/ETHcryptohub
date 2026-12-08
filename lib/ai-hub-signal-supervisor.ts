@@ -10,6 +10,45 @@ import {
 const HUB_ORIGIN = 'https://smartexit-ai-hub.vercel.app';
 const MAX_BATCH_SIZE = 3;
 const MAX_EVIDENCE_AGE_MS = 15 * 60_000;
+const MIN_REQUEST_SPACING_MS = 2_200;
+const MAX_RATE_LIMIT_RETRIES = 2;
+const ADVISORY_CACHE_TTL_MS = 15 * 60_000;
+const MAX_ADVISORY_CACHE_ENTRIES = 500;
+
+const liveAdvisoryCache = new Map<string, { advisory: AiHubSignalAdvisory; cachedAt: number }>();
+let supervisorQueueTail: Promise<void> = Promise.resolve();
+let lastGatewayRequestAt = 0;
+
+function sleep(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+function enqueueSupervisorWork<T>(work: () => Promise<T>): Promise<T> {
+  const run = supervisorQueueTail.then(work, work);
+  supervisorQueueTail = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+function pruneLiveAdvisoryCache(now: number) {
+  for (const [key, entry] of liveAdvisoryCache.entries()) {
+    if (now - entry.cachedAt > ADVISORY_CACHE_TTL_MS) {
+      liveAdvisoryCache.delete(key);
+    }
+  }
+  while (liveAdvisoryCache.size > MAX_ADVISORY_CACHE_ENTRIES) {
+    const oldest = liveAdvisoryCache.keys().next().value;
+    if (!oldest) break;
+    liveAdvisoryCache.delete(oldest);
+  }
+}
+
+function parseRetryAfterMs(headerValue: string | null, attempt: number): number {
+  const numericSeconds = headerValue ? Number(headerValue) : NaN;
+  if (Number.isFinite(numericSeconds) && numericSeconds > 0) {
+    return Math.min(10_000, Math.round(numericSeconds * 1000));
+  }
+  return Math.min(8_000, 2_000 * (2 ** attempt));
+}
 
 type HighRiskSupervisorCandidate = ScalpingSetup & { lastCandleCloseAt: string };
 type AiHubSupervisorOptions = {
@@ -297,8 +336,20 @@ async function requestPreparedSupervisorAdvisories(
     riskReward: number;
   }>();
   const now = options.now?.() ?? Date.now();
+  const useLiveCache = !options.fetcher;
+  if (useLiveCache) pruneLiveAdvisoryCache(now);
 
+  const seenPreparedIds = new Set<string>();
   for (const candidate of candidates) {
+    if (seenPreparedIds.has(candidate.id)) continue;
+    seenPreparedIds.add(candidate.id);
+    if (useLiveCache) {
+      const cachedEntry = liveAdvisoryCache.get(candidate.id);
+      if (cachedEntry && now - cachedEntry.cachedAt <= ADVISORY_CACHE_TTL_MS) {
+        decisions.set(candidate.id, cachedEntry.advisory);
+        continue;
+      }
+    }
     const input = candidate.inputFor(now);
     if (!input) {
       decisions.set(candidate.id, waitAdvisory('TECHNICAL_EVIDENCE_MISSING_OR_STALE'));
@@ -331,82 +382,112 @@ async function requestPreparedSupervisorAdvisories(
   }
 
   const fetcher = options.fetcher ?? fetch;
+  const minSpacingMs = options.fetcher ? 0 : MIN_REQUEST_SPACING_MS;
   const ids = [...inputs.keys()].sort();
-  for (let offset = 0; offset < ids.length; offset += MAX_BATCH_SIZE) {
-    const batchIds = ids.slice(offset, offset + MAX_BATCH_SIZE);
-    const signals = batchIds.map(id => {
-      const { candidate, input, riskReward } = inputs.get(id)!;
-      return {
-        id,
-        symbol: candidate.symbol,
-        direction: candidate.side === 'LONG' ? 'BUY' as const : 'SELL' as const,
-        timeframe: candidate.timeframe,
-        market_timestamp: new Date(input.generatedAtMs).toISOString(),
-        evidence: candidate.evidenceFor(input, riskReward),
-      };
-    });
 
-    try {
-      const requestStartedAt = Date.now();
-      const response = await fetcher(`${endpoint.origin}/api/v1/signals/supervisor`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ signals }),
-        redirect: 'error',
-        signal: AbortSignal.timeout(35_000),
+  await enqueueSupervisorWork(async () => {
+    for (let offset = 0; offset < ids.length; offset += MAX_BATCH_SIZE) {
+      const batchIds = ids.slice(offset, offset + MAX_BATCH_SIZE);
+      const signals = batchIds.map(id => {
+        const { candidate, input, riskReward } = inputs.get(id)!;
+        return {
+          id,
+          symbol: candidate.symbol,
+          direction: candidate.side === 'LONG' ? 'BUY' as const : 'SELL' as const,
+          timeframe: candidate.timeframe,
+          market_timestamp: new Date(input.generatedAtMs).toISOString(),
+          evidence: candidate.evidenceFor(input, riskReward),
+        };
       });
-      if (!response.ok) {
-        console.error(`[ai-hub-signal-supervisor] batch rejected with HTTP ${response.status}.`);
-        for (const id of batchIds) decisions.set(id, waitAdvisory(`AI_HUB_HTTP_${response.status}`));
-        continue;
-      }
 
-      const parsed = responseSchema.safeParse(await response.json().catch(() => null));
-      if (!parsed.success) {
-        console.error('[ai-hub-signal-supervisor] response did not match the supervisor contract.');
-        for (const id of batchIds) decisions.set(id, waitAdvisory('AI_HUB_RESPONSE_INVALID'));
-        continue;
-      }
+      let completed = false;
+      for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES && !completed; attempt += 1) {
+        try {
+          if (minSpacingMs > 0) {
+            const elapsed = Date.now() - lastGatewayRequestAt;
+            if (elapsed < minSpacingMs) {
+              await sleep(minSpacingMs - elapsed);
+            }
+          }
+          const requestStartedAt = Date.now();
+          lastGatewayRequestAt = requestStartedAt;
+          const response = await fetcher(`${endpoint.origin}/api/v1/signals/supervisor`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ signals }),
+            redirect: 'error',
+            signal: AbortSignal.timeout(35_000),
+          });
+          if (response.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
+            const backoffMs = parseRetryAfterMs(response.headers?.get?.('retry-after') ?? null, attempt);
+            console.warn(`[ai-hub-signal-supervisor] HTTP 429 rate-limited; retrying batch in ${backoffMs}ms (attempt ${attempt + 1}/${MAX_RATE_LIMIT_RETRIES}).`);
+            await sleep(backoffMs);
+            continue;
+          }
+          if (!response.ok) {
+            console.error(`[ai-hub-signal-supervisor] batch rejected with HTTP ${response.status}.`);
+            for (const id of batchIds) decisions.set(id, waitAdvisory(`AI_HUB_HTTP_${response.status}`));
+            completed = true;
+            continue;
+          }
 
-      const returnedIds = parsed.data.decisions.map(decision => decision.id);
-      const expected = new Set(batchIds);
-      const returned = new Set(returnedIds);
-      if (returned.size !== batchIds.length ||
-          returnedIds.length !== batchIds.length ||
-          [...expected].some(id => !returned.has(id))) {
-        console.error('[ai-hub-signal-supervisor] response omitted or duplicated signal decisions.');
-        for (const id of batchIds) decisions.set(id, waitAdvisory('AI_HUB_RESPONSE_INCOMPLETE'));
-        continue;
-      }
+          const parsed = responseSchema.safeParse(await response.json().catch(() => null));
+          if (!parsed.success) {
+            console.error('[ai-hub-signal-supervisor] response did not match the supervisor contract.');
+            for (const id of batchIds) decisions.set(id, waitAdvisory('AI_HUB_RESPONSE_INVALID'));
+            completed = true;
+            continue;
+          }
 
-      const latencyMs = Math.max(0, Date.now() - requestStartedAt);
-      for (const decision of parsed.data.decisions) {
-        decisions.set(decision.id, {
-          source: 'AI_HUB',
-          decision: decision.decision,
-          quality_score: decision.quality_score,
-          evidence: decision.evidence,
-          risks: decision.risks,
-          shadow_mode: true,
-          ...(parsed.data.cached !== undefined ? { cached: parsed.data.cached } : {}),
-          latency_ms: latencyMs,
-          request_id: parsed.data.request_id,
-          ...(parsed.data.provider ? { provider: parsed.data.provider } : {}),
-          ...(parsed.data.provider_type ? { provider_type: parsed.data.provider_type } : {}),
-          ...(parsed.data.model ? { model: parsed.data.model } : {}),
-        });
+          const returnedIds = parsed.data.decisions.map(decision => decision.id);
+          const expected = new Set(batchIds);
+          const returned = new Set(returnedIds);
+          if (returned.size !== batchIds.length ||
+              returnedIds.length !== batchIds.length ||
+              [...expected].some(id => !returned.has(id))) {
+            console.error('[ai-hub-signal-supervisor] response omitted or duplicated signal decisions.');
+            for (const id of batchIds) decisions.set(id, waitAdvisory('AI_HUB_RESPONSE_INCOMPLETE'));
+            completed = true;
+            continue;
+          }
+
+          const latencyMs = Math.max(0, Date.now() - requestStartedAt);
+          const cacheTimestamp = Date.now();
+          for (const decision of parsed.data.decisions) {
+            const advisory: AiHubSignalAdvisory = {
+              source: 'AI_HUB',
+              decision: decision.decision,
+              quality_score: decision.quality_score,
+              evidence: decision.evidence,
+              risks: decision.risks,
+              shadow_mode: true,
+              ...(parsed.data.cached !== undefined ? { cached: parsed.data.cached } : {}),
+              latency_ms: latencyMs,
+              request_id: parsed.data.request_id,
+              ...(parsed.data.provider ? { provider: parsed.data.provider } : {}),
+              ...(parsed.data.provider_type ? { provider_type: parsed.data.provider_type } : {}),
+              ...(parsed.data.model ? { model: parsed.data.model } : {}),
+            };
+            decisions.set(decision.id, advisory);
+            if (useLiveCache) {
+              liveAdvisoryCache.set(decision.id, { advisory, cachedAt: cacheTimestamp });
+            }
+          }
+          completed = true;
+        } catch (error) {
+          const code = error instanceof Error && error.name === 'TimeoutError'
+            ? 'AI_HUB_TIMEOUT'
+            : 'AI_HUB_REQUEST_FAILED';
+          console.error(`[ai-hub-signal-supervisor] ${code}.`);
+          for (const id of batchIds) decisions.set(id, waitAdvisory(code));
+          completed = true;
+        }
       }
-    } catch (error) {
-      const code = error instanceof Error && error.name === 'TimeoutError'
-        ? 'AI_HUB_TIMEOUT'
-        : 'AI_HUB_REQUEST_FAILED';
-      console.error(`[ai-hub-signal-supervisor] ${code}.`);
-      for (const id of batchIds) decisions.set(id, waitAdvisory(code));
     }
-  }
+  });
 
   return decisions;
 }

@@ -567,7 +567,12 @@ export async function fetchDailyIncomeNetRealized(
     .reduce((total, entry) => total + Number(entry.income), 0);
 }
 
-async function assertStrategyRiskLimits(
+const MAX_COMBINED_OPEN_POSITIONS = 5;
+const MAX_COMBINED_DAILY_LOSS_PERCENT = 2;
+const MAX_COMBINED_OPEN_NOTIONAL_USDT = 500;
+const MAX_DAILY_DEMO_EXECUTIONS = 5;
+
+export async function assertStrategyRiskLimits(
   adapter: BinanceAdapter,
   profile: StrategyProfile,
   equity: number,
@@ -585,9 +590,18 @@ async function assertStrategyRiskLimits(
     notional: z.string().regex(/^-?\d+(?:\.\d+)?$/).optional(),
   })).safeParse(positionsRaw);
   if (!positions.success) throw new BinanceFuturesError('Binance returned invalid account position data.');
-  const openPositionCount = positions.data.filter((position) => Number(position.positionAmt) !== 0).length;
-  if (openPositionCount >= profile.max_open_positions) {
-    throw new BinanceFuturesError('The account has reached this strategy’s maximum concurrent position limit.', 409);
+  const openPositions = positions.data.filter((position) => Number(position.positionAmt) !== 0);
+  const openPositionCount = openPositions.length;
+  const effectiveMaxPositions = Math.min(profile.max_open_positions, MAX_COMBINED_OPEN_POSITIONS);
+  if (openPositionCount >= effectiveMaxPositions) {
+    throw new BinanceFuturesError('The account has reached the maximum concurrent open position limit.', 409);
+  }
+  const totalOpenNotional = openPositions.reduce(
+    (sum, position) => sum + (Number.isFinite(Number(position.notional)) ? Math.abs(Number(position.notional)) : 0),
+    0,
+  );
+  if (totalOpenNotional >= MAX_COMBINED_OPEN_NOTIONAL_USDT) {
+    throw new BinanceFuturesError('The account has reached the maximum aggregate open exposure limit.', 409);
   }
 
   const startOfDay = new Date();
@@ -596,13 +610,14 @@ async function assertStrategyRiskLimits(
     (method, path, params) => adapter.request(method, path, params),
     startOfDay.getTime(),
   );
-  const dailyLossLimit = equity * Number(profile.max_daily_loss_percent) / 100;
+  const effectiveDailyLossPercent = Math.min(Number(profile.max_daily_loss_percent), MAX_COMBINED_DAILY_LOSS_PERCENT);
+  const dailyLossLimit = equity * effectiveDailyLossPercent / 100;
   if (!Number.isFinite(netRealized) || netRealized <= -dailyLossLimit) {
     throw new BinanceFuturesError('The strategy maximum daily loss has been reached.', 409);
   }
   return {
     netRealized,
-    positions: positions.data.filter((position) => Number(position.positionAmt) !== 0)
+    positions: openPositions
       .map((position) => ({ symbol: position.symbol, notional: Math.abs(Number(position.notional)) })),
   };
 }
@@ -2010,6 +2025,14 @@ export async function processNewAutomaticTrades(signalIds: string[]) {
          FROM public.market_signals s
         WHERE s.status = 'ACTIVE'
           AND public.signal_quality_allows(s.id)
+          AND EXISTS (
+            SELECT 1
+              FROM public.signal_quality_decisions qd
+             WHERE (qd.signal_id = s.id OR qd.signal_key = s.signal_key)
+               AND qd.deterministic_approved = TRUE
+               AND qd.ai_advisory->>'source' = 'AI_HUB'
+               AND qd.ai_advisory->>'decision' = 'APPROVE'
+          )
           AND (s.entry_status = 'OPEN' OR s.entry_status IS NULL)
           AND s.generated_at > NOW() - INTERVAL '5 minutes'
           AND s.entry_expires_at > statement_timestamp()
@@ -2032,9 +2055,17 @@ export async function processNewAutomaticTrades(signalIds: string[]) {
   const telemetryEvents: DemoAutoTelemetryEntry[] = [];
   for (const signalId of candidateSignalIds) {
     const signal = await query<{ scanner_type: Signal['scanner_type']; symbol?: string; side?: string }>(
-      `SELECT scanner_type, symbol, side FROM public.market_signals
-        WHERE id = $1 AND public.signal_quality_allows(id)
-          AND entry_expires_at > statement_timestamp() AND expires_at > statement_timestamp()`,
+      `SELECT scanner_type, symbol, side FROM public.market_signals s
+        WHERE s.id = $1 AND public.signal_quality_allows(s.id)
+          AND EXISTS (
+            SELECT 1
+              FROM public.signal_quality_decisions qd
+             WHERE (qd.signal_id = s.id OR qd.signal_key = s.signal_key)
+               AND qd.deterministic_approved = TRUE
+               AND qd.ai_advisory->>'source' = 'AI_HUB'
+               AND qd.ai_advisory->>'decision' = 'APPROVE'
+          )
+          AND s.entry_expires_at > statement_timestamp() AND s.expires_at > statement_timestamp()`,
       [signalId],
     );
     const sigRow = signal.rows[0];
@@ -2065,6 +2096,31 @@ export async function processNewAutomaticTrades(signalIds: string[]) {
 
     for (const { user_id: userId, environment, exchange: profileExchange } of configuredUsers.rows) {
       if (!tradingExecutionGate(environment)) continue;
+
+      const dailyExecutions = await query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt
+           FROM public.trade_executions
+          WHERE user_id = $1
+            AND environment = $2
+            AND created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')
+            AND execution_status IN ('PENDING', 'OPEN', 'PROTECTED', 'CLOSED', 'PROTECTION_FAILED')`,
+        [userId, environment],
+      );
+      if ((dailyExecutions.rows[0]?.cnt ?? 0) >= MAX_DAILY_DEMO_EXECUTIONS) {
+        telemetryEvents.push({
+          at: new Date().toISOString(),
+          userId,
+          signalId,
+          symbol: sigRow.symbol ?? '',
+          side: sigRow.side ?? '',
+          strategy,
+          exchange: profileExchange || 'BINANCE',
+          environment,
+          status: 'SKIPPED',
+          reasonMessage: `Daily Demo execution cap (${MAX_DAILY_DEMO_EXECUTIONS}/day) reached.`,
+        });
+        continue;
+      }
 
       const userSettings = await query<{
         exchange: 'BINANCE' | 'BYBIT' | 'OKX' | 'BITGET' | 'GATE';
