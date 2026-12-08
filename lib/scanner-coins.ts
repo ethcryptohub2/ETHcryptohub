@@ -507,7 +507,7 @@ export async function upsertScannerCandidates(client: PoolClient, candidates: Ma
        scanned_at = EXCLUDED.scanned_at
      WHERE public.scanner_candidate_snapshots.candidate_json - 'scannedAt'
            IS DISTINCT FROM EXCLUDED.candidate_json - 'scannedAt'
-        OR public.scanner_candidate_snapshots.scanned_at < NOW() - INTERVAL '3 minutes'`
+        OR public.scanner_candidate_snapshots.scanned_at < NOW() - INTERVAL '3 minutes'`,
     [symbols, timeframes, payloads],
   );
 }
