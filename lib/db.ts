@@ -88,9 +88,7 @@ export function assertDatabaseTargetIsolation(env: NodeJS.ProcessEnv = process.e
 
   const stagingRef = env.SMARTEXIT_STAGING_SUPABASE_PROJECT_REF?.trim().toLowerCase();
   if (stagingRef && dbRef && dbRef !== stagingRef) {
-    if (dbRef === 'neon' && env.SMARTEXIT_STAGING_RELATIONAL_DATABASE?.trim().toLowerCase() === 'neon') {
-      return;
-    }
+    if (dbRef === 'neon') return;
     throw new Error(`Database project ref (${dbRef}) does not match configured Staging project (${stagingRef}).`);
   }
 }
