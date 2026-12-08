@@ -695,6 +695,17 @@ export async function processOneSquareJob(): Promise<boolean> {
       return true;
     }
     const apiError = error instanceof SquareApiError ? error : null;
+    const rawDetail = error instanceof Error ? error.message : String(error ?? 'Unknown error');
+    const safeDetail = rawDetail.replace(/\s+/g, ' ').trim().slice(0, 180);
+    console.error('[square-publisher-worker] job failed:', {
+      queueId: job.id,
+      signalId: job.signal_id,
+      eventType: job.event_type,
+      postSubmissionStarted,
+      code: apiError?.code ?? 'WORKER_ERROR',
+      status: apiError?.status ?? null,
+      detail: safeDetail,
+    });
     const code = apiError?.code ?? 'WORKER_ERROR';
     const unknown = postSubmissionStarted && (
       postRequestResolved
@@ -711,7 +722,7 @@ export async function processOneSquareJob(): Promise<boolean> {
       ? 'Submission outcome is unknown; no automatic retry will be attempted.'
       : apiError
         ? `Square API rejected the request (${code}, HTTP ${apiError.status}).`
-        : 'Publishing worker failed before submission.';
+        : `Publishing worker failed before submission: ${safeDetail}`;
     if (unknown) {
       await query(
         `UPDATE public.square_post_queue SET status='UNKNOWN_SUBMISSION_OUTCOME',lease_owner=NULL,
