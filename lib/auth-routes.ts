@@ -126,13 +126,36 @@ export async function authRoute(action: string, request: NextRequest) {
       if (!(await consumeRateLimit(`signup:${peer}`, 10, 3600))) return jsonError('Too many signup attempts. Try again later.', 429);
       if (Buffer.byteLength(body.password, 'utf8') > 72) return jsonError('Password must be 72 bytes or fewer.', 422);
       const passwordHash = await bcrypt.hash(body.password, 12);
-      const inserted = await query<{ id: number }>(
-        `INSERT INTO public.users (email, password_hash, full_name, country_code, phone_number)
-         VALUES ($1, $2, NULLIF($3, ''), $4, NULLIF($5, ''))
-         RETURNING id`,
-        [body.email.toLowerCase(), passwordHash, body.fullName, body.countryCode, body.phoneNumber],
-      );
-      await issueCode(inserted.rows[0]!.id, body.email.toLowerCase());
+      const email = body.email.toLowerCase();
+      let userId: number;
+      try {
+        const inserted = await query<{ id: number }>(
+          `INSERT INTO public.users (email, password_hash, full_name, country_code, phone_number)
+           VALUES ($1, $2, NULLIF($3, ''), $4, NULLIF($5, ''))
+           RETURNING id`,
+          [email, passwordHash, body.fullName, body.countryCode, body.phoneNumber],
+        );
+        userId = inserted.rows[0]!.id;
+      } catch (error) {
+        const pgCode = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+        if (pgCode !== '23505') throw error;
+        const existing = await query<{ id: number; password_hash: string; is_email_verified: number; is_active: number }>(
+          `SELECT id, password_hash, is_email_verified, is_active
+             FROM public.users WHERE email = $1 LIMIT 1`,
+          [email],
+        );
+        const row = existing.rows[0];
+        if (
+          !row ||
+          Number(row.is_email_verified) === 1 ||
+          Number(row.is_active) !== 1 ||
+          !(await bcrypt.compare(body.password, row.password_hash))
+        ) {
+          return jsonError('An account with that email already exists.', 409);
+        }
+        userId = row.id;
+      }
+      await issueCode(userId, email);
       return NextResponse.json({ data: { verificationRequired: true } }, { status: 201 });
     }
 

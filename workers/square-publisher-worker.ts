@@ -30,7 +30,14 @@ export { triggerImmediateSquarePublishForSignals, wakeSquarePublisherWorker };
 
 const workerId =
   process.env.SQUARE_WORKER_ID?.trim()
-  || (process.env.RENDER === 'true' ? 'square-render-web' : `square-worker-${randomUUID()}`);
+  || (process.env.RENDER === 'true'
+    ? 'square-render-web'
+    : process.env.SCANNER_CIRCUIT_BREAKER_SCOPE?.trim().toLowerCase() === 'northflank'
+      ? 'square-northflank'
+      : `square-worker-${randomUUID()}`);
+
+let lastHeartbeatAt = 0;
+let lastHeartbeatStatus = '';
 
 type WorkerSettings = {
   emergency_stop: boolean;
@@ -76,6 +83,10 @@ const notificationPreferences: Record<SquareNotificationType, string> = {
 };
 
 async function updateHeartbeat(status: string, error?: string, claimedJobs = 0) {
+  const now = Date.now();
+  if (claimedJobs === 0 && !error && status === lastHeartbeatStatus && now - lastHeartbeatAt < 30_000) return;
+  lastHeartbeatAt = now;
+  lastHeartbeatStatus = status;
   await query(
     `INSERT INTO public.square_worker_heartbeats(worker_id,status,last_seen_at,last_error,claimed_jobs)
      VALUES ($1,$2,NOW(),$3,$4)

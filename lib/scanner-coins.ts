@@ -498,8 +498,16 @@ export async function upsertScannerCandidates(client: PoolClient, candidates: Ma
      FROM unnest($1::text[], $2::text[], $3::jsonb[]) AS u(symbol, timeframe, candidate_json)
      ON CONFLICT (symbol, timeframe) DO UPDATE SET
        exchange = EXCLUDED.exchange,
-       candidate_json = EXCLUDED.candidate_json,
-       scanned_at = EXCLUDED.scanned_at`,
+       candidate_json = CASE
+         WHEN public.scanner_candidate_snapshots.candidate_json - 'scannedAt'
+              IS DISTINCT FROM EXCLUDED.candidate_json - 'scannedAt'
+         THEN EXCLUDED.candidate_json
+         ELSE public.scanner_candidate_snapshots.candidate_json
+       END,
+       scanned_at = EXCLUDED.scanned_at
+     WHERE public.scanner_candidate_snapshots.candidate_json - 'scannedAt'
+           IS DISTINCT FROM EXCLUDED.candidate_json - 'scannedAt'
+        OR public.scanner_candidate_snapshots.scanned_at < NOW() - INTERVAL '3 minutes'`
     [symbols, timeframes, payloads],
   );
 }

@@ -316,6 +316,11 @@ export async function renewWorkerLease(info: {
     if (Number.isFinite(existingExpiryMs) && Date.now() > existingExpiryMs) {
       return false;
     }
+    const failureChanged = (info.consecutiveFailures ?? 0) !== (current.consecutiveFailures ?? 0)
+      || (info.lastError ?? null) !== (current.lastError ?? null);
+    if (Number.isFinite(existingExpiryMs) && existingExpiryMs - Date.now() > 45_000 && !failureChanged) {
+      return true;
+    }
 
     const updated: WorkerLeaseInfo = {
       ...current,

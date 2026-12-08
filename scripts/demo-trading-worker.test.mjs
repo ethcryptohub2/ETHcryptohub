@@ -513,7 +513,7 @@ test('worker-lease SQL guards malformed expiresAt and preserves acquiredAt on sa
           value_json: {
             workerId: 'w1',
             status: 'ACTIVE',
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            expiresAt: new Date(Date.now() + 30_000).toISOString(),
             acquiredAt: '2026-12-05T00:00:00.000Z',
           },
         }],
@@ -537,4 +537,37 @@ test('worker-lease SQL guards malformed expiresAt and preserves acquiredAt on sa
   );
   assert.equal(ren, true);
   assert.match(queries[2].sql, /~ '\^\\d\{4\}-\\d\{2\}-\\d\{2\}T'/);
+
+  const beforeSkip = queries.length;
+  const skipped = await renewWorkerLease(
+    {
+      workerId: 'w1',
+      tickCount: 3,
+      ttlSeconds: 90,
+    },
+    {
+      query: async (sql, params) => {
+        queries.push({ sql, params });
+        if (sql.startsWith('SELECT')) {
+          return {
+            rows: [{
+              value_json: {
+                workerId: 'w1',
+                status: 'ACTIVE',
+                expiresAt: new Date(Date.now() + 80_000).toISOString(),
+                acquiredAt: '2026-12-05T00:00:00.000Z',
+                consecutiveFailures: 0,
+                lastError: null,
+              },
+            }],
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    },
+  );
+  assert.equal(skipped, true);
+  assert.equal(queries.length, beforeSkip + 1);
+  assert.match(queries[queries.length - 1].sql, /^SELECT/);
 });

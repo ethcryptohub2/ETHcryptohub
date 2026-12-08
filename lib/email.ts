@@ -82,48 +82,60 @@ export async function sendEmailDirectly(email: string, subject: string, text: st
     if (portValue !== '465' && portValue !== '587') {
       throw new EmailDeliveryError('GMAIL_SMTP_PORT must be 465 (SSL) or 587 (STARTTLS).');
     }
-    const port = Number(portValue);
+    const preferredPort = Number(portValue);
+    const ports = preferredPort === 465 ? [465, 587] : [587, 465];
 
-    try {
-      const transporter = nodemailer.createTransport({
-        host: 'smtp.gmail.com',
-        port,
-        secure: port === 465,
-        requireTLS: port === 587,
-        auth: { user: gmailUser, pass: gmailAppPassword },
-        connectionTimeout: 10_000,
-        greetingTimeout: 10_000,
-        socketTimeout: 10_000,
-      });
-      const delivery = await transporter.sendMail({
-        from: { name: 'ETHcryptohub', address: gmailUser },
-        to: email,
-        subject,
-        text,
-        html,
-      });
-      if (!smtpAcceptedRecipient(delivery.accepted, email)) {
-        throw new EmailDeliveryError('Gmail SMTP did not accept the recipient address.');
+    let lastError: unknown;
+    for (const port of ports) {
+      try {
+        const transporter = nodemailer.createTransport({
+          host: 'smtp.gmail.com',
+          port,
+          secure: port === 465,
+          requireTLS: port === 587,
+          auth: { user: gmailUser, pass: gmailAppPassword },
+          connectionTimeout: 20_000,
+          greetingTimeout: 20_000,
+          socketTimeout: 20_000,
+        });
+        const delivery = await transporter.sendMail({
+          from: { name: 'ETHcryptohub', address: gmailUser },
+          to: email,
+          subject,
+          text,
+          html,
+        });
+        if (!smtpAcceptedRecipient(delivery.accepted, email)) {
+          throw new EmailDeliveryError('Gmail SMTP did not accept the recipient address.');
+        }
+        return;
+      } catch (error) {
+        if (error instanceof EmailDeliveryError) throw error;
+        lastError = error;
+        const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+        if (!['ETIMEDOUT', 'ESOCKET', 'ECONNECTION', 'ECONNRESET'].includes(code) || port === ports[ports.length - 1]) {
+          break;
+        }
+        console.error(`Gmail SMTP port ${port} timed out; trying the other Gmail port.`);
       }
-      return;
-    } catch (error) {
-      if (error instanceof EmailDeliveryError) throw error;
-      const failure = error instanceof Error ? error as MailTransportFailure : null;
-      console.error('Gmail authentication email delivery failed:', {
-        errorName: error instanceof Error ? error.name : 'UnknownError',
-        code: failure?.code,
-        command: failure?.command,
-        responseCode: failure?.responseCode,
-      });
-      if (failure?.code === 'EAUTH') {
-        throw new EmailDeliveryError(
-          'Gmail rejected SMTP authentication. Confirm GMAIL_USER matches the account that created the Google App Password; changing port 465/587 will not fix invalid credentials.',
-        );
-      }
+    }
+    const error = lastError;
+    if (error instanceof EmailDeliveryError) throw error;
+    const failure = error instanceof Error ? error as MailTransportFailure : null;
+    console.error('Gmail authentication email delivery failed:', {
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+      code: failure?.code,
+      command: failure?.command,
+      responseCode: failure?.responseCode,
+    });
+    if (failure?.code === 'EAUTH') {
       throw new EmailDeliveryError(
-        `Gmail SMTP could not send the verification email${failure?.code ? ` (${failure.code})` : ''}. Check the sender settings and selected SMTP port.`,
+        'Gmail rejected SMTP authentication. Confirm GMAIL_USER matches the account that created the Google App Password; changing port 465/587 will not fix invalid credentials.',
       );
     }
+    throw new EmailDeliveryError(
+      `Gmail SMTP could not send the verification email${failure?.code ? ` (${failure.code})` : ''}. Check the sender settings and selected SMTP port.`,
+    );
   }
 
   const apiKey = process.env.RESEND_API_KEY;
