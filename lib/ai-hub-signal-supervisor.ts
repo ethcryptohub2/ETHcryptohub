@@ -10,10 +10,19 @@ import {
 const HUB_ORIGIN = 'https://smartexit-ai-hub.vercel.app';
 const MAX_BATCH_SIZE = 3;
 const MAX_EVIDENCE_AGE_MS = 15 * 60_000;
-const MIN_REQUEST_SPACING_MS = 2_200;
+const DEFAULT_HUB_RPM_LIMIT = 5;
+const MAX_HUB_RPM_LIMIT = 60;
 const MAX_RATE_LIMIT_RETRIES = 2;
 const ADVISORY_CACHE_TTL_MS = 15 * 60_000;
 const MAX_ADVISORY_CACHE_ENTRIES = 500;
+
+function resolveHubMinSpacingMs(env: NodeJS.ProcessEnv): number {
+  const configured = Number(env.SMARTEXIT_AI_HUB_RPM_LIMIT);
+  const rpm = Number.isFinite(configured) && configured >= 1
+    ? Math.min(MAX_HUB_RPM_LIMIT, Math.floor(configured))
+    : DEFAULT_HUB_RPM_LIMIT;
+  return Math.ceil(60_000 / rpm) + 250;
+}
 
 const liveAdvisoryCache = new Map<string, { advisory: AiHubSignalAdvisory; cachedAt: number }>();
 let supervisorQueueTail: Promise<void> = Promise.resolve();
@@ -42,12 +51,13 @@ function pruneLiveAdvisoryCache(now: number) {
   }
 }
 
-function parseRetryAfterMs(headerValue: string | null, attempt: number): number {
+function parseRetryAfterMs(headerValue: string | null, attempt: number, minSpacingMs: number): number {
   const numericSeconds = headerValue ? Number(headerValue) : NaN;
   if (Number.isFinite(numericSeconds) && numericSeconds > 0) {
-    return Math.min(10_000, Math.round(numericSeconds * 1000));
+    return Math.min(15_000, Math.round(numericSeconds * 1000));
   }
-  return Math.min(8_000, 2_000 * (2 ** attempt));
+  const baseBackoff = Math.max(2_000 * (2 ** attempt), minSpacingMs);
+  return Math.min(15_000, baseBackoff);
 }
 
 type HighRiskSupervisorCandidate = ScalpingSetup & { lastCandleCloseAt: string };
@@ -382,13 +392,25 @@ async function requestPreparedSupervisorAdvisories(
   }
 
   const fetcher = options.fetcher ?? fetch;
-  const minSpacingMs = options.fetcher ? 0 : MIN_REQUEST_SPACING_MS;
+  const minSpacingMs = options.fetcher ? 0 : resolveHubMinSpacingMs(env);
   const ids = [...inputs.keys()].sort();
 
   await enqueueSupervisorWork(async () => {
     for (let offset = 0; offset < ids.length; offset += MAX_BATCH_SIZE) {
       const batchIds = ids.slice(offset, offset + MAX_BATCH_SIZE);
-      const signals = batchIds.map(id => {
+      const activeIds: string[] = [];
+      const currentCheckMs = options.now?.() ?? Date.now();
+      for (const id of batchIds) {
+        const entry = inputs.get(id)!;
+        if (currentCheckMs - entry.input.generatedAtMs > MAX_EVIDENCE_AGE_MS) {
+          decisions.set(id, waitAdvisory('AI_HUB_SIGNAL_EXPIRED'));
+        } else {
+          activeIds.push(id);
+        }
+      }
+      if (!activeIds.length) continue;
+
+      const signals = activeIds.map(id => {
         const { candidate, input, riskReward } = inputs.get(id)!;
         return {
           id,
@@ -409,6 +431,12 @@ async function requestPreparedSupervisorAdvisories(
               await sleep(minSpacingMs - elapsed);
             }
           }
+          const preSendNow = options.now?.() ?? Date.now();
+          if (activeIds.some(id => preSendNow - inputs.get(id)!.input.generatedAtMs > MAX_EVIDENCE_AGE_MS)) {
+            for (const id of activeIds) decisions.set(id, waitAdvisory('AI_HUB_SIGNAL_EXPIRED'));
+            completed = true;
+            continue;
+          }
           const requestStartedAt = Date.now();
           lastGatewayRequestAt = requestStartedAt;
           const response = await fetcher(`${endpoint.origin}/api/v1/signals/supervisor`, {
@@ -422,14 +450,20 @@ async function requestPreparedSupervisorAdvisories(
             signal: AbortSignal.timeout(35_000),
           });
           if (response.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
-            const backoffMs = parseRetryAfterMs(response.headers?.get?.('retry-after') ?? null, attempt);
+            const backoffMs = parseRetryAfterMs(response.headers?.get?.('retry-after') ?? null, attempt, minSpacingMs);
+            const afterBackoff = (options.now?.() ?? Date.now()) + backoffMs;
+            if (activeIds.some(id => afterBackoff - inputs.get(id)!.input.generatedAtMs > MAX_EVIDENCE_AGE_MS)) {
+              for (const id of activeIds) decisions.set(id, waitAdvisory('AI_HUB_SIGNAL_EXPIRED'));
+              completed = true;
+              continue;
+            }
             console.warn(`[ai-hub-signal-supervisor] HTTP 429 rate-limited; retrying batch in ${backoffMs}ms (attempt ${attempt + 1}/${MAX_RATE_LIMIT_RETRIES}).`);
             await sleep(backoffMs);
             continue;
           }
           if (!response.ok) {
             console.error(`[ai-hub-signal-supervisor] batch rejected with HTTP ${response.status}.`);
-            for (const id of batchIds) decisions.set(id, waitAdvisory(`AI_HUB_HTTP_${response.status}`));
+            for (const id of activeIds) decisions.set(id, waitAdvisory(`AI_HUB_HTTP_${response.status}`));
             completed = true;
             continue;
           }
@@ -437,19 +471,19 @@ async function requestPreparedSupervisorAdvisories(
           const parsed = responseSchema.safeParse(await response.json().catch(() => null));
           if (!parsed.success) {
             console.error('[ai-hub-signal-supervisor] response did not match the supervisor contract.');
-            for (const id of batchIds) decisions.set(id, waitAdvisory('AI_HUB_RESPONSE_INVALID'));
+            for (const id of activeIds) decisions.set(id, waitAdvisory('AI_HUB_RESPONSE_INVALID'));
             completed = true;
             continue;
           }
 
           const returnedIds = parsed.data.decisions.map(decision => decision.id);
-          const expected = new Set(batchIds);
+          const expected = new Set(activeIds);
           const returned = new Set(returnedIds);
-          if (returned.size !== batchIds.length ||
-              returnedIds.length !== batchIds.length ||
+          if (returned.size !== activeIds.length ||
+              returnedIds.length !== activeIds.length ||
               [...expected].some(id => !returned.has(id))) {
             console.error('[ai-hub-signal-supervisor] response omitted or duplicated signal decisions.');
-            for (const id of batchIds) decisions.set(id, waitAdvisory('AI_HUB_RESPONSE_INCOMPLETE'));
+            for (const id of activeIds) decisions.set(id, waitAdvisory('AI_HUB_RESPONSE_INCOMPLETE'));
             completed = true;
             continue;
           }
@@ -482,7 +516,7 @@ async function requestPreparedSupervisorAdvisories(
             ? 'AI_HUB_TIMEOUT'
             : 'AI_HUB_REQUEST_FAILED';
           console.error(`[ai-hub-signal-supervisor] ${code}.`);
-          for (const id of batchIds) decisions.set(id, waitAdvisory(code));
+          for (const id of activeIds) decisions.set(id, waitAdvisory(code));
           completed = true;
         }
       }

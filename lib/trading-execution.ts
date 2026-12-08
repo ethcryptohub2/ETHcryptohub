@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { BinanceFuturesError, createBinanceEnvironmentAdapter, getFuturesBalance, tradingExecutionGate, type TradingEnvironment } from './binance-futures';
 import { assertLiveAccess, assertLiveOrderSize, isLiveProtectionReconciliationEnabled, withLiveRiskReservation } from './live-trading-access';
-import { query } from './db';
+import { pool, query } from './db';
 import {
   buildCloseAllAlgoOrderParameters,
   cancelBinanceAlgoOrder,
@@ -1120,7 +1120,45 @@ export async function executeSignal(
       dailyPnl: account.netRealized,
       order: { symbol: signal.symbol, notional, margin: notional / prepared.leverage },
     }, (client) => client.query<{ id: string }>(insertSql, insertValues));
-  })() : await query<{ id: string }>(insertSql, insertValues);
+  })() : await (async () => {
+    const client = await pool().connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`demo-exec:${userId}`]);
+      const openRows = await client.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt
+           FROM public.trade_executions
+          WHERE user_id = $1
+            AND environment = $2
+            AND closed_at IS NULL
+            AND execution_status IN ('EXECUTING', 'OPEN', 'ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED')`,
+        [userId, environment],
+      );
+      if ((openRows.rows[0]?.cnt ?? 0) >= Math.min(profile.max_open_positions ?? MAX_COMBINED_OPEN_POSITIONS, MAX_COMBINED_OPEN_POSITIONS)) {
+        throw new BinanceFuturesError('The account has reached the maximum concurrent open or in-flight Demo position limit.', 409);
+      }
+      const dailyRows = await client.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt
+           FROM public.trade_executions
+          WHERE user_id = $1
+            AND environment = $2
+            AND created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')
+            AND execution_status IN ('EXECUTING', 'PENDING', 'OPEN', 'ENTRY_FILLED', 'PROTECTED', 'CLOSED', 'PROTECTION_FAILED')`,
+        [userId, environment],
+      );
+      if ((dailyRows.rows[0]?.cnt ?? 0) >= MAX_DAILY_DEMO_EXECUTIONS) {
+        throw new BinanceFuturesError(`Daily Demo execution cap (${MAX_DAILY_DEMO_EXECUTIONS}/day) reached.`, 409);
+      }
+      const res = await client.query<{ id: string }>(insertSql, insertValues);
+      await client.query('COMMIT');
+      return res;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  })();
   const executionId = inserted.rows[0]?.id;
   if (!executionId) throw new BinanceFuturesError('This signal already has an execution record and cannot be submitted again.', 409);
 
