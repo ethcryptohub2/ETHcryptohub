@@ -166,8 +166,16 @@ export async function authRoute(action: string, request: NextRequest) {
       const email = body.email.toLowerCase();
       const peer = resolveRateLimitPeer(request, email);
       if (
-        !(await consumeRateLimit(`login:${peer}`, 20, 900)) ||
-        !(await consumeRateLimit(`login-email:${email}`, 10, 900))
+          !(await consumeRateLimit(
+            `login:${peer}`,
+            process.env.SMARTEXIT_DEPLOYMENT_ENV === 'staging' ? 100 : 20,
+            900,
+          )) ||
+          !(await consumeRateLimit(
+            `login-email:${email}`,
+            process.env.SMARTEXIT_DEPLOYMENT_ENV === 'staging' ? 50 : 10,
+            900,
+          ))
       ) {
         return jsonError('Too many sign-in attempts. Try again later.', 429);
       }
