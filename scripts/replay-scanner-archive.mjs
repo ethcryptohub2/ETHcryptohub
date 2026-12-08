@@ -16,10 +16,11 @@ const allowedModules = new Set([
   'lib/signal-quality-supervisor.ts',
   'lib/high-risk-scalping.ts', 'lib/high-risk-scalping-types.ts', 'lib/high-risk-scalping-status.ts',
   'lib/binance-rate-limit.ts', 'lib/candle-cache.ts',
-  'smartexit/apps/api/src/services/market-scanner.ts', 'smartexit/apps/api/src/services/binance-futures-markets.ts',
+  'smartexit/apps/api/src/services/market-scanner.ts',
 ]);
 const disabledImports = new Set([
   'lib/db', 'lib/notifications', 'lib/signal-lifecycle', 'lib/scanner-coins', 'lib/signal-quality-gate',
+  'lib/ai-hub-signal-supervisor',
 ]);
 
 function loadReviewedModules() {
@@ -34,6 +35,15 @@ function loadReviewedModules() {
       if (!key.startsWith('.')) return require(key);
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(relative), key));
       if (disabledImports.has(target)) return {};
+      if (target === 'smartexit/apps/api/src/services/binance-futures-markets') {
+        return {
+          BinanceFuturesMarketsService: class {
+            async list() {
+              throw new Error('Exchange market access is unavailable during historical replay.');
+            }
+          },
+        };
+      }
       return load(target.replace(/(?:\.js)?$/, '.ts'));
     };
     const source = readFileSync(filename, 'utf8');
