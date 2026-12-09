@@ -932,7 +932,7 @@ test('customer & admin: Customer Support widget, attachments, escalation, Admin 
       // Admin Support Inbox verification & reply
       await adminPage.goto(`${origin}/admin/support`, { waitUntil: 'domcontentloaded' });
       await expect(adminPage.getByRole('heading', { name: 'Admin Support Inbox' })).toBeVisible({ timeout: 20_000 });
-      await expect(adminPage.getByTestId('support-admin-alarm-active').or(adminPage.getByText(/unread conversation/i))).toBeVisible({ timeout: 20_000 });
+      await expect(adminPage.getByTestId('support-admin-alarm-active').first()).toBeVisible({ timeout: 20_000 });
       await expect(adminPage.getByText('Mera scanner status check karna hai bhai').first()).toBeVisible({ timeout: 20_000 });
 
       const adminReply = `Admin checked your ticket ${Date.now()}.`;
@@ -940,10 +940,18 @@ test('customer & admin: Customer Support widget, attachments, escalation, Admin 
       await adminPage.getByRole('button', { name: 'Send Reply' }).click();
       await expect(adminPage.getByText(adminReply).first()).toBeVisible({ timeout: 15_000 });
 
-      // Customer sees unread notification badge & Admin reply
+      // Customer sees unread badge on FAB/minimized bar, or the Admin reply if the session auto-opens chat
       await page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
-      await expect(page.getByTestId('support-unread-badge')).toBeVisible({ timeout: 20_000 });
-      await page.getByTestId('support-fab').click();
+      const customerPopup = page.getByTestId('support-popup');
+      const customerFab = page.getByTestId('support-fab');
+      await expect(customerPopup.or(customerFab).or(page.getByTestId('support-minimized-bar'))).toBeVisible({ timeout: 20_000 });
+      if (await customerFab.isVisible()) {
+        await expect(page.getByTestId('support-unread-badge')).toBeVisible({ timeout: 20_000 });
+        await customerFab.click();
+      } else if (await page.getByTestId('support-minimized-bar').isVisible()) {
+        await expect(page.getByTestId('support-unread-badge')).toBeVisible({ timeout: 20_000 });
+        await page.getByRole('button', { name: 'Restore Customer Support' }).click();
+      }
       await expect(page.getByText(adminReply).first()).toBeVisible({ timeout: 15_000 });
     });
 });
