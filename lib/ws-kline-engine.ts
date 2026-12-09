@@ -173,11 +173,15 @@ export class BinanceWsKlineEngine {
 
         ws.onclose = () => {
           if (!this.running) return;
-          const activeOpen = this.sockets.some((s) => s !== ws && s.readyState === WebSocket.OPEN);
-          if (!activeOpen) {
-            this.state = 'RECONNECTING';
-            this.scheduleReconnect(symbols, timeframe);
+          const currentCircuit = binanceRateLimiter.getStatus();
+          if (currentCircuit.state === 'OPEN') {
+            this.stop();
+            this.state = 'COOLDOWN';
+            this.error = currentCircuit.reason ?? 'Binance API cooldown active; WebSocket paused.';
+            return;
           }
+          this.state = 'RECONNECTING';
+          this.scheduleReconnect(symbols, timeframe);
         };
       } catch (err) {
         this.error = err instanceof Error ? err.message : 'WebSocket initialization failed.';
@@ -237,6 +241,7 @@ export class BinanceWsKlineEngine {
       }
     }
     this.sockets = [];
+    this.subscribedStreams = 0;
     this.state = 'DISCONNECTED';
   }
 }

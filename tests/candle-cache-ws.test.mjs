@@ -4,9 +4,11 @@ import {
   RollingCandleCache,
   MINIMUM_INDICATOR_WARMUP,
   detectCandleGaps,
+  sharedCandleCache,
   timeframeToMs,
 } from '../lib/candle-cache.ts';
-import { partitionStreams, parseBinanceKlineEvent } from '../lib/ws-kline-engine.ts';
+import { binanceRateLimiter } from '../lib/binance-rate-limit.ts';
+import { BinanceWsKlineEngine, partitionStreams, parseBinanceKlineEvent } from '../lib/ws-kline-engine.ts';
 
 function buildCandles(count, intervalMs, endOpenTime) {
   const start = endOpenTime - (count - 1) * intervalMs;
@@ -105,4 +107,78 @@ test('WS kline engine partitions streams <= 180 per connection and parses closed
   assert.equal(parsed.symbol, 'BTCUSDT');
   assert.equal(parsed.isClosed, true);
   assert.equal(parsed.candle.close, 95200);
+});
+
+test('WS kline engine reconnects all stream partitions when one connection drops and caches closed candles', async () => {
+  const originalWebSocket = globalThis.WebSocket;
+
+  class MockWebSocket {
+    static OPEN = 1;
+    static CLOSED = 3;
+    static instances = [];
+    readyState = MockWebSocket.OPEN;
+    onmessage = null;
+    onerror = null;
+    onclose = null;
+
+    constructor(url) {
+      this.url = url;
+      MockWebSocket.instances.push(this);
+    }
+
+    close() {
+      this.readyState = MockWebSocket.CLOSED;
+      this.onclose?.({});
+    }
+
+    emit(payload) {
+      this.onmessage?.({ data: JSON.stringify(payload) });
+    }
+  }
+
+  globalThis.WebSocket = MockWebSocket;
+
+  const engine = new BinanceWsKlineEngine();
+  const symbol = `WSRECOVERY${Date.now()}USDT`;
+  try {
+    binanceRateLimiter.reset();
+    const now = Date.now();
+    const intervalMs = timeframeToMs('15m');
+    const alignedOpen = Math.floor(now / intervalMs) * intervalMs - intervalMs;
+    sharedCandleCache.setHistory('BINANCE', symbol, '15m', buildCandles(2, intervalMs, alignedOpen), now);
+    engine.start(Array.from({ length: 200 }, (_, index) => `TEST${index}USDT`), '15m');
+    assert.equal(MockWebSocket.instances.length, 2);
+
+    MockWebSocket.instances[0].close();
+    assert.equal(engine.getHealth().state, 'RECONNECTING');
+    await new Promise((resolve) => setTimeout(resolve, 3_100));
+    assert.equal(MockWebSocket.instances.length, 4);
+    assert.equal(engine.getHealth().activeConnections, 2);
+    assert.equal(engine.getHealth().subscribedStreams, 200);
+
+    MockWebSocket.instances[2].emit({
+      data: {
+        e: 'kline',
+        s: symbol,
+        k: {
+          t: alignedOpen + intervalMs,
+          T: alignedOpen + intervalMs * 2 - 1,
+          i: '15m',
+          o: '10',
+          h: '12',
+          l: '9',
+          c: '11',
+          v: '100',
+          x: true,
+        },
+      },
+    });
+    const cached = sharedCandleCache.assess('BINANCE', symbol, '15m', Date.now(), false, 1);
+    assert.equal(cached.source, 'WS_INCREMENTAL');
+    assert.equal(cached.candles.at(-1).close, 11);
+  } finally {
+    engine.stop();
+    binanceRateLimiter.reset();
+    globalThis.WebSocket = originalWebSocket;
+  }
 });

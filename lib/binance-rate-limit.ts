@@ -74,24 +74,30 @@ class BinanceRateLimitCoordinator {
     save: (status: CircuitBreakerStatus) => Promise<void>;
   }): void {
     this.persistence = handlers;
+    this.hydrated = false;
   }
 
   async hydrate(now = Date.now()): Promise<CircuitBreakerStatus> {
     if (!this.hydrated && this.persistence) {
-      this.hydrated = true;
-      try {
-        const stored = await this.persistence.load();
-        if (stored && stored.state === 'OPEN' && typeof stored.cooldownUntil === 'number' && stored.cooldownUntil > now) {
+      const stored = await this.persistence.load();
+      if (stored?.state === 'OPEN') {
+        const storedCooldownUntil = typeof stored.cooldownUntil === 'number' && Number.isFinite(stored.cooldownUntil)
+          ? stored.cooldownUntil
+          : null;
+        if (storedCooldownUntil === null || storedCooldownUntil > now) {
           this.state = 'OPEN';
           this.statusCode = stored.statusCode ?? 418;
-          this.reason = stored.reason ?? `Binance API cooldown active until ${new Date(stored.cooldownUntil).toISOString()}.`;
+          this.cooldownUntil = storedCooldownUntil;
+          this.reason = stored.reason ?? (
+            storedCooldownUntil === null
+              ? 'Persisted Binance cooldown has no valid expiry; requests remain blocked.'
+              : `Binance API cooldown active until ${new Date(storedCooldownUntil).toISOString()}.`
+          );
           this.trippedAt = stored.trippedAt ?? now;
-          this.cooldownUntil = stored.cooldownUntil;
           this.consecutiveTrips = stored.consecutiveTrips ?? 1;
         }
-      } catch {
-        // Non-fatal: continue with in-memory state
       }
+      this.hydrated = true;
     }
     return this.getStatus(now);
   }
@@ -125,7 +131,15 @@ class BinanceRateLimitCoordinator {
 
   assertCanRequest(weight: number, now = Date.now()): void {
     const status = this.getStatus(now);
-    if (status.state === 'OPEN' && status.cooldownUntil !== null) {
+    if (status.state === 'OPEN') {
+      if (status.cooldownUntil === null) {
+        throw new BinanceCooldownError(
+          'Binance API cooldown is active but its expiry could not be verified; requests remain blocked.',
+          status.statusCode ?? 418,
+          now,
+          now,
+        );
+      }
       const remainingSec = Math.ceil((status.cooldownUntil - now) / 1000);
       throw new BinanceCooldownError(
         `Binance API cooldown active (HTTP ${status.statusCode ?? 418}). Resuming in ${remainingSec}s (at ${new Date(status.cooldownUntil).toISOString()}).`,
@@ -246,6 +260,7 @@ class BinanceRateLimitCoordinator {
     this.remoteWeightUpdatedAt = 0;
     this.inFlight.clear();
     this.cache.clear();
+    this.hydrated = false;
   }
 
   getCached<T>(key: string, now = Date.now()): T | null {
@@ -295,6 +310,7 @@ export async function fetchBinanceRest(
   url: string | URL,
   options: { weight: number; timeoutMs?: number; now?: number } = { weight: 2 },
 ): Promise<Response> {
+  await binanceRateLimiter.hydrate(options.now ?? Date.now());
   if (options.now === undefined) {
     await binanceRateLimiter.waitForBudget(options.weight);
   }

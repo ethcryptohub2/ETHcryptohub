@@ -534,6 +534,32 @@ test('user: Staging reporting and scanner acceptance', async ({ page }) => {
   });
 });
 
+test('user: Staging scanner circuit readback', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  await withSignedInPage(page, 'user', async (origin) => {
+    const response = await page.request.get(
+      `${origin}/api/scanner?coverage=eligible&timeframe=15m&limit=1&page=1`,
+    );
+    expect(response.status()).toBe(200);
+    const body = await response.json();
+    const state = body.v2State ?? {};
+    console.log('Staging scanner circuit readback', JSON.stringify({
+      circuit: body.circuitBreaker ?? null,
+      backgroundScannerEnabled: body.diagnostics?.backgroundScannerEnabled ?? null,
+      state: state.state ?? null,
+      cooldownUntil: state.cooldownUntil ?? null,
+      totalEligible: state.totalEligible ?? null,
+      successfulCount: state.successfulCount ?? null,
+      failedCount: state.failedCount ?? null,
+      skippedCount: state.skippedCount ?? null,
+      usedWeight1m: state.usedWeight1m ?? null,
+      weightLimit1m: state.weightLimit1m ?? null,
+      cacheEntries: state.cacheEntries ?? null,
+      nextScanAt: state.nextScanAt ?? null,
+    }));
+  });
+});
+
 async function assertResponsiveShell(page: Page, origin: string, path: string) {
   await page.setViewportSize({ width: 1280, height: 800 });
   const desktopResponse = await page.goto(`${origin}${path}`, { waitUntil: 'domcontentloaded' });

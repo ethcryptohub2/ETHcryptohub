@@ -157,16 +157,18 @@ export async function GET(request: NextRequest) {
 
     let cbStatus: { state: string; cooldownUntil: number | null; reason: string | null; usedWeight1m?: number; weightLimit1m?: number } = { state: 'CLOSED', cooldownUntil: null, reason: null };
     let v2State: Record<string, unknown> | null = null;
+    let backgroundScannerEnabled = false;
     try {
       const { ensureBinanceCooldownHydrated } = await import('../../../lib/binance-rate-limit-db');
       cbStatus = await ensureBinanceCooldownHydrated(now);
       const { getScannerV2State, isBackgroundScannerEnabled, startFiveMinuteScheduler } = await import('../../../lib/scanner-scheduler');
-      if (isBackgroundScannerEnabled()) {
+      backgroundScannerEnabled = isBackgroundScannerEnabled();
+      if (backgroundScannerEnabled) {
         startFiveMinuteScheduler();
       }
       v2State = (await getScannerV2State()) as unknown as Record<string, unknown>;
-    } catch {
-      // Fallback when running under isolated unit-test stubs
+    } catch (error) {
+      if (!process.env.NODE_TEST_CONTEXT) throw error;
     }
 
     let rotationState: Record<string, unknown> | null = null;
@@ -364,7 +366,7 @@ export async function GET(request: NextRequest) {
         ({ symbol, baseAsset, eligible, watchlist, savedScanAt })),
       candidates: displayedCandidates,
     };
-    const isGlobalCooldown = v2State ? v2State.state === 'RATE_LIMIT_COOLDOWN' : cbStatus.state === 'OPEN';
+    const isGlobalCooldown = cbStatus.state === 'OPEN' || v2State?.state === 'RATE_LIMIT_COOLDOWN';
     return NextResponse.json({
       data: result,
       diagnostics: {
@@ -395,11 +397,14 @@ export async function GET(request: NextRequest) {
             ? rotationState.lastTotalBatches
             : Math.max(1, Math.ceil(universe.eligible_count / 32)),
         cycleId: typeof v2State?.cycleId === 'string' ? v2State.cycleId : typeof rotationState?.cycleId === 'string' ? rotationState.cycleId : 'CYCLE-1',
+        backgroundScannerEnabled,
       },
       circuitBreaker: {
-        state: isGlobalCooldown ? 'OPEN' : 'CLOSED',
-        cooldownUntil: isGlobalCooldown ? (typeof v2State?.cooldownUntil === 'number' ? v2State.cooldownUntil : cbStatus.cooldownUntil) : null,
+        state: cbStatus.state,
+        cooldownUntil: cbStatus.cooldownUntil,
         reason: isGlobalCooldown ? 'Market data temporarily unavailable. Automatic recovery in progress.' : null,
+        usedWeight1m: cbStatus.usedWeight1m ?? 0,
+        weightLimit1m: cbStatus.weightLimit1m ?? 1200,
       },
       v2State,
       signalMetadata: {
