@@ -34,3 +34,4 @@ supabase/.temp/
 backups/
 tmp/
 
+.neon
