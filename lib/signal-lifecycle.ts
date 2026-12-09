@@ -1,5 +1,7 @@
 import { pool, query } from './db';
 import { binanceRateLimiter, BinanceCooldownError, fetchBinanceRest } from './binance-rate-limit';
+import { fetchAlternativePublicCandles } from './market-data-hub-client';
+import type { CandleTimeframe } from './candle-cache';
 import type { FuturesMarketSnapshot } from '../smartexit/apps/api/src/services/binance-futures-markets';
 
 type LifecycleStatus =
@@ -83,24 +85,52 @@ async function fetchLifecycleCandles(
   const cached = binanceRateLimiter.getCached<TriggerCandle[]>(cacheKey, now);
   if (cached) return cached;
 
-  return binanceRateLimiter.dedupe(cacheKey, async () => {
-    const url = new URL('https://fapi.binance.com/fapi/v1/klines');
-    url.searchParams.set('symbol', signal.symbol);
-    url.searchParams.set('interval', signal.timeframe);
-    url.searchParams.set('startTime', String(queryStartTime));
-    url.searchParams.set('endTime', String(endTime));
-    // Weight 1 for limit <= 99 (vs weight 5 for 1000)
-    url.searchParams.set('limit', '99');
-    const response = await fetchBinanceRest(request, url, { weight: 1, timeoutMs: 10_000, now });
-    if (!response.ok) throw new Error(`Binance lifecycle candle request failed (${response.status}) for ${signal.symbol} ${signal.timeframe}.`);
-    const payload: unknown = await response.json();
-    if (!Array.isArray(payload)) throw new Error(`Binance returned invalid lifecycle candles for ${signal.symbol} ${signal.timeframe}.`);
-    const parsed = payload
-      .map((row) => parseCandle(row, signal.symbol, signal.timeframe))
+  const mapAlternative = async (): Promise<TriggerCandle[]> => {
+    const alt = await fetchAlternativePublicCandles(signal.symbol, signal.timeframe as CandleTimeframe, 99, request, 8000);
+    if (!alt?.candles?.length) return [];
+    return alt.candles
+      .map((candle) => ({
+        openTime: candle.openTime,
+        closeTime: candle.closeTime,
+        open: candle.close,
+        high: candle.high,
+        low: candle.low,
+        close: candle.close,
+      }))
       .filter((candle) => candle.closeTime < now && candle.closeTime <= Date.parse(signal.expires_at) && candle.closeTime >= startTime)
       .sort((left, right) => left.openTime - right.openTime);
-    binanceRateLimiter.setCached(cacheKey, parsed, 30_000, now);
-    return parsed;
+  };
+
+  const circuit = binanceRateLimiter.getStatus(now);
+  if (circuit.state === 'OPEN') {
+    return mapAlternative();
+  }
+
+  return binanceRateLimiter.dedupe(cacheKey, async () => {
+    try {
+      const url = new URL('https://fapi.binance.com/fapi/v1/klines');
+      url.searchParams.set('symbol', signal.symbol);
+      url.searchParams.set('interval', signal.timeframe);
+      url.searchParams.set('startTime', String(queryStartTime));
+      url.searchParams.set('endTime', String(endTime));
+      // Weight 1 for limit <= 99 (vs weight 5 for 1000)
+      url.searchParams.set('limit', '99');
+      const response = await fetchBinanceRest(request, url, { weight: 1, timeoutMs: 10_000, now });
+      if (!response.ok) throw new Error(`Binance lifecycle candle request failed (${response.status}) for ${signal.symbol} ${signal.timeframe}.`);
+      const payload: unknown = await response.json();
+      if (!Array.isArray(payload)) throw new Error(`Binance returned invalid lifecycle candles for ${signal.symbol} ${signal.timeframe}.`);
+      const parsed = payload
+        .map((row) => parseCandle(row, signal.symbol, signal.timeframe))
+        .filter((candle) => candle.closeTime < now && candle.closeTime <= Date.parse(signal.expires_at) && candle.closeTime >= startTime)
+        .sort((left, right) => left.openTime - right.openTime);
+      binanceRateLimiter.setCached(cacheKey, parsed, 30_000, now);
+      return parsed;
+    } catch (err) {
+      if (err instanceof BinanceCooldownError) {
+        return mapAlternative();
+      }
+      throw err;
+    }
   });
 }
 
@@ -397,12 +427,6 @@ export async function processPersistedSignalLifecycle(
   now = Date.now(),
   request: typeof fetch = globalThis.fetch,
 ) {
-  const cbStatus = binanceRateLimiter.getStatus(now);
-  if (cbStatus.state === 'OPEN') {
-    console.warn(`Signal lifecycle reconciliation deferred: ${cbStatus.reason}`);
-    return;
-  }
-
   const result = await query<TrackedSignal>(
     `SELECT id::TEXT AS id, signal_key, legacy_scalping_signal_id::TEXT, scanner_type, symbol, timeframe, side, status,
             entry_status, generated_at, lifecycle_checked_at, entry_expires_at, expires_at,
@@ -423,12 +447,16 @@ export async function processPersistedSignalLifecycle(
         candles = await fetchLifecycleCandles(signal, now, request);
         candleCache.set(key, candles);
       } catch (err) {
+        console.warn(
+          `Lifecycle candle fetch skipped for ${signal.symbol} ${signal.timeframe}:`,
+          err instanceof Error ? err.message : err,
+        );
         if (err instanceof BinanceCooldownError) {
-          console.warn(`Signal lifecycle paused due to Binance cooldown: ${err.message}`);
-          break;
+          candles = [];
+          candleCache.set(key, candles);
+        } else {
+          continue;
         }
-        console.warn(`Lifecycle candle fetch skipped for ${signal.symbol} ${signal.timeframe}:`, err instanceof Error ? err.message : err);
-        continue;
       }
     }
     await persistCandleTransitions(signal, candles, prices.get(signal.symbol) ?? null, now);

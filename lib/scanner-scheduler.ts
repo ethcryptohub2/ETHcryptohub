@@ -706,12 +706,11 @@ async function executeCoordinatedV2Cycle(options: {
       },
     });
 
-    // Independent lifecycle reconciliation using the same shared market snapshot
-    if (binanceRateLimiter.getStatus().state !== 'OPEN') {
-      await processSignalLifecycle(marketSnapshot).catch((err) => {
-        console.warn('V2 lifecycle reconciliation notice:', err instanceof Error ? err.message : err);
-      });
-    }
+    // Independent lifecycle reconciliation. During Binance cooldown this uses
+    // alternative public candles / time-based expiry only — never Binance REST.
+    await processSignalLifecycle(marketSnapshot).catch((err) => {
+      console.warn('V2 lifecycle reconciliation notice:', err instanceof Error ? err.message : err);
+    });
 
     const cbEnd = binanceRateLimiter.getStatus();
     const globalCooldown = !useFailoverMode && cbEnd.state === 'OPEN';

@@ -870,8 +870,9 @@ test('user & admin: Flash Messaging, Fresh Cycle preview, Square settings, and C
       }
     });
   });
+});
 
-  test('customer & admin: Customer Support widget, attachments, escalation, Admin Inbox, permissions, and mobile popup', async ({ browser, page }) => {
+test('customer & admin: Customer Support widget, attachments, escalation, Admin Inbox, permissions, and mobile popup', async ({ browser, page }) => {
     test.setTimeout(120_000);
     await withAdminAndUser(browser, page, async (adminPage, origin) => {
       await page.setViewportSize({ width: 390, height: 844 });
@@ -902,27 +903,42 @@ test('user & admin: Flash Messaging, Fresh Cycle preview, Square settings, and C
       await fileInput.setInputFiles({ name: 'support-check.png', mimeType: 'image/png', buffer: pngBytes });
       await expect(page.getByRole('button', { name: 'Remove support-check.png' })).toBeVisible({ timeout: 15_000 });
 
-      // Send Hinglish message with attachment and verify persistence + escalation
+      // Send Hinglish message with attachment and verify persistence + AI reply
       await page.getByLabel('Support message input').fill('Mera scanner status check karna hai bhai');
       await page.getByRole('button', { name: 'Send' }).click();
-      await expect(page.getByText('Mera scanner status check karna hai bhai')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByText('Mera scanner status check karna hai bhai').first()).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByText('AI Support').first()).toBeVisible({ timeout: 45_000 });
+
+      await page.getByLabel('Support message input').fill('How do I open the scanner page?');
+      await page.getByRole('button', { name: 'Send' }).click();
+      await expect(page.getByText('How do I open the scanner page?').first()).toBeVisible({ timeout: 20_000 });
+
+      await page.getByLabel('Support message input').fill('स्कैनर कहाँ मिलेगा?');
+      await page.getByRole('button', { name: 'Send' }).click();
+      await expect(page.getByText('स्कैनर कहाँ मिलेगा?').first()).toBeVisible({ timeout: 20_000 });
+
+      await page.getByRole('button', { name: 'Close Customer Support' }).click();
+      await expect(page.getByTestId('support-fab')).toBeVisible();
+      await page.getByTestId('support-fab').click();
+      await expect(popup).toBeVisible();
+
       await page.getByRole('button', { name: 'Escalate to Human' }).click();
-      await expect(page.getByText(/ESCALATED/i)).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText(/Hinglish · ESCALATED/i)).toBeVisible({ timeout: 15_000 });
 
       // Admin Support Inbox verification & reply
       await adminPage.goto(`${origin}/admin/support`, { waitUntil: 'domcontentloaded' });
       await expect(adminPage.getByRole('heading', { name: 'Admin Support Inbox' })).toBeVisible({ timeout: 20_000 });
-      await expect(adminPage.getByText('Mera scanner status check karna hai bhai')).toBeVisible({ timeout: 20_000 });
+      await expect(adminPage.getByText('Mera scanner status check karna hai bhai').first()).toBeVisible({ timeout: 20_000 });
 
-      await adminPage.getByLabel('Admin support reply').fill('Admin checked your ticket and confirmed access.');
+      const adminReply = `Admin checked your ticket ${Date.now()}.`;
+      await adminPage.getByLabel('Admin support reply').fill(adminReply);
       await adminPage.getByRole('button', { name: 'Send Reply' }).click();
-      await expect(adminPage.getByText('Admin checked your ticket and confirmed access.')).toBeVisible({ timeout: 15_000 });
+      await expect(adminPage.getByText(adminReply).first()).toBeVisible({ timeout: 15_000 });
 
       // Customer sees unread notification badge & Admin reply
       await page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
       await expect(page.getByTestId('support-unread-badge')).toBeVisible({ timeout: 20_000 });
       await page.getByTestId('support-fab').click();
-      await expect(page.getByText('Admin checked your ticket and confirmed access.')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText(adminReply).first()).toBeVisible({ timeout: 15_000 });
     });
-  });
 });

@@ -253,10 +253,12 @@ $arguments = @(
   'e2e/auth.spec.ts'
 )
 if ($Filter) {
-  $arguments += "--grep=$Filter"
+  $arguments += '--grep'
+  $arguments += $Filter
 }
 elseif ($Suite -ne 'auth') {
-  $arguments += "--grep=${Suite}:"
+  $arguments += '--grep'
+  $arguments += "${Suite}:"
 }
 
 & node.exe $playwrightCli @arguments
