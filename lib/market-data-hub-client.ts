@@ -125,3 +125,116 @@ export async function fetchHubCandlesWithBackup(
   }
   return null;
 }
+
+function tfMs(timeframe: CandleTimeframe): number {
+  switch (timeframe) {
+    case '1m': return 60_000;
+    case '3m': return 180_000;
+    case '5m': return 300_000;
+    case '15m': return 900_000;
+    case '1h': return 3_600_000;
+    case '4h': return 14_400_000;
+  }
+}
+
+/**
+ * Fetches public analysis/shadow-mode candles from Bybit Linear and OKX Swap
+ * when Binance is in cooldown or the Market Data Hub is unconfigured/unreachable.
+ * Strictly for market analysis/shadow mode; never used for Binance order execution.
+ */
+export async function fetchAlternativePublicCandles(
+  symbol: string,
+  timeframe: CandleTimeframe,
+  limit = 210,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = 8000,
+): Promise<{
+  candles: CachedCandle[];
+  provider: 'BYBIT_PUBLIC' | 'OKX_PUBLIC';
+  sourceTimestamp: number;
+} | null> {
+  const canonical = symbol.trim().toUpperCase();
+  const boundedLimit = Math.max(1, Math.min(300, Math.floor(limit)));
+  const intervalMs = tfMs(timeframe);
+  const now = Date.now();
+
+  // 1. Try Bybit Linear Perpetuals
+  const bybitIntervalMap: Record<CandleTimeframe, string> = {
+    '1m': '1', '3m': '3', '5m': '5', '15m': '15', '1h': '60', '4h': '240',
+  };
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(canonical)}&interval=${bybitIntervalMap[timeframe]}&limit=${boundedLimit}`;
+      const res = await fetchImpl(url, { signal: controller.signal, cache: 'no-store' });
+      if (res.ok) {
+        const json = (await res.json()) as { result?: { list?: unknown[] } };
+        const list = json?.result?.list ?? [];
+        const candles: CachedCandle[] = [];
+        for (const row of list) {
+          if (!Array.isArray(row) || row.length < 6) continue;
+          const openTime = Number(row[0]);
+          const high = Number(row[2]);
+          const low = Number(row[3]);
+          const close = Number(row[4]);
+          const volume = Number(row[5]);
+          const closeTime = openTime + intervalMs - 1;
+          if (![openTime, high, low, close, volume, closeTime].every(Number.isFinite) || close <= 0 || high < low) continue;
+          candles.push({ openTime, closeTime, high, low, close, volume });
+        }
+        candles.sort((a, b) => a.openTime - b.openTime);
+        if (candles.length > 0) {
+          sharedCandleCache.setHistory('BINANCE', canonical, timeframe, candles, now);
+          return { candles, provider: 'BYBIT_PUBLIC', sourceTimestamp: now };
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Fall through to OKX
+  }
+
+  // 2. Try OKX USDT-SWAP
+  const base = canonical.endsWith('USDT') ? canonical.slice(0, -4) : canonical;
+  const okxInst = `${base}-USDT-SWAP`;
+  const okxBarMap: Record<CandleTimeframe, string> = {
+    '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H',
+  };
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const url = `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(okxInst)}&bar=${okxBarMap[timeframe]}&limit=${boundedLimit}`;
+      const res = await fetchImpl(url, { signal: controller.signal, cache: 'no-store' });
+      if (res.ok) {
+        const json = (await res.json()) as { data?: unknown[] };
+        const list = json?.data ?? [];
+        const candles: CachedCandle[] = [];
+        for (const row of list) {
+          if (!Array.isArray(row) || row.length < 6) continue;
+          const openTime = Number(row[0]);
+          const high = Number(row[2]);
+          const low = Number(row[3]);
+          const close = Number(row[4]);
+          const volume = Number(row[5]);
+          const closeTime = openTime + intervalMs - 1;
+          if (![openTime, high, low, close, volume, closeTime].every(Number.isFinite) || close <= 0 || high < low) continue;
+          candles.push({ openTime, closeTime, high, low, close, volume });
+        }
+        candles.sort((a, b) => a.openTime - b.openTime);
+        if (candles.length > 0) {
+          sharedCandleCache.setHistory('BINANCE', canonical, timeframe, candles, now);
+          return { candles, provider: 'OKX_PUBLIC', sourceTimestamp: now };
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Unavailable
+  }
+
+  return null;
+}
