@@ -299,6 +299,24 @@ async function fetchCandles(symbol: string, timeframe: ScalpingTimeframe, reques
   });
 }
 
+async function runPushWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const current = items[nextIndex++];
+        await worker(current);
+      }
+    }),
+  );
+}
+
 async function notifyNewSignal(signalId: string, setup: ScalpingSetup) {
   const publicKey = process.env.VAPID_PUBLIC_KEY;
   const privateKey = process.env.VAPID_PRIVATE_KEY;
@@ -312,7 +330,7 @@ async function notifyNewSignal(signalId: string, setup: ScalpingSetup) {
        JOIN public.user_notification_preferences up ON up.user_id = hp.user_id
       WHERE hp.push_enabled = TRUE AND up.push_enabled = TRUE`,
   );
-  await Promise.all(result.rows.map(async (subscription) => {
+  await runPushWithConcurrency(result.rows, 3, async (subscription) => {
     const inserted = await query<{ id: string }>(
       `INSERT INTO public.high_risk_scalping_notifications (user_id, signal_id)
        VALUES ($1, $2) ON CONFLICT (user_id, signal_id) DO NOTHING RETURNING id::text`,
@@ -341,7 +359,7 @@ async function notifyNewSignal(signalId: string, setup: ScalpingSetup) {
         console.error('High-risk scalping push delivery failed:', error instanceof Error ? error.message : 'Unknown delivery error.');
       }
     }
-  }));
+  });
 }
 
 export async function insertHighRiskSignal(

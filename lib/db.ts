@@ -163,9 +163,9 @@ export function isDatabaseConfigured() {
 }
 
 function resolvePoolMax(): number {
-  const parsed = Number(process.env.SMARTEXIT_DB_POOL_MAX ?? 4);
-  if (!Number.isFinite(parsed)) return 4;
-  return Math.max(2, Math.min(20, Math.trunc(parsed)));
+  const parsed = Number(process.env.SMARTEXIT_DB_POOL_MAX ?? 5);
+  if (!Number.isFinite(parsed)) return 5;
+  return Math.max(2, Math.min(15, Math.trunc(parsed)));
 }
 
 function resolveStatementTimeoutMs(): number {
@@ -189,7 +189,8 @@ function config(): PoolConfig {
       connectionString: normalized.connectionString,
       ssl: databaseSslOptions(normalized.hostname),
       max,
-      idleTimeoutMillis: 15_000,
+      idleTimeoutMillis: 10_000,
+      allowExitOnIdle: true,
       connectionTimeoutMillis: 10_000,
       statement_timeout: statementTimeout,
       application_name: 'ethcryptohub-next',
@@ -210,7 +211,8 @@ function config(): PoolConfig {
     password,
     ssl: databaseSslOptions(host),
     max,
-    idleTimeoutMillis: 15_000,
+    idleTimeoutMillis: 10_000,
+    allowExitOnIdle: true,
     connectionTimeoutMillis: 10_000,
     statement_timeout: statementTimeout,
     application_name: 'ethcryptohub-next',
@@ -280,6 +282,41 @@ export async function query<Row extends QueryResultRow>(sql: string, values: rea
   } finally {
     client.release(discard);
   }
+}
+
+export async function withClient<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const active = pool();
+  const client: PoolClient = await active.connect();
+  let discard = false;
+  try {
+    return await fn(client);
+  } catch (error) {
+    discard = shouldDiscardDatabaseClient(error);
+    throw error;
+  } finally {
+    client.release(discard);
+  }
+}
+
+export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  return withClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        console.error(
+          'Database transaction rollback failed:',
+          rollbackError instanceof Error ? rollbackError.message : 'Unknown database rollback error.',
+        );
+      }
+      throw error;
+    }
+  });
 }
 
 function isRetryableDatabaseError(error: unknown) {

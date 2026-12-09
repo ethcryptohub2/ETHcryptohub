@@ -2165,6 +2165,24 @@ async function appendDemoAutoTelemetry(events: DemoAutoTelemetryEntry[]) {
   }
 }
 
+async function runBoundedSettled(tasks: Array<() => Promise<unknown>>, concurrency: number): Promise<void> {
+  if (tasks.length === 0) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, tasks.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < tasks.length) {
+        const task = tasks[nextIndex++];
+        try {
+          await task();
+        } catch {
+          // Individual tasks record their own errors; settle safely without aborting siblings.
+        }
+      }
+    }),
+  );
+}
+
 export async function dispatchDemoExecution(signalIds: string[]) {
   if (process.env.WORKER_SAFE_MODE === 'true' ||
       process.env.DEMO_ORDER_DISPATCH_ENABLED !== 'true' ||
@@ -2372,7 +2390,7 @@ export async function dispatchDemoExecution(signalIds: string[]) {
       }
 
       const activeDestinations = destinations.filter(({ exchange }) => activeExchanges.has(exchange));
-      const jobs = activeDestinations.map(async ({ exchange, env }) => {
+      const jobTasks = activeDestinations.map(({ exchange, env }) => async () => {
         try {
           const outcome = exchange === 'BINANCE'
             ? await executeSignal(userId, signalId, environment, 'AUTOMATIC')
@@ -2435,7 +2453,7 @@ export async function dispatchDemoExecution(signalIds: string[]) {
         }
       });
 
-      await Promise.allSettled(jobs);
+      await runBoundedSettled(jobTasks, 2);
     }
   }
   await appendDemoAutoTelemetry(telemetryEvents);

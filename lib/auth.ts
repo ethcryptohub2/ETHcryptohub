@@ -44,21 +44,35 @@ export async function destroySession() {
   jar.delete(SESSION_COOKIE);
 }
 
+function isTransientCheckoutOrConnectionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String(error.code) : '';
+  const message = error instanceof Error ? error.message : '';
+  if (code === '08006' || code === 'ECHECKOUTTIMEOUT') return true;
+  return /ECHECKOUTTIMEOUT|timeout exceeded when trying to connect/i.test(message);
+}
+
 export async function currentUser(): Promise<User | null> {
   try {
     const jar = await cookies();
     const token = jar.get(SESSION_COOKIE)?.value;
     if (!token || token.length > 100) return null;
-    const result = await query<User>(
-      `SELECT u.id, u.email, u.full_name, u.country_code, u.phone_number, u.x_handle,
+    const sql = `SELECT u.id, u.email, u.full_name, u.country_code, u.phone_number, u.x_handle,
               u.is_x_verified, u.is_email_verified, u.is_active, u.role
          FROM public.auth_sessions s
          JOIN public.users u ON u.id = s.user_id
         WHERE s.token_hash = $1 AND s.expires_at > NOW()
           AND u.is_active = 1 AND u.is_email_verified = 1
-        LIMIT 1`,
-      [sha256(token)],
-    );
+        LIMIT 1`;
+    const params = [sha256(token)];
+    let result;
+    try {
+      result = await query<User>(sql, params);
+    } catch (error) {
+      if (!isTransientCheckoutOrConnectionError(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      result = await query<User>(sql, params);
+    }
     return result.rows[0] ?? null;
   } catch (error) {
     console.error('currentUser query error:', error);

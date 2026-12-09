@@ -2,26 +2,44 @@ import { NextResponse } from 'next/server';
 import { AuthError, requireAdmin } from '../../../../../lib/auth';
 import { query } from '../../../../../lib/db';
 
+async function runBoundedQueries<T extends readonly (() => Promise<unknown>)[]>(
+  tasks: T,
+  concurrency: number,
+): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> {
+  const results = new Array<unknown>(tasks.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, tasks.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < tasks.length) {
+        const index = nextIndex++;
+        results[index] = await tasks[index]();
+      }
+    }),
+  );
+  return results as { [K in keyof T]: Awaited<ReturnType<T[K]>> };
+}
+
 export async function GET() {
   try {
     await requireAdmin();
-    const [settings, workers, queue, history, quota, latestPublished, nextQueued, latestFailure] = await Promise.all([
-      query(`SELECT * FROM public.square_settings WHERE id=1`),
-      query(`SELECT worker_id,status,last_seen_at,last_error FROM public.square_worker_heartbeats ORDER BY last_seen_at DESC LIMIT 10`),
-      query(`SELECT status,COUNT(*)::INT AS count FROM public.square_post_queue GROUP BY status`),
-      query(`SELECT COUNT(*) FILTER (WHERE status='PUBLISHED')::INT AS published,
+    const [settings, workers, queue, history, quota, latestPublished, nextQueued, latestFailure] = await runBoundedQueries([
+      () => query(`SELECT * FROM public.square_settings WHERE id=1`),
+      () => query(`SELECT worker_id,status,last_seen_at,last_error FROM public.square_worker_heartbeats ORDER BY last_seen_at DESC LIMIT 10`),
+      () => query(`SELECT status,COUNT(*)::INT AS count FROM public.square_post_queue GROUP BY status`),
+      () => query(`SELECT COUNT(*) FILTER (WHERE status='PUBLISHED')::INT AS published,
                     COALESCE(AVG(latency_ms) FILTER (WHERE latency_ms IS NOT NULL),0)::INT AS average_latency_ms,
                     MAX(created_at) AS last_successful_post
                FROM public.square_post_history
               WHERE created_at >= CURRENT_DATE`),
-      query(`SELECT posts_reserved,posts_published,posts_unknown,media_reserved,media_uploaded
+      () => query(`SELECT posts_reserved,posts_published,posts_unknown,media_reserved,media_uploaded
                FROM public.square_daily_quota WHERE quota_date=CURRENT_DATE`),
-      query(`SELECT post_id,public_url,created_at
+      () => query(`SELECT post_id,public_url,created_at
                FROM public.square_post_history
               WHERE status='PUBLISHED'
               ORDER BY created_at DESC
               LIMIT 1`),
-      query(`SELECT q.id::TEXT AS id,s.symbol,e.event_type,q.status,q.next_attempt_at,q.scheduled_for
+      () => query(`SELECT q.id::TEXT AS id,s.symbol,e.event_type,q.status,q.next_attempt_at,q.scheduled_for
                FROM public.square_post_queue q
                JOIN public.square_signal_events e ON e.id=q.signal_event_id
                JOIN public.market_signals s ON s.id=e.signal_id
@@ -30,13 +48,13 @@ export async function GET() {
                        COALESCE(q.scheduled_for, q.next_attempt_at) ASC,
                        q.created_at ASC
               LIMIT 1`),
-      query(`SELECT error_code,error_reason,updated_at
+      () => query(`SELECT error_code,error_reason,updated_at
                FROM public.square_post_queue
               WHERE error_reason IS NOT NULL
                 AND status IN ('FAILED','RETRY_SCHEDULED','QUOTA_HOLD','UNKNOWN_SUBMISSION_OUTCOME','AWAITING_APPROVAL')
               ORDER BY updated_at DESC
               LIMIT 1`),
-    ]);
+    ] as const, 3);
     type QueueCount = { status: string; count: number };
     type HistorySummary = { published: number; average_latency_ms: number; last_successful_post: string | null };
     type QuotaSummary = { posts_reserved: number; posts_published: number; posts_unknown: number; media_uploaded: number };

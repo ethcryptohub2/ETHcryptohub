@@ -210,40 +210,51 @@ export async function authRoute(action: string, request: NextRequest) {
       const user = result.rows[0];
       if (!user) return jsonError('The code is invalid, expired, or temporarily locked.', 400);
       if (Number(user.is_email_verified) === 1) return NextResponse.json({ data: { verified: true } });
-      const { pool } = await import('./db');
-      const client = await pool().connect();
-      try {
-        await client.query('BEGIN');
-        const codeRow = await client.query<{ code_hash: string; attempts: number; expires_at: number; locked_until: number | null }>(
-          'SELECT code_hash, attempts, expires_at, locked_until FROM public.email_verification_codes WHERE user_id = $1 FOR UPDATE',
+      const codeRow = await query<{ code_hash: string; attempts: number; expires_at: number; locked_until: number | null }>(
+        'SELECT code_hash, attempts, expires_at, locked_until FROM public.email_verification_codes WHERE user_id = $1 LIMIT 1',
+        [user.id],
+      );
+      const row = codeRow.rows[0];
+      const now = Math.floor(Date.now() / 1000);
+      if (!row || Number(row.expires_at) <= now || Number(row.attempts) >= 5 || (row.locked_until !== null && Number(row.locked_until) > now)) {
+        return jsonError('The code is invalid, expired, or temporarily locked.', 400);
+      }
+      const codeMatches = row.code_hash.startsWith('$2')
+        ? await bcrypt.compare(body.code, row.code_hash)
+        : safeEqual(row.code_hash, otpHash(user.id, body.code));
+      if (!codeMatches) {
+        await query(
+          `UPDATE public.email_verification_codes
+              SET attempts = attempts + 1,
+                  locked_until = CASE WHEN attempts + 1 >= 5 THEN $2 ELSE locked_until END
+            WHERE user_id = $1
+              AND code_hash = $3
+              AND attempts < 5`,
+          [user.id, now + 900, row.code_hash],
+        );
+        return jsonError('The code is invalid, expired, or temporarily locked.', 400);
+      }
+      const { withTransaction } = await import('./db');
+      const consumed = await withTransaction(async (client) => {
+        const deleted = await client.query<{ user_id: number }>(
+          `DELETE FROM public.email_verification_codes
+            WHERE user_id = $1
+              AND code_hash = $2
+              AND expires_at > $3
+              AND attempts < 5
+              AND (locked_until IS NULL OR locked_until <= $3)
+            RETURNING user_id`,
+          [user.id, row.code_hash, now],
+        );
+        if (deleted.rows.length === 0) return false;
+        await client.query(
+          'UPDATE public.users SET is_email_verified = 1, email_verification_token = NULL WHERE id = $1',
           [user.id],
         );
-        const row = codeRow.rows[0];
-        const now = Math.floor(Date.now() / 1000);
-        if (!row || Number(row.expires_at) <= now || Number(row.attempts) >= 5 || (row.locked_until !== null && Number(row.locked_until) > now)) {
-          await client.query('ROLLBACK');
-          return jsonError('The code is invalid, expired, or temporarily locked.', 400);
-        }
-        const codeMatches = row.code_hash.startsWith('$2')
-          ? await bcrypt.compare(body.code, row.code_hash)
-          : safeEqual(row.code_hash, otpHash(user.id, body.code));
-        if (!codeMatches) {
-          const attempts = Number(row.attempts) + 1;
-          await client.query(
-            'UPDATE public.email_verification_codes SET attempts = $2, locked_until = CASE WHEN $2 >= 5 THEN $3 ELSE locked_until END WHERE user_id = $1',
-            [user.id, attempts, now + 900],
-          );
-          await client.query('COMMIT');
-          return jsonError('The code is invalid, expired, or temporarily locked.', 400);
-        }
-        await client.query('UPDATE public.users SET is_email_verified = 1, email_verification_token = NULL WHERE id = $1', [user.id]);
-        await client.query('DELETE FROM public.email_verification_codes WHERE user_id = $1', [user.id]);
-        await client.query('COMMIT');
-      } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-      } finally {
-        client.release();
+        return true;
+      });
+      if (!consumed) {
+        return jsonError('The code is invalid, expired, or temporarily locked.', 400);
       }
       return NextResponse.json({ data: { verified: true } });
     }

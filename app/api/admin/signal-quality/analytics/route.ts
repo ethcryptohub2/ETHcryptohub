@@ -5,26 +5,44 @@ import { query } from '@/lib/db';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+async function runBoundedQueries<T extends readonly (() => Promise<unknown>)[]>(
+  tasks: T,
+  concurrency: number,
+): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> {
+  const results = new Array<unknown>(tasks.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, tasks.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < tasks.length) {
+        const index = nextIndex++;
+        results[index] = await tasks[index]();
+      }
+    }),
+  );
+  return results as { [K in keyof T]: Awaited<ReturnType<T[K]>> };
+}
+
 export async function GET() {
   try {
     await requireAdmin();
-    const [settings, decisions, strategy, reasons, aiHubReasons, pnl, providers, advisory, hubUsage, providerUsage] = await Promise.all([
-      query('SELECT * FROM public.signal_quality_settings WHERE id=1'),
-      query(`SELECT COUNT(*)::int AS total,
+    const [settings, decisions, strategy, reasons, aiHubReasons, pnl, providers, advisory, hubUsage, providerUsage] = await runBoundedQueries([
+      () => query('SELECT * FROM public.signal_quality_settings WHERE id=1'),
+      () => query(`SELECT COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE decision_status = 'APPROVE')::int AS approved,
         COUNT(*) FILTER (WHERE decision_status = 'REJECT')::int AS rejected,
         COUNT(*) FILTER (WHERE decision_status = 'WAIT')::int AS waiting,
         COUNT(*) FILTER (WHERE shadow_mode AND NOT deterministic_approved AND effective_approved)::int AS shadow_retained,
         ROUND(AVG(quality_score),2)::float8 AS average_score
         FROM public.signal_quality_decisions`),
-      query(`SELECT scanner_type, COUNT(*)::int AS total,
+      () => query(`SELECT scanner_type, COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE deterministic_approved)::int AS approved,
         ROUND(AVG(quality_score),2)::float8 AS average_score
         FROM public.signal_quality_decisions GROUP BY scanner_type ORDER BY scanner_type`),
-      query(`SELECT reason, COUNT(*)::int AS count FROM public.signal_quality_decision_events d,
+      () => query(`SELECT reason, COUNT(*)::int AS count FROM public.signal_quality_decision_events d,
         LATERAL jsonb_array_elements_text(d.reasons) reason
         GROUP BY reason ORDER BY count DESC, reason LIMIT 20`),
-      query(`SELECT risk.reason, COUNT(*)::int AS count
+      () => query(`SELECT risk.reason, COUNT(*)::int AS count
         FROM public.signal_quality_decisions d
         CROSS JOIN LATERAL jsonb_array_elements_text(
           CASE WHEN jsonb_typeof(d.ai_advisory->'risks') = 'array'
@@ -32,10 +50,10 @@ export async function GET() {
         ) AS risk(reason)
         WHERE d.ai_advisory->>'source' = 'AI_HUB'
         GROUP BY risk.reason ORDER BY count DESC, risk.reason LIMIT 20`),
-      query<{ net_realized_pnl: string }>(`SELECT net_realized_pnl::text
+      () => query<{ net_realized_pnl: string }>(`SELECT net_realized_pnl::text
         FROM public.trade_executions WHERE environment='DEMO' AND execution_status='CLOSED'
           AND net_realized_pnl IS NOT NULL ORDER BY closed_at, id`),
-      query(`SELECT p.id, p.provider_name, p.provider_type, p.model_name, p.enabled,
+      () => query(`SELECT p.id, p.provider_name, p.provider_type, p.model_name, p.enabled,
           (p.provider_type = 'OLLAMA' OR (p.is_free_tier AND p.free_eligibility_verified)) AS zero_cost_verified,
           p.daily_request_limit,
           COALESCE(usage.requests_today, 0)::int AS requests_today,
@@ -57,14 +75,14 @@ export async function GET() {
           LIMIT 1
         ) latest ON TRUE
         ORDER BY p.priority, p.id`),
-      query(`SELECT
+      () => query(`SELECT
         COUNT(*) FILTER (WHERE ai_advisory->>'source' = 'AI_HUB' AND ai_advisory->>'decision' = 'APPROVE')::int AS approved,
         COUNT(*) FILTER (WHERE ai_advisory->>'source' = 'AI_HUB' AND ai_advisory->>'decision' = 'REJECT')::int AS rejected,
         COUNT(*) FILTER (WHERE ai_advisory->>'source' = 'AI_HUB' AND ai_advisory->>'decision' = 'WAIT')::int AS waiting,
         COUNT(*) FILTER (WHERE ai_advisory->>'source' = 'AI_HUB_GATE')::int AS not_sent,
         COUNT(DISTINCT ai_advisory->>'request_id') FILTER (WHERE ai_advisory->>'source' = 'AI_HUB')::int AS batches
         FROM public.signal_quality_decisions`),
-      query(`SELECT ai_advisory->>'provider' AS provider,
+      () => query(`SELECT ai_advisory->>'provider' AS provider,
         ai_advisory->>'provider_type' AS provider_type,
         ai_advisory->>'model' AS model,
         COUNT(*)::int AS signal_decisions,
@@ -79,7 +97,7 @@ export async function GET() {
         WHERE ai_advisory->>'source' = 'AI_HUB'
         GROUP BY ai_advisory->>'provider', ai_advisory->>'provider_type', ai_advisory->>'model'
         ORDER BY provider`),
-      query(`SELECT e.provider_id, p.provider_name,
+      () => query(`SELECT e.provider_id, p.provider_name,
         COUNT(*)::int AS requests,
         COUNT(*) FILTER (WHERE e.status = 'SUCCESS')::int AS successful,
         COUNT(*) FILTER (WHERE e.status IN ('FAILURE','RATE_LIMITED'))::int AS failed,
@@ -95,7 +113,7 @@ export async function GET() {
         WHERE e.created_at >= NOW() - INTERVAL '30 days'
         GROUP BY e.provider_id, p.provider_name
         ORDER BY p.provider_name NULLS LAST, e.provider_id`),
-    ]);
+    ] as const, 3);
     const values = pnl.rows.map((row) => Number(row.net_realized_pnl));
     const wins = values.filter((value) => value > 0);
     const losses = values.filter((value) => value < 0);

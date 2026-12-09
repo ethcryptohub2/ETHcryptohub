@@ -797,6 +797,24 @@ export async function getVapidKeys(): Promise<{ publicKey: string; privateKey: s
   return null;
 }
 
+async function runWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const current = items[nextIndex++];
+        await worker(current);
+      }
+    }),
+  );
+}
+
 async function deliverPendingPushes() {
   const client = await pool().connect();
   let deliveries: Array<{
@@ -958,7 +976,7 @@ async function deliverPendingPushes() {
     console.error('Web Push delivery skipped because VAPID configuration is invalid:', message);
     return;
   }
-  await Promise.all(deliveries.map(async (delivery) => {
+  await runWithConcurrency(deliveries, 3, async (delivery) => {
     const preferences: NotificationPreferences = {
       push_enabled: delivery.push_enabled,
       sound_enabled: false,
@@ -1042,7 +1060,7 @@ async function deliverPendingPushes() {
       );
       console.error('Web Push delivery failed:', message);
     }
-  }));
+  });
 }
 
 export async function flushSignalNotifications() {

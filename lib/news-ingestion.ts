@@ -1,5 +1,5 @@
-import { pool } from './db';
-import type { PoolClient } from 'pg';
+import { randomUUID } from 'node:crypto';
+import { query } from './db';
 import {
   getPlatformNewsSettings,
   getNewsSourceCredential,
@@ -14,7 +14,8 @@ import {
   type NewsSourceAdapterConfig,
 } from '../smartexit/apps/api/src/services/news-aggregator';
 
-const NEWS_INGESTION_LOCK = 'ethcryptohub-news-ingestion';
+const NEWS_INGESTION_LOCK_KEY = 'news_ingestion_lease_lock';
+const NEWS_INGESTION_LOCK_TTL_MS = 5 * 60_000;
 const MAX_STORED_PER_RUN = 500;
 const NEWS_RETENTION_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -44,21 +45,20 @@ function errorMessage(error: unknown): string {
   return message.replace(/(auth[_-]?token|api[_-]?key|token|secret|signature)=([^&\s]+)/gi, '$1=[redacted]').slice(0, 1000);
 }
 
-async function categoryMap(client: PoolClient): Promise<Map<string, number>> {
-  const result = await client.query<{ id: number; category_key: string; is_enabled: boolean }>(
+async function categoryMap(): Promise<Map<string, number>> {
+  const result = await query<{ id: number; category_key: string; is_enabled: boolean }>(
     'SELECT id, category_key, is_enabled FROM public.news_categories',
   );
   return new Map(result.rows.filter((row) => row.is_enabled).map((row) => [row.category_key, row.id]));
 }
 
 async function isPreviouslyDeletedNews(
-  client: PoolClient,
   sourceId: number,
   externalId: string,
   canonicalUrl: string,
   headline: string,
 ): Promise<boolean> {
-  const result = await client.query<{ deleted: boolean }>(
+  const result = await query<{ deleted: boolean }>(
     `SELECT EXISTS (
        SELECT 1 FROM public.news_deleted_tombstones
         WHERE expires_at > NOW()
@@ -73,8 +73,8 @@ async function isPreviouslyDeletedNews(
   return result.rows[0]?.deleted ?? false;
 }
 
-async function isNearDuplicate(client: PoolClient, headline: string, canonicalUrl: string): Promise<boolean> {
-  const result = await client.query<{ duplicate: boolean }>(
+async function isNearDuplicate(headline: string, canonicalUrl: string): Promise<boolean> {
+  const result = await query<{ duplicate: boolean }>(
     `SELECT EXISTS (
        SELECT 1 FROM public.news_articles
         WHERE canonical_url = $1
@@ -85,26 +85,51 @@ async function isNearDuplicate(client: PoolClient, headline: string, canonicalUr
   return result.rows[0]?.duplicate ?? false;
 }
 
-export async function runNewsIngestion(options: { manual?: boolean } = {}) {
-  const client = await pool().connect();
-  let locked = false;
-  let discardClient = false;
+async function acquireNewsIngestionLease(ownerId: string, now = Date.now()): Promise<boolean> {
   try {
-    const settings = await getPlatformNewsSettings(client);
-    if (!settings.news_enabled) return { status: 'DISABLED' as const, sources: 0, stored: 0, duplicates: 0, published: 0, errors: 0 };
-    if (!options.manual && !settings.automatic_fetching) {
-      return { status: 'PAUSED' as const, sources: 0, stored: 0, duplicates: 0, published: 0, errors: 0 };
-    }
-
-    const lock = await client.query<{ locked: boolean }>(
-      'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
-      [NEWS_INGESTION_LOCK],
+    const res = await query<{ value_json: { ownerId: string; leaseUntil: number } }>(
+      `INSERT INTO public.app_settings (key, value_json, updated_at)
+       VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE
+         SET value_json = EXCLUDED.value_json, updated_at = NOW()
+       WHERE (public.app_settings.value_json->>'leaseUntil')::bigint < $3
+          OR public.app_settings.value_json->>'ownerId' = $4
+       RETURNING value_json`,
+      [
+        NEWS_INGESTION_LOCK_KEY,
+        JSON.stringify({ ownerId, leaseUntil: now + NEWS_INGESTION_LOCK_TTL_MS }),
+        now,
+        ownerId,
+      ],
     );
-    locked = lock.rows[0]?.locked ?? false;
-    if (!locked) return { status: 'BUSY' as const, sources: 0, stored: 0, duplicates: 0, published: 0, errors: 0 };
+    return res.rows.length > 0;
+  } catch {
+    return false;
+  }
+}
 
+async function releaseNewsIngestionLease(ownerId: string): Promise<void> {
+  await query(
+    `DELETE FROM public.app_settings
+      WHERE key = $1 AND value_json->>'ownerId' = $2`,
+    [NEWS_INGESTION_LOCK_KEY, ownerId],
+  );
+}
+
+export async function runNewsIngestion(options: { manual?: boolean } = {}) {
+  const settings = await getPlatformNewsSettings();
+  if (!settings.news_enabled) return { status: 'DISABLED' as const, sources: 0, stored: 0, duplicates: 0, published: 0, errors: 0 };
+  if (!options.manual && !settings.automatic_fetching) {
+    return { status: 'PAUSED' as const, sources: 0, stored: 0, duplicates: 0, published: 0, errors: 0 };
+  }
+
+  const ownerId = randomUUID();
+  const locked = await acquireNewsIngestionLease(ownerId);
+  if (!locked) return { status: 'BUSY' as const, sources: 0, stored: 0, duplicates: 0, published: 0, errors: 0 };
+
+  try {
     if (options.manual) {
-      const recent = await client.query<{ recent: boolean }>(
+      const recent = await query<{ recent: boolean }>(
         `SELECT EXISTS (
            SELECT 1 FROM public.news_processing_logs
             WHERE source_id IS NULL AND source_name = 'Manual admin fetch'
@@ -116,13 +141,14 @@ export async function runNewsIngestion(options: { manual?: boolean } = {}) {
       }
     }
 
-    const [sources, categories] = await Promise.all([listRunnableNewsSources(client), categoryMap(client)]);
+    const [sources, categories, articleCount] = await Promise.all([
+      listRunnableNewsSources(),
+      categoryMap(),
+      query<{ total: string }>('SELECT COUNT(*)::TEXT AS total FROM public.news_articles'),
+    ]);
     const totals = { sources: sources.length, stored: 0, duplicates: 0, published: 0, errors: 0 };
     const runStartedAt = new Date().toISOString();
     const now = Date.now();
-    const articleCount = await client.query<{ total: string }>(
-      'SELECT COUNT(*)::TEXT AS total FROM public.news_articles',
-    );
     let remainingCapacity = Math.min(
       Math.max(0, settings.maximum_articles - Number(articleCount.rows[0]?.total ?? 0)),
       MAX_STORED_PER_RUN,
@@ -162,12 +188,12 @@ export async function runNewsIngestion(options: { manual?: boolean } = {}) {
             duplicates += 1;
             continue;
           }
-          if (await isPreviouslyDeletedNews(client, source.id, article.externalId, article.canonicalUrl, article.headline)) {
+          if (await isPreviouslyDeletedNews(source.id, article.externalId, article.canonicalUrl, article.headline)) {
             duplicates += 1;
             continue;
           }
           if (settings.duplicate_detection_enabled &&
-              await isNearDuplicate(client, article.headline, article.canonicalUrl)) {
+              await isNearDuplicate(article.headline, article.canonicalUrl)) {
             duplicates += 1;
             continue;
           }
@@ -176,7 +202,6 @@ export async function runNewsIngestion(options: { manual?: boolean } = {}) {
             article,
             categoryId,
             { publish: canAutoPublish, issueBreakingNotifications: sendBreakingAlerts },
-            client,
           );
           if (status === 'duplicate') {
             duplicates += 1;
@@ -191,7 +216,7 @@ export async function runNewsIngestion(options: { manual?: boolean } = {}) {
         totals.errors += 1;
       }
 
-      await updateNewsSourceFetchState(source.id, { successful: failure === null, error: failure }, client);
+      await updateNewsSourceFetchState(source.id, { successful: failure === null, error: failure });
       totals.stored += stored;
       totals.duplicates += duplicates;
       totals.published += published;
@@ -205,7 +230,6 @@ export async function runNewsIngestion(options: { manual?: boolean } = {}) {
         published,
         error: failure,
         startedAt,
-        client,
       });
     }
 
@@ -219,7 +243,6 @@ export async function runNewsIngestion(options: { manual?: boolean } = {}) {
       published: totals.published,
       error: totals.errors ? `${totals.errors} source(s) failed.` : null,
       startedAt: runStartedAt,
-      client,
     });
 
     return {
@@ -227,14 +250,10 @@ export async function runNewsIngestion(options: { manual?: boolean } = {}) {
       ...totals,
     };
   } finally {
-    if (locked) {
-      try {
-        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [NEWS_INGESTION_LOCK]);
-      } catch (error) {
-        console.error('News ingestion lock release failed:', error instanceof Error ? error.message : 'Unknown database error.');
-        discardClient = true;
-      }
+    try {
+      await releaseNewsIngestionLease(ownerId);
+    } catch (error) {
+      console.error('News ingestion lock release failed:', error instanceof Error ? error.message : 'Unknown database error.');
     }
-    client.release(discardClient);
   }
 }

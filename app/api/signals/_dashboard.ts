@@ -152,50 +152,111 @@ function computeRiskReward(
   return Number((Math.abs(target - entry) / risk).toFixed(2));
 }
 
-async function detectCycleSchema(): Promise<{
+type CycleSchemaInfo = {
   hasTradingCycles: boolean;
   hasSignalCycleCols: boolean;
   hasExecCycleCols: boolean;
   hasQualityCycleCols: boolean;
-}> {
-  try {
-    const res = await query<{
-      tc: string | null;
-      ms_col: boolean;
-      te_col: boolean;
-      qd_col: boolean;
-    }>(`
-      SELECT
-        to_regclass('public.trading_cycles')::text AS tc,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-           WHERE table_schema = 'public' AND table_name = 'market_signals' AND column_name = 'archived_cycle_id'
-        ) AS ms_col,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-           WHERE table_schema = 'public' AND table_name = 'trade_executions' AND column_name = 'archived_cycle_id'
-        ) AS te_col,
-        EXISTS (
-          SELECT 1 FROM information_schema.columns
-           WHERE table_schema = 'public' AND table_name = 'signal_quality_decisions' AND column_name = 'archived_cycle_id'
-        ) AS qd_col
-    `);
-    const row = res.rows[0];
-    return {
-      hasTradingCycles: Boolean(row?.tc),
-      hasSignalCycleCols: Boolean(row?.ms_col),
-      hasExecCycleCols: Boolean(row?.te_col),
-      hasQualityCycleCols: Boolean(row?.qd_col),
-    };
-  } catch {
-    return {
-      hasTradingCycles: false,
-      hasSignalCycleCols: false,
-      hasExecCycleCols: false,
-      hasQualityCycleCols: false,
-    };
+};
+
+const CYCLE_SCHEMA_FALLBACK_TTL_MS = 60_000;
+let cachedCycleSchema: { value: CycleSchemaInfo; expiresAt: number } | null = null;
+let inflightCycleSchema: Promise<CycleSchemaInfo> | null = null;
+
+async function detectCycleSchema(): Promise<CycleSchemaInfo> {
+  if (cachedCycleSchema && cachedCycleSchema.expiresAt > Date.now()) {
+    return cachedCycleSchema.value;
   }
+  if (inflightCycleSchema) {
+    return inflightCycleSchema;
+  }
+  inflightCycleSchema = (async () => {
+    try {
+      const res = await query<{
+        tc: string | null;
+        ms_col: boolean;
+        te_col: boolean;
+        qd_col: boolean;
+      }>(`
+        SELECT
+          to_regclass('public.trading_cycles')::text AS tc,
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'market_signals' AND column_name = 'archived_cycle_id'
+          ) AS ms_col,
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'trade_executions' AND column_name = 'archived_cycle_id'
+          ) AS te_col,
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'signal_quality_decisions' AND column_name = 'archived_cycle_id'
+          ) AS qd_col
+      `);
+      const row = res.rows[0];
+      const value: CycleSchemaInfo = {
+        hasTradingCycles: Boolean(row?.tc),
+        hasSignalCycleCols: Boolean(row?.ms_col),
+        hasExecCycleCols: Boolean(row?.te_col),
+        hasQualityCycleCols: Boolean(row?.qd_col),
+      };
+      const allDetected =
+        value.hasTradingCycles &&
+        value.hasSignalCycleCols &&
+        value.hasExecCycleCols &&
+        value.hasQualityCycleCols;
+      cachedCycleSchema = {
+        value,
+        expiresAt: allDetected ? Number.POSITIVE_INFINITY : Date.now() + CYCLE_SCHEMA_FALLBACK_TTL_MS,
+      };
+      return value;
+    } catch {
+      const fallback: CycleSchemaInfo = {
+        hasTradingCycles: false,
+        hasSignalCycleCols: false,
+        hasExecCycleCols: false,
+        hasQualityCycleCols: false,
+      };
+      cachedCycleSchema = {
+        value: fallback,
+        expiresAt: Date.now() + CYCLE_SCHEMA_FALLBACK_TTL_MS,
+      };
+      return fallback;
+    } finally {
+      inflightCycleSchema = null;
+    }
+  })();
+  return inflightCycleSchema;
 }
+
+async function runBoundedQueries<T extends readonly (() => Promise<unknown>)[]>(
+  tasks: T,
+  concurrency: number,
+): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> {
+  const results = new Array<unknown>(tasks.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, tasks.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < tasks.length) {
+        const index = nextIndex++;
+        results[index] = await tasks[index]();
+      }
+    }),
+  );
+  return results as { [K in keyof T]: Awaited<ReturnType<T[K]>> };
+}
+
+type SharedDashboardSections = {
+  cycleInfo: SignalDashboardPayload['cycleInfo'];
+  finalSignals: FinalSignalItem[];
+  awaitingReview: AwaitingReviewItem[];
+  signalHistory: SignalHistoryItem[];
+};
+
+const SHARED_DASHBOARD_TTL_MS = 5_000;
+const sharedDashboardCache = new Map<string, { value: SharedDashboardSections; expiresAt: number }>();
+const inflightSharedDashboards = new Map<string, Promise<SharedDashboardSections>>();
 
 const inflightDashboards = new Map<string, Promise<SignalDashboardPayload>>();
 
@@ -222,18 +283,44 @@ export function getSignalDashboardData(options: {
   return pending;
 }
 
-async function computeSignalDashboardData(options: {
-  userId: number;
-  isAdmin: boolean;
-  scannerType?: DashboardScannerFilter;
-  symbol?: string;
-  cycleFilter?: DashboardCycleFilter;
-}): Promise<SignalDashboardPayload> {
-  const scannerType = options.scannerType ?? 'ALL';
-  const symbolFilter = options.symbol?.trim().toUpperCase() || '';
-  const cycleFilter = options.cycleFilter ?? 'ALL';
-  const schema = await detectCycleSchema();
+async function getSharedDashboardSections(
+  scannerType: DashboardScannerFilter,
+  cycleFilter: DashboardCycleFilter,
+  symbolFilter: string,
+  schema: CycleSchemaInfo,
+): Promise<SharedDashboardSections> {
+  if (symbolFilter) {
+    return computeSharedDashboardSections(scannerType, cycleFilter, symbolFilter, schema);
+  }
+  const cacheKey = `${scannerType}|${cycleFilter}`;
+  const cached = sharedDashboardCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+  const inflight = inflightSharedDashboards.get(cacheKey);
+  if (inflight) {
+    return inflight;
+  }
+  const pending = computeSharedDashboardSections(scannerType, cycleFilter, '', schema)
+    .then((value) => {
+      sharedDashboardCache.set(cacheKey, { value, expiresAt: Date.now() + SHARED_DASHBOARD_TTL_MS });
+      return value;
+    })
+    .finally(() => {
+      if (inflightSharedDashboards.get(cacheKey) === pending) {
+        inflightSharedDashboards.delete(cacheKey);
+      }
+    });
+  inflightSharedDashboards.set(cacheKey, pending);
+  return pending;
+}
 
+async function computeSharedDashboardSections(
+  scannerType: DashboardScannerFilter,
+  cycleFilter: DashboardCycleFilter,
+  symbolFilter: string,
+  schema: CycleSchemaInfo,
+): Promise<SharedDashboardSections> {
   let currentCycleKey = 'DEMO-CYCLE-002';
   let currentCycleLabel: string | null = null;
   let priorCycles: Array<{ cycleKey: string; label: string }> = [];
@@ -268,7 +355,7 @@ async function computeSignalDashboardData(options: {
   const qdActiveCycleClause = schema.hasQualityCycleCols ? 'AND qd.archived_cycle_id IS NULL' : '';
 
   // Section A: Final Signals (ONLY deterministic + AI Hub APPROVE & not expired)
-  const finalSignalsPromise = query<{
+  const runFinalSignals = () => query<{
     id: string;
     signal_key: string;
     scanner_type: 'STANDARD' | 'HIGH_RISK';
@@ -320,7 +407,7 @@ async function computeSignalDashboardData(options: {
   );
 
   // Section B: Awaiting / Review (PENDING_AI, WAIT, REJECTED)
-  const awaitingReviewPromise = query<{
+  const runAwaitingReview = () => query<{
     id: string;
     signal_id: string | null;
     signal_key: string;
@@ -357,73 +444,6 @@ async function computeSignalDashboardData(options: {
     symbolParams,
   );
 
-  // Section C: Active Trades (Real Binance Demo Executions)
-  const execParams: unknown[] = [];
-  const execClauses: string[] = [
-    `te.environment = 'DEMO'`,
-    `te.execution_status IN ('EXECUTING', 'ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED')`,
-    `te.closed_at IS NULL`,
-  ];
-  if (!options.isAdmin) {
-    execParams.push(options.userId);
-    execClauses.push(`te.user_id = $${execParams.length}`);
-  }
-  if (scannerType === 'STANDARD') {
-    execClauses.push(`te.strategy = 'STANDARD'`);
-  } else if (scannerType === 'HIGH_RISK') {
-    execClauses.push(`te.strategy = 'HIGH_RISK_SCALPING'`);
-  }
-  if (symbolFilter) {
-    execParams.push(`%${symbolFilter}%`);
-    execClauses.push(`te.symbol ILIKE $${execParams.length}`);
-  }
-  const activeTradesPromise = query<{
-    id: string;
-    signal_id: string | null;
-    user_id: number;
-    email: string | null;
-    exchange: string;
-    strategy: string;
-    symbol: string;
-    side: 'LONG' | 'SHORT';
-    execution_status: string;
-    protection_status: string;
-    entry_price: string;
-    actual_fill_price: string | null;
-    quantity: string;
-    leverage: number;
-    stop_loss: string;
-    take_profit: string;
-    tp1_price: string | null;
-    tp2_price: string | null;
-    tp3_price: string | null;
-    tp1_reached_at: string | null;
-    tp2_reached_at: string | null;
-    tp3_reached_at: string | null;
-    sl_order_id: string | null;
-    tp_order_id: string | null;
-    trailing_order_id: string | null;
-    binance_order_id: string | null;
-    realized_pnl: string | null;
-    net_realized_pnl: string | null;
-    created_at: string;
-  }>(
-    `SELECT te.id::TEXT AS id, te.signal_id::TEXT AS signal_id, te.user_id, u.email,
-            te.exchange, te.strategy, te.symbol, te.side, te.execution_status,
-            te.protection_status, te.entry_price::TEXT, te.actual_fill_price::TEXT,
-            te.quantity::TEXT, te.leverage, te.stop_loss::TEXT, te.take_profit::TEXT,
-            te.tp1_price::TEXT, te.tp2_price::TEXT, te.tp3_price::TEXT,
-            te.tp1_reached_at::TEXT, te.tp2_reached_at::TEXT, te.tp3_reached_at::TEXT,
-            te.sl_order_id, te.tp_order_id, te.trailing_order_id, te.binance_order_id,
-            te.realized_pnl::TEXT, te.net_realized_pnl::TEXT, te.created_at::TEXT
-       FROM public.trade_executions te
-       LEFT JOIN public.users u ON u.id = te.user_id
-      WHERE ${execClauses.join(' AND ')}
-      ORDER BY te.created_at DESC
-      LIMIT 40`,
-    execParams,
-  );
-
   // Section D: Signal History with cycle separation
   const historyCycleJoin =
     schema.hasTradingCycles && schema.hasSignalCycleCols
@@ -443,7 +463,7 @@ async function computeSignalDashboardData(options: {
     ? `(s.status NOT IN ('ACTIVE', 'TP1_HIT', 'TP2_HIT') OR s.expires_at <= NOW() OR s.archived_cycle_id IS NOT NULL)`
     : `(s.status NOT IN ('ACTIVE', 'TP1_HIT', 'TP2_HIT') OR s.expires_at <= NOW())`;
 
-  const signalHistoryPromise = query<{
+  const runSignalHistory = () => query<{
     id: string;
     signal_key: string;
     scanner_type: string;
@@ -500,12 +520,10 @@ async function computeSignalDashboardData(options: {
     symbolParams,
   );
 
-  const [finalRes, awaitingRes, tradesRes, historyRes] = await Promise.all([
-    finalSignalsPromise,
-    awaitingReviewPromise,
-    activeTradesPromise,
-    signalHistoryPromise,
-  ]);
+  const [finalRes, awaitingRes, historyRes] = await runBoundedQueries(
+    [runFinalSignals, runAwaitingReview, runSignalHistory] as const,
+    2,
+  );
 
   const finalSignals: FinalSignalItem[] = finalRes.rows.map((row) => {
     const advisory = parseAdvisory(row.ai_advisory);
@@ -591,39 +609,6 @@ async function computeSignalDashboardData(options: {
     });
   }
 
-  const activeTrades: ActiveTradeItem[] = tradesRes.rows.map((row) => ({
-    id: row.id,
-    signalId: row.signal_id,
-    userId: row.user_id,
-    userEmail: row.email,
-    exchange: row.exchange,
-    strategy: row.strategy,
-    symbol: row.symbol,
-    side: row.side,
-    executionStatus: row.execution_status,
-    protectionStatus: row.protection_status,
-    entryPrice: Number(row.entry_price),
-    actualFillPrice: toNum(row.actual_fill_price),
-    quantity: Number(row.quantity),
-    leverage: Number(row.leverage),
-    stopLoss: Number(row.stop_loss),
-    takeProfit: Number(row.take_profit),
-    tp1Price: toNum(row.tp1_price),
-    tp2Price: toNum(row.tp2_price),
-    tp3Price: toNum(row.tp3_price),
-    tp1ReachedAt: row.tp1_reached_at,
-    tp2ReachedAt: row.tp2_reached_at,
-    tp3ReachedAt: row.tp3_reached_at,
-    slOrderId: row.sl_order_id,
-    tpOrderId: row.tp_order_id,
-    trailingOrderId: row.trailing_order_id,
-    binanceOrderId: row.binance_order_id,
-    realizedPnl: toNum(row.realized_pnl),
-    netRealizedPnl: toNum(row.net_realized_pnl),
-    createdAt: row.created_at,
-    cycleKey: currentCycleKey,
-  }));
-
   const signalHistory: SignalHistoryItem[] = historyRes.rows.map((row) => {
     const advisory = parseAdvisory(row.ai_advisory);
     const isCurrentCycle = Boolean(row.is_current_cycle);
@@ -658,7 +643,6 @@ async function computeSignalDashboardData(options: {
   });
 
   return {
-    serverNow: new Date().toISOString(),
     cycleInfo: {
       currentCycleKey,
       currentCycleLabel,
@@ -666,7 +650,130 @@ async function computeSignalDashboardData(options: {
     },
     finalSignals,
     awaitingReview,
-    activeTrades,
     signalHistory,
+  };
+}
+
+async function computeSignalDashboardData(options: {
+  userId: number;
+  isAdmin: boolean;
+  scannerType?: DashboardScannerFilter;
+  symbol?: string;
+  cycleFilter?: DashboardCycleFilter;
+}): Promise<SignalDashboardPayload> {
+  const scannerType = options.scannerType ?? 'ALL';
+  const symbolFilter = options.symbol?.trim().toUpperCase() || '';
+  const cycleFilter = options.cycleFilter ?? 'ALL';
+  const schema = await detectCycleSchema();
+
+  const shared = await getSharedDashboardSections(scannerType, cycleFilter, symbolFilter, schema);
+
+  // Section C: Active Trades (Real Binance Demo Executions, per-user and fresh)
+  const execParams: unknown[] = [];
+  const execClauses: string[] = [
+    `te.environment = 'DEMO'`,
+    `te.execution_status IN ('EXECUTING', 'ENTRY_FILLED', 'PROTECTED', 'PROTECTION_FAILED')`,
+    `te.closed_at IS NULL`,
+  ];
+  if (!options.isAdmin) {
+    execParams.push(options.userId);
+    execClauses.push(`te.user_id = $${execParams.length}`);
+  }
+  if (scannerType === 'STANDARD') {
+    execClauses.push(`te.strategy = 'STANDARD'`);
+  } else if (scannerType === 'HIGH_RISK') {
+    execClauses.push(`te.strategy = 'HIGH_RISK_SCALPING'`);
+  }
+  if (symbolFilter) {
+    execParams.push(`%${symbolFilter}%`);
+    execClauses.push(`te.symbol ILIKE $${execParams.length}`);
+  }
+  const tradesRes = await query<{
+    id: string;
+    signal_id: string | null;
+    user_id: number;
+    email: string | null;
+    exchange: string;
+    strategy: string;
+    symbol: string;
+    side: 'LONG' | 'SHORT';
+    execution_status: string;
+    protection_status: string;
+    entry_price: string;
+    actual_fill_price: string | null;
+    quantity: string;
+    leverage: number;
+    stop_loss: string;
+    take_profit: string;
+    tp1_price: string | null;
+    tp2_price: string | null;
+    tp3_price: string | null;
+    tp1_reached_at: string | null;
+    tp2_reached_at: string | null;
+    tp3_reached_at: string | null;
+    sl_order_id: string | null;
+    tp_order_id: string | null;
+    trailing_order_id: string | null;
+    binance_order_id: string | null;
+    realized_pnl: string | null;
+    net_realized_pnl: string | null;
+    created_at: string;
+  }>(
+    `SELECT te.id::TEXT AS id, te.signal_id::TEXT AS signal_id, te.user_id, u.email,
+            te.exchange, te.strategy, te.symbol, te.side, te.execution_status,
+            te.protection_status, te.entry_price::TEXT, te.actual_fill_price::TEXT,
+            te.quantity::TEXT, te.leverage, te.stop_loss::TEXT, te.take_profit::TEXT,
+            te.tp1_price::TEXT, te.tp2_price::TEXT, te.tp3_price::TEXT,
+            te.tp1_reached_at::TEXT, te.tp2_reached_at::TEXT, te.tp3_reached_at::TEXT,
+            te.sl_order_id, te.tp_order_id, te.trailing_order_id, te.binance_order_id,
+            te.realized_pnl::TEXT, te.net_realized_pnl::TEXT, te.created_at::TEXT
+       FROM public.trade_executions te
+       LEFT JOIN public.users u ON u.id = te.user_id
+      WHERE ${execClauses.join(' AND ')}
+      ORDER BY te.created_at DESC
+      LIMIT 40`,
+    execParams,
+  );
+
+  const activeTrades: ActiveTradeItem[] = tradesRes.rows.map((row) => ({
+    id: row.id,
+    signalId: row.signal_id,
+    userId: row.user_id,
+    userEmail: row.email,
+    exchange: row.exchange,
+    strategy: row.strategy,
+    symbol: row.symbol,
+    side: row.side,
+    executionStatus: row.execution_status,
+    protectionStatus: row.protection_status,
+    entryPrice: Number(row.entry_price),
+    actualFillPrice: toNum(row.actual_fill_price),
+    quantity: Number(row.quantity),
+    leverage: Number(row.leverage),
+    stopLoss: Number(row.stop_loss),
+    takeProfit: Number(row.take_profit),
+    tp1Price: toNum(row.tp1_price),
+    tp2Price: toNum(row.tp2_price),
+    tp3Price: toNum(row.tp3_price),
+    tp1ReachedAt: row.tp1_reached_at,
+    tp2ReachedAt: row.tp2_reached_at,
+    tp3ReachedAt: row.tp3_reached_at,
+    slOrderId: row.sl_order_id,
+    tpOrderId: row.tp_order_id,
+    trailingOrderId: row.trailing_order_id,
+    binanceOrderId: row.binance_order_id,
+    realizedPnl: toNum(row.realized_pnl),
+    netRealizedPnl: toNum(row.net_realized_pnl),
+    createdAt: row.created_at,
+    cycleKey: shared.cycleInfo.currentCycleKey,
+  }));
+
+  return {
+    serverNow: new Date().toISOString(),
+    cycleInfo: shared.cycleInfo,
+    finalSignals: shared.finalSignals,
+    awaitingReview: shared.awaitingReview,
+    activeTrades,
+    signalHistory: shared.signalHistory,
   };
 }
