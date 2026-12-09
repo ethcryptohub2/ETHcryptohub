@@ -879,8 +879,12 @@ test('customer & admin: Customer Support widget, attachments, escalation, Admin 
       await page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
 
       const fab = page.getByTestId('support-fab');
-      await expect(fab).toBeVisible({ timeout: 20_000 });
-      await fab.click();
+      const popupEarly = page.getByTestId('support-popup');
+      await expect(fab.or(popupEarly)).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId('support-welcome-banner').or(fab)).toBeVisible({ timeout: 8_000 });
+      if (await fab.isVisible()) {
+        await fab.click();
+      }
 
       const popup = page.getByTestId('support-popup');
       await expect(popup).toBeVisible();
@@ -928,6 +932,7 @@ test('customer & admin: Customer Support widget, attachments, escalation, Admin 
       // Admin Support Inbox verification & reply
       await adminPage.goto(`${origin}/admin/support`, { waitUntil: 'domcontentloaded' });
       await expect(adminPage.getByRole('heading', { name: 'Admin Support Inbox' })).toBeVisible({ timeout: 20_000 });
+      await expect(adminPage.getByTestId('support-admin-alarm-active').or(adminPage.getByText(/unread conversation/i))).toBeVisible({ timeout: 20_000 });
       await expect(adminPage.getByText('Mera scanner status check karna hai bhai').first()).toBeVisible({ timeout: 20_000 });
 
       const adminReply = `Admin checked your ticket ${Date.now()}.`;

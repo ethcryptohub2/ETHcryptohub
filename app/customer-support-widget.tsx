@@ -31,7 +31,10 @@ type SupportStateResponse = {
   authenticated?: boolean;
   enabled?: boolean;
   welcomeMessage?: string;
+  customerName?: string;
+  customerUserId?: number;
   unreadCount?: number;
+  unreadForAdmin?: number;
   conversation?: {
     id: string;
     status: 'OPEN' | 'ESCALATED' | 'RESOLVED' | 'CLOSED';
@@ -41,12 +44,53 @@ type SupportStateResponse = {
   attachments?: SupportAttachment[];
 };
 
+const CATEGORIES = [
+  { id: 'trading', label: 'Trading', prompt: 'I have a question about trading (advisory only — do not place orders): ' },
+  { id: 'signals', label: 'Signals', prompt: 'I have a question about scanner signals: ' },
+  { id: 'account', label: 'Account', prompt: 'I need help with my account: ' },
+  { id: 'membership', label: 'Membership', prompt: 'I have a membership / billing question: ' },
+  { id: 'technical', label: 'Technical Support', prompt: 'I am seeing a technical issue: ' },
+  { id: 'human', label: 'Human Support', prompt: '' },
+] as const;
+
+const VIEW_KEY = 'smartexit-cs-view';
+const WELCOME_KEY = 'smartexit-cs-welcome-user';
+const SOUND_KEY = 'smartexit-cs-customer-sound';
+
 async function fetchCsrfToken(): Promise<string> {
   const res = await fetch('/api/csrf', { cache: 'no-store' });
   const body = (await res.json()) as { data?: { csrfToken?: string }; csrfToken?: string };
   const token = body?.data?.csrfToken ?? body?.csrfToken;
   if (!res.ok || !token) throw new Error('Secure session unavailable.');
   return token;
+}
+
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function playCustomerChime() {
+  try {
+    if (localStorage.getItem(SOUND_KEY) === 'off') return;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 660;
+    gain.gain.value = 0.05;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.frequency.exponentialRampToValueAtTime(990, ctx.currentTime + 0.12);
+    osc.stop(ctx.currentTime + 0.22);
+    osc.onended = () => void ctx.close();
+  } catch {
+    // ignore
+  }
 }
 
 export function CustomerSupportWidget() {
@@ -61,17 +105,37 @@ export function CustomerSupportWidget() {
   const [ticketStatus, setTicketStatus] = useState<'OPEN' | 'ESCALATED' | 'RESOLVED' | 'CLOSED'>('OPEN');
   const [language, setLanguage] = useState<'auto' | 'en' | 'hi' | 'hinglish'>('auto');
   const [unreadCount, setUnreadCount] = useState(0);
+  const [unreadForAdmin, setUnreadForAdmin] = useState(0);
   const [welcomeMessage, setWelcomeMessage] = useState('Hi! Ask SmartExit Support in English, Hindi, or Hinglish.');
+  const [customerName, setCustomerName] = useState('Customer');
   const [draft, setDraft] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [adminToast, setAdminToast] = useState<string | null>(null);
+  const [soundOn, setSoundOn] = useState(true);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [showWelcomeBanner, setShowWelcomeBanner] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevUnreadRef = useRef(0);
+  const lastReplyIdRef = useRef<string | null>(null);
+  const viewModeRef = useRef(viewMode);
+
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+  }, [viewMode]);
+
+  useEffect(() => {
+    try {
+      setSoundOn(localStorage.getItem(SOUND_KEY) !== 'off');
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const loadSupport = useCallback(async (markRead = false) => {
     try {
@@ -89,20 +153,34 @@ export function CustomerSupportWidget() {
       }
       setEnabled(true);
       if (data.welcomeMessage) setWelcomeMessage(data.welcomeMessage);
+      if (data.customerName) setCustomerName(data.customerName);
       if (data.conversation?.status) setTicketStatus(data.conversation.status);
       if (data.conversation?.language) setLanguage(data.conversation.language);
-      setMessages(data.messages ?? []);
+      const nextMessages = data.messages ?? [];
+      setMessages(nextMessages);
       setAttachments(data.attachments ?? []);
+      setUnreadForAdmin(Number(data.unreadForAdmin ?? 0));
       const nextUnread = Number(data.unreadCount ?? 0);
-      if (nextUnread > prevUnreadRef.current && viewMode !== 'open') {
-        setAdminToast('Support Admin replied to your ticket.');
+      const latestInbound = [...nextMessages].reverse().find((m) => m.sender_role === 'AI' || m.sender_role === 'ADMIN');
+      if (
+        latestInbound &&
+        latestInbound.id !== lastReplyIdRef.current &&
+        lastReplyIdRef.current !== null &&
+        viewModeRef.current !== 'open'
+      ) {
+        playCustomerChime();
+        setAdminToast(latestInbound.sender_role === 'ADMIN' ? 'Support Admin replied to your ticket.' : 'AI Support replied.');
+      }
+      if (latestInbound) lastReplyIdRef.current = latestInbound.id;
+      if (nextUnread > prevUnreadRef.current && viewModeRef.current !== 'open') {
+        setAdminToast((prev) => prev ?? 'You have a new support reply.');
       }
       prevUnreadRef.current = nextUnread;
       setUnreadCount(nextUnread);
     } catch {
       setReady(true);
     }
-  }, [viewMode]);
+  }, []);
 
   useEffect(() => {
     if (isHiddenRoute) return;
@@ -110,8 +188,8 @@ export function CustomerSupportWidget() {
       void loadSupport(viewMode === 'open');
     }, 0);
     const timer = setInterval(() => {
-      void loadSupport(viewMode === 'open');
-    }, 15_000);
+      void loadSupport(viewModeRef.current === 'open');
+    }, 4000);
     return () => {
       clearTimeout(initial);
       clearInterval(timer);
@@ -119,15 +197,47 @@ export function CustomerSupportWidget() {
   }, [isHiddenRoute, loadSupport, viewMode]);
 
   useEffect(() => {
+    if (isHiddenRoute || !ready || !enabled) return;
+    try {
+      const storedView = sessionStorage.getItem(VIEW_KEY);
+      if (storedView === 'minimized' || storedView === 'closed' || storedView === 'open') {
+        setViewMode(storedView);
+        return;
+      }
+      const welcomeFor = sessionStorage.getItem(WELCOME_KEY);
+      const identity = String(customerName);
+      if (welcomeFor === identity) return;
+      const timer = setTimeout(() => {
+        persistView('open');
+        setShowWelcomeBanner(true);
+        sessionStorage.setItem(WELCOME_KEY, identity);
+        void loadSupport(true);
+      }, 2500);
+      return () => clearTimeout(timer);
+    } catch {
+      // ignore
+    }
+  }, [isHiddenRoute, ready, enabled, customerName, loadSupport]);
+
+  useEffect(() => {
     if (viewMode === 'open') {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages.length, viewMode]);
+  }, [messages.length, viewMode, sending]);
 
   if (isHiddenRoute || !ready || !enabled) return null;
 
+  const persistView = (mode: typeof viewMode) => {
+    setViewMode(mode);
+    try {
+      sessionStorage.setItem(VIEW_KEY, mode);
+    } catch {
+      // ignore
+    }
+  };
+
   const openChat = () => {
-    setViewMode('open');
+    persistView('open');
     setAdminToast(null);
     void loadSupport(true);
   };
@@ -234,6 +344,13 @@ export function CustomerSupportWidget() {
     }
   };
 
+  const lastUserMessage = [...messages].reverse().find((m) => m.sender_role === 'USER');
+  const deliveryLabel = lastUserMessage
+    ? unreadForAdmin > 0
+      ? 'Sent'
+      : 'Read'
+    : null;
+
   return (
     <div
       data-testid="customer-support-widget"
@@ -251,7 +368,7 @@ export function CustomerSupportWidget() {
           style={{
             marginBottom: 8,
             padding: '10px 14px',
-            borderRadius: 10,
+            borderRadius: 12,
             background: '#0f172a',
             color: '#f8fafc',
             border: '1px solid #38bdf8',
@@ -295,9 +412,9 @@ export function CustomerSupportWidget() {
             padding: '12px 18px',
             borderRadius: 999,
             border: '1px solid rgba(56, 189, 248, 0.45)',
-            background: '#0f172a',
+            background: 'linear-gradient(135deg, #0f172a 0%, #0369a1 100%)',
             color: '#f8fafc',
-            fontWeight: 600,
+            fontWeight: 700,
             fontSize: 14,
             cursor: 'pointer',
             boxShadow: '0 10px 28px rgba(15, 23, 42, 0.35)',
@@ -330,14 +447,19 @@ export function CustomerSupportWidget() {
             alignItems: 'center',
             gap: 10,
             padding: '10px 14px',
-            borderRadius: 12,
-            background: '#0f172a',
+            borderRadius: 14,
+            background: 'linear-gradient(135deg, #0f172a 0%, #0369a1 100%)',
             color: '#f8fafc',
             border: '1px solid #334155',
             boxShadow: '0 10px 28px rgba(15, 23, 42, 0.35)',
           }}
         >
-          <span style={{ fontSize: 13, fontWeight: 600 }}>SmartExit Support ({ticketStatus})</span>
+          <span style={{ fontSize: 13, fontWeight: 700 }}>SmartExit Support ({ticketStatus})</span>
+          {unreadCount > 0 ? (
+            <span data-testid="support-unread-badge" style={{ background: '#ef4444', borderRadius: 999, padding: '1px 7px', fontSize: 11, fontWeight: 700 }}>
+              {unreadCount}
+            </span>
+          ) : null}
           <button
             type="button"
             aria-label="Restore Customer Support"
@@ -349,7 +471,7 @@ export function CustomerSupportWidget() {
           <button
             type="button"
             aria-label="Close Customer Support"
-            onClick={() => setViewMode('closed')}
+            onClick={() => persistView('closed')}
             style={{ background: 'transparent', color: '#cbd5e1', border: '1px solid #475569', borderRadius: 6, padding: '4px 8px', fontSize: 12, cursor: 'pointer' }}
           >
             ×
@@ -362,16 +484,17 @@ export function CustomerSupportWidget() {
           aria-label="Customer Support Chat"
           data-testid="support-popup"
           style={{
-            width: 'min(390px, calc(100vw - 24px))',
-            height: 'min(540px, calc(100vh - 96px))',
+            width: 'min(400px, calc(100vw - 24px))',
+            height: 'min(620px, calc(100vh - 88px))',
             display: 'flex',
             flexDirection: 'column',
-            borderRadius: 14,
+            borderRadius: 18,
             overflow: 'hidden',
             background: 'var(--bg-card, #ffffff)',
             color: 'var(--text-primary, #0f172a)',
             border: '1px solid var(--border-color, #cbd5e1)',
-            boxShadow: '0 18px 48px rgba(15, 23, 42, 0.32)',
+            boxShadow: '0 22px 60px rgba(15, 23, 42, 0.38)',
+            animation: 'cs-pop 180ms ease-out',
           }}
         >
           <header
@@ -380,15 +503,18 @@ export function CustomerSupportWidget() {
               alignItems: 'center',
               justifyContent: 'space-between',
               padding: '12px 14px',
-              background: '#0f172a',
+              background: 'linear-gradient(135deg, #0f172a 0%, #0369a1 100%)',
               color: '#f8fafc',
               gap: 8,
             }}
           >
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 14 }}>SmartExit Support</div>
-              <div style={{ fontSize: 11, color: '#94a3b8' }}>
-                English · हिन्दी · Hinglish · {ticketStatus}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ width: 34, height: 34, borderRadius: 10, background: '#38bdf8', color: '#0f172a', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 12 }}>SE</span>
+              <div>
+                <div style={{ fontWeight: 800, fontSize: 14 }}>ETHcryptohub Support</div>
+                <div style={{ fontSize: 11, color: '#bae6fd' }}>
+                  English · हिन्दी · Hinglish · {ticketStatus}
+                </div>
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -413,7 +539,7 @@ export function CustomerSupportWidget() {
               <button
                 type="button"
                 aria-label="Minimize Customer Support"
-                onClick={() => setViewMode('minimized')}
+                onClick={() => persistView('minimized')}
                 style={{ background: '#1e293b', color: '#e2e8f0', border: '1px solid #334155', borderRadius: 6, padding: '3px 8px', fontSize: 12, cursor: 'pointer' }}
               >
                 _
@@ -421,7 +547,7 @@ export function CustomerSupportWidget() {
               <button
                 type="button"
                 aria-label="Close Customer Support"
-                onClick={() => setViewMode('closed')}
+                onClick={() => persistView('closed')}
                 style={{ background: '#1e293b', color: '#e2e8f0', border: '1px solid #334155', borderRadius: 6, padding: '3px 8px', fontSize: 12, cursor: 'pointer' }}
               >
                 ×
@@ -440,31 +566,69 @@ export function CustomerSupportWidget() {
               background: 'var(--bg-body, #f8fafc)',
             }}
           >
-            {messages.length === 0 ? (
+            {showWelcomeBanner ? (
               <div
+                data-testid="support-welcome-banner"
                 style={{
-                  padding: 10,
-                  borderRadius: 10,
-                  background: 'var(--bg-card, #ffffff)',
-                  border: '1px solid var(--border-color, #e2e8f0)',
+                  padding: 12,
+                  borderRadius: 12,
+                  background: 'linear-gradient(135deg, #e0f2fe, #fff)',
+                  border: '1px solid #7dd3fc',
                   fontSize: 13,
                 }}
               >
+                <strong>Welcome to ETHcryptohub 👋</strong>
+                <div style={{ marginTop: 4 }}>
+                  Hi {customerName}, I am SmartExit Support. How can I help with Trading, Signals, Account, Membership, or Technical issues?
+                </div>
+              </div>
+            ) : null}
+
+            {messages.length === 0 && !showWelcomeBanner ? (
+              <div style={{ padding: 10, borderRadius: 10, background: 'var(--bg-card, #ffffff)', border: '1px solid var(--border-color, #e2e8f0)', fontSize: 13 }}>
                 {welcomeMessage}
               </div>
             ) : null}
 
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => {
+                    if (cat.id === 'human') {
+                      void sendMessage(true);
+                      return;
+                    }
+                    setDraft(cat.prompt);
+                  }}
+                  style={{
+                    fontSize: 11,
+                    padding: '4px 8px',
+                    borderRadius: 999,
+                    border: '1px solid var(--border-color, #cbd5e1)',
+                    background: 'var(--bg-card, #fff)',
+                    cursor: 'pointer',
+                    color: 'inherit',
+                  }}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
             {messages.map((msg) => {
               const isUser = msg.sender_role === 'USER';
               const msgAttachments = attachments.filter((a) => a.message_id === msg.id);
+              const avatar = isUser ? 'You' : msg.sender_role === 'ADMIN' ? 'AD' : msg.sender_role === 'SYSTEM' ? 'SE' : 'AI';
               return (
                 <div
                   key={msg.id}
                   style={{
                     alignSelf: isUser ? 'flex-end' : 'flex-start',
-                    maxWidth: '85%',
+                    maxWidth: '88%',
                     padding: '9px 12px',
-                    borderRadius: 10,
+                    borderRadius: 14,
                     background: isUser
                       ? '#0284c7'
                       : msg.sender_role === 'ADMIN'
@@ -480,24 +644,22 @@ export function CustomerSupportWidget() {
                     lineHeight: 1.45,
                   }}
                 >
-                  <div style={{ fontSize: 10, opacity: 0.8, marginBottom: 3, fontWeight: 600 }}>
-                    {msg.sender_role === 'USER'
-                      ? 'You'
-                      : msg.sender_role === 'ADMIN'
-                        ? 'Support Admin'
-                        : msg.sender_role === 'SYSTEM'
-                          ? 'Ticket Update'
-                          : 'AI Support'}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 10, opacity: 0.85, marginBottom: 3, fontWeight: 700 }}>
+                    <span>{isUser ? 'You' : msg.sender_role === 'ADMIN' ? 'Support Admin' : msg.sender_role === 'SYSTEM' ? 'Ticket Update' : 'AI Support'} · {avatar}</span>
+                    <span>{formatTime(msg.created_at)}</span>
                   </div>
                   <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{msg.content}</div>
                   {msgAttachments.length > 0 ? (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                       {msgAttachments.map((att) => (
-                        <a
+                        <button
                           key={att.id}
-                          href={`/api/support/attachments/${att.id}`}
-                          target="_blank"
-                          rel="noreferrer"
+                          type="button"
+                          onClick={() => {
+                            setZoom(1);
+                            setLightbox({ src: `/api/support/attachments/${att.id}`, alt: att.file_name });
+                          }}
+                          style={{ padding: 0, border: 'none', background: 'transparent', cursor: 'zoom-in' }}
                         >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img
@@ -505,13 +667,21 @@ export function CustomerSupportWidget() {
                             alt={att.file_name}
                             style={{ width: 96, height: 72, objectFit: 'cover', borderRadius: 6, border: '1px solid rgba(255,255,255,0.35)' }}
                           />
-                        </a>
+                        </button>
                       ))}
                     </div>
+                  ) : null}
+                  {isUser && msg.id === lastUserMessage?.id && deliveryLabel ? (
+                    <div style={{ fontSize: 10, opacity: 0.8, marginTop: 4, textAlign: 'right' }}>{deliveryLabel}</div>
                   ) : null}
                 </div>
               );
             })}
+            {sending ? (
+              <div data-testid="support-typing" style={{ fontSize: 12, color: '#64748b', fontStyle: 'italic' }}>
+                AI Support is typing…
+              </div>
+            ) : null}
             <div ref={messagesEndRef} />
           </div>
 
@@ -538,7 +708,7 @@ export function CustomerSupportWidget() {
                   <img
                     src={att.previewUrl}
                     alt={att.fileName}
-                    style={{ width: 52, height: 52, objectFit: 'cover', borderRadius: 6, border: '1px solid #94a3b8' }}
+                    style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8, border: '1px solid #94a3b8' }}
                   />
                   <button
                     type="button"
@@ -566,7 +736,7 @@ export function CustomerSupportWidget() {
           ) : null}
 
           <footer style={{ padding: 10, borderTop: '1px solid var(--border-color, #e2e8f0)', background: 'var(--bg-card, #ffffff)', display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -580,6 +750,21 @@ export function CustomerSupportWidget() {
                 style={{ fontSize: 11, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--border-color, #cbd5e1)', background: 'transparent', color: 'inherit', cursor: 'pointer' }}
               >
                 Attach Screenshot
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !soundOn;
+                  setSoundOn(next);
+                  try {
+                    localStorage.setItem(SOUND_KEY, next ? 'on' : 'off');
+                  } catch {
+                    // ignore
+                  }
+                }}
+                style={{ fontSize: 11, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--border-color, #cbd5e1)', background: 'transparent', color: 'inherit', cursor: 'pointer' }}
+              >
+                Reply sound: {soundOn ? 'ON' : 'OFF'}
               </button>
               <button
                 type="button"
@@ -623,7 +808,7 @@ export function CustomerSupportWidget() {
                   border: 'none',
                   background: '#0ea5e9',
                   color: '#fff',
-                  fontWeight: 600,
+                  fontWeight: 700,
                   fontSize: 13,
                   cursor: 'pointer',
                 }}
@@ -633,6 +818,37 @@ export function CustomerSupportWidget() {
             </div>
           </footer>
         </section>
+      ) : null}
+
+      {lightbox ? (
+        <div
+          role="dialog"
+          aria-label="Attachment preview"
+          onClick={() => setLightbox(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15,23,42,0.84)',
+            zIndex: 1200,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <div onClick={(e) => e.stopPropagation()} style={{ position: 'relative' }}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={lightbox.src}
+              alt={lightbox.alt}
+              style={{ maxWidth: '92vw', maxHeight: '82vh', transform: `scale(${zoom})`, transformOrigin: 'center', borderRadius: 8 }}
+            />
+            <div style={{ position: 'absolute', top: -36, right: 0, display: 'flex', gap: 6 }}>
+              <button type="button" onClick={() => setZoom((z) => Math.min(3, z + 0.25))} style={{ padding: '4px 8px', borderRadius: 6, cursor: 'pointer' }}>Zoom +</button>
+              <button type="button" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} style={{ padding: '4px 8px', borderRadius: 6, cursor: 'pointer' }}>Zoom −</button>
+              <button type="button" onClick={() => setLightbox(null)} style={{ padding: '4px 8px', borderRadius: 6, cursor: 'pointer' }}>Close</button>
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   );

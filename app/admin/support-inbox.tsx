@@ -91,7 +91,13 @@ export function AdminSupportInbox() {
     const timer = setTimeout(() => {
       void loadInbox();
     }, 0);
-    return () => clearTimeout(timer);
+    const poll = setInterval(() => {
+      void loadInbox();
+    }, 3000);
+    return () => {
+      clearTimeout(timer);
+      clearInterval(poll);
+    };
   }, [loadInbox]);
 
   useEffect(() => {

@@ -145,6 +145,7 @@ export async function POST(request: NextRequest) {
         language,
         history: historyRes.rows.reverse(),
         attachments: linkedAttachments,
+        user,
       });
 
       const insertedAi = await query<SupportMessageRow>(

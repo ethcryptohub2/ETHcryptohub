@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { query } from '../db';
-import { createDatabaseBackedAdvisoryRuntime } from '../ai/database-runtime';
-import type { Provider } from '../ai/gateway';
 import { decryptApiKey } from '../ai/key-encryption';
 import { buildRuntimeProvider, type RuntimeProviderRow } from '../ai/provider-runtime-factory';
+import type { Provider } from '../ai/gateway';
 import type { SupportLanguage } from './db';
+import type { User } from '../auth';
+import { loadSupportCustomerFacts } from './customer-context';
 
 export type SupportAiReply = {
   content: string;
@@ -15,14 +16,15 @@ export type SupportAiReply = {
 };
 
 const SUPPORT_SYSTEM_PROMPT = [
-  'You are SmartExit Customer Support (ETHcryptohub).',
-  'Supported languages: English, Hindi (Devanagari), and Hinglish (Romanized Hindi+English).',
-  'Always reply in the exact language/style the user wrote in (English -> English, Hindi -> Hindi, Hinglish -> Hinglish).',
+  'You are SmartExit Customer Support for ETHcryptohub.',
+  'Reply in the user language: English, Hindi (Devanagari), or Hinglish (Romanized Hindi+English).',
+  'Keep 2-4 helpful sentences. Be a professional fintech support agent.',
   'Rules:',
-  '1. Advisory & support ONLY. You NEVER have permission or tools to place, cancel, or modify exchange orders or trades.',
-  '2. Never invent prices, balances, API keys, or promise profits. Never reveal credentials or internal secrets.',
-  '3. Keep answers concise (2-4 sentences), clear, and helpful.',
-  '4. If the user asks for account-specific billing, trade reconciliation, or a human agent, tell them they can click "Escalate to Human" to notify an Admin.',
+  '1. Advisory and product help ONLY. You have no tools to place, cancel, or modify exchange orders or trades. Never say you executed a trade.',
+  '2. Never invent prices, balances, fills, API keys, or profit promises. Never reveal secrets.',
+  '3. You may use only the Authorized account facts block. If a fact is missing, say so and offer Escalate to Human.',
+  '4. Screenshots: if no vision is authorized, say the image is saved for human Admin review and do not guess what it shows.',
+  '5. For billing disputes, Demo reconciliation, or account-specific money questions, ask the user to Escalate to Human.',
 ].join('\n');
 
 function resolveLanguageHint(language: SupportLanguage, userMessage: string): string {
@@ -50,11 +52,21 @@ function fallbackLocalizedReply(language: SupportLanguage, userMessage: string, 
   return `Thanks for reaching out to SmartExit Support.${attachNoteEn} Automated AI support is temporarily unavailable; please click "Escalate to Human" so an Admin can reply directly.`;
 }
 
+function stripModelNoise(raw: string): string {
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^\s*```(?:text|markdown)?\s*/i, '')
+    .replace(/\s*```\s*$/i, '')
+    .trim()
+    .slice(0, 2000);
+}
+
 async function hasAuthorizedFreeVisionProvider(): Promise<boolean> {
   const res = await query<{ id: number }>(
     `SELECT id FROM public.ai_provider_configs
       WHERE enabled = TRUE
         AND is_free_tier = TRUE
+        AND free_eligibility_verified = TRUE
         AND (
           LOWER(model_name) LIKE '%vision%'
           OR LOWER(model_name) LIKE '%-vl%'
@@ -67,34 +79,58 @@ async function hasAuthorizedFreeVisionProvider(): Promise<boolean> {
   return res.rows.length > 0;
 }
 
+async function supervisorAllowsFreeSupport(): Promise<boolean> {
+  if (process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED !== 'true') return false;
+  if (process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED !== 'true') return false;
+  if (process.env.SMARTEXIT_AI_PAID_CALLS_AUTHORIZED === 'true') {
+    // Paid remains disabled for support even if the env is mis-set.
+  }
+  const row = await query<{ emergency_stop: boolean; external_calls_enabled: boolean }>(
+    `SELECT emergency_stop, external_calls_enabled
+       FROM public.ai_supervisor_settings WHERE singleton_id = TRUE LIMIT 1`,
+  ).catch(() => ({ rows: [] as Array<{ emergency_stop: boolean; external_calls_enabled: boolean }> }));
+  const settings = row.rows[0];
+  if (!settings) return process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true';
+  return !settings.emergency_stop && settings.external_calls_enabled;
+}
+
+function extractText(result: unknown): string | null {
+  if (typeof result === 'string' && result.trim()) return stripModelNoise(result);
+  return null;
+}
+
 export async function generateSupportAiReply(input: {
   conversationId: string;
   userMessage: string;
   language: SupportLanguage;
   history: Array<{ sender_role: string; content: string }>;
   attachments: Array<{ id: string; file_name: string; mime_type: string; size_bytes: number }>;
+  user: User;
 }): Promise<SupportAiReply> {
   const hasAttachments = input.attachments.length > 0;
   const visionAuthorized = hasAttachments ? await hasAuthorizedFreeVisionProvider() : false;
   const langHint = resolveLanguageHint(input.language, input.userMessage);
+  const customerFacts = await loadSupportCustomerFacts(input.user);
   const attachmentContext = hasAttachments
     ? visionAuthorized
-      ? `User attached ${input.attachments.length} image(s): ${input.attachments.map((a) => `${a.file_name} (${a.mime_type})`).join(', ')}. Note: only text metadata is forwarded here; acknowledge the attachment honestly without inventing image details.`
-      : `User attached ${input.attachments.length} image(s) (${input.attachments.map((a) => a.file_name).join(', ')}). No vision-capable free AI provider is enabled, so do NOT guess or fabricate what is inside the image—explicitly confirm the screenshot is saved securely for human Admin review.`
+      ? `User attached ${input.attachments.length} image(s): ${input.attachments.map((a) => `${a.file_name} (${a.mime_type})`).join(', ')}. Only text metadata is available; do not invent image contents.`
+      : `User attached ${input.attachments.length} image(s) (${input.attachments.map((a) => a.file_name).join(', ')}). No vision-capable free AI provider is enabled. Confirm the screenshot is saved for human Admin review. Do not guess the image.`
     : '';
 
-  const recentHistory = input.history.slice(-6).map((m) => ({
-    role: (m.sender_role === 'USER' ? 'user' : 'assistant') as 'user' | 'assistant',
-    content: m.content.slice(0, 1200),
-  }));
+  const recentHistory = input.history.slice(-6).map((m) => (
+    `${m.sender_role}: ${m.content.slice(0, 800)}`
+  )).join('\n');
 
   const promptContent = [
+    SUPPORT_SYSTEM_PROMPT,
     langHint,
+    'Authorized account facts:',
+    customerFacts,
     attachmentContext,
+    recentHistory ? `Recent thread:\n${recentHistory}` : '',
     `User message: ${input.userMessage}`,
   ].filter(Boolean).join('\n\n');
 
-  // 1. Try SmartExit AI Hub (`customer-support` agent) when configured & free-tier authorized
   const hubUrl = (
     process.env.SMARTEXIT_AI_HUB_URL?.trim() ||
     process.env.AI_GATEWAY_URL?.trim() ||
@@ -105,9 +141,9 @@ export async function generateSupportAiReply(input: {
     process.env.AI_GATEWAY_API_KEY?.trim() ||
     '';
 
-  if (hubKey) {
+  if (hubKey && await supervisorAllowsFreeSupport()) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15_000);
+    const timer = setTimeout(() => controller.abort(), 12_000);
     try {
       const res = await fetch(`${hubUrl}/api/v1/agents/run`, {
         method: 'POST',
@@ -118,24 +154,18 @@ export async function generateSupportAiReply(input: {
         },
         body: JSON.stringify({
           agent: 'customer-support',
-          messages: [
-            ...recentHistory,
-            { role: 'user', content: promptContent },
-          ],
-          max_tokens: 450,
+          messages: [{ role: 'user', content: promptContent }],
+          max_tokens: 256,
         }),
         signal: controller.signal,
         cache: 'no-store',
       });
       if (res.ok) {
-        const json = (await res.json()) as {
-          output?: string;
-          provider?: string;
-          model?: string;
-        };
-        if (typeof json.output === 'string' && json.output.trim()) {
+        const json = (await res.json()) as { output?: string; provider?: string; model?: string };
+        const text = extractText(json.output ?? '');
+        if (text) {
           return {
-            content: json.output.trim().slice(0, 2000),
+            content: text,
             provider: json.provider || 'SMARTEXIT_AI_HUB',
             model: json.model || 'customer-support',
             visionUsed: false,
@@ -144,65 +174,73 @@ export async function generateSupportAiReply(input: {
         }
       }
     } catch {
-      // Fall through to free local gateway runtime
+      // Continue to Groq/free providers
     } finally {
       clearTimeout(timer);
     }
   }
 
-  // 2. Fallback to database-backed free-tier-only AI runtime (no paid calls)
-  try {
-    const providerRowsRes = await query<RuntimeProviderRow & { api_key_encrypted?: string }>(
-      `SELECT id, provider_type, api_base_url, api_key_encrypted, model_name, api_version,
-              enabled, priority, timeout_ms, cooldown_ms, failures_before_open,
-              daily_request_limit, daily_token_limit, is_free_tier,
-              free_eligibility_verified, monthly_cost_limit_usd, max_output_tokens
-         FROM public.ai_provider_configs
-        WHERE enabled = TRUE AND is_free_tier = TRUE
-        ORDER BY priority ASC, id ASC
-        LIMIT 6`,
-    );
-    const providers: Provider[] = [];
-    for (const row of providerRowsRes.rows) {
-      try {
-        const apiKey = row.api_key_encrypted ? decryptApiKey(row.api_key_encrypted) : '';
-        const built = buildRuntimeProvider(row, apiKey, '0.0000', {
-          enabled: () => process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true',
-          allowPaid: false,
-          freeUseAuthorized: process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true',
-          maxOutputTokens: 450,
-          timeoutMs: 15_000,
-        });
-        if (built) providers.push(built);
-      } catch {
-        // Skip invalid or un-decryptable provider cleanly
-      }
-    }
-    if (providers.length > 0) {
-      const runtime = createDatabaseBackedAdvisoryRuntime(providers, {
-        agentRole: 'CUSTOMER_SUPPORT',
-        executionMode: 'AUTOMATIC_FAILOVER',
-        dailySpendLimitUsd: '0.0000',
-      });
-      const result = await runtime.analyze(
-        `${SUPPORT_SYSTEM_PROMPT}\n\n${promptContent}`,
-        (raw) => {
-          if (typeof raw !== 'string' || !raw.trim()) throw new Error('Empty support reply');
-          return raw.trim().slice(0, 2000);
-        },
+  if (await supervisorAllowsFreeSupport()) {
+    try {
+      const providerRowsRes = await query<RuntimeProviderRow & { api_key_encrypted?: string }>(
+        `SELECT id, provider_type, api_base_url, api_key_encrypted, model_name, api_version,
+                enabled, priority, timeout_ms, cooldown_ms, failures_before_open,
+                daily_request_limit, daily_token_limit, is_free_tier,
+                free_eligibility_verified, monthly_cost_limit_usd, max_output_tokens
+           FROM public.ai_provider_configs
+          WHERE enabled = TRUE AND is_free_tier = TRUE AND free_eligibility_verified = TRUE
+            AND provider_type <> 'OPENROUTER'
+          ORDER BY priority ASC, id ASC
+          LIMIT 4`,
       );
-      if (result.status === 'OK') {
-        return {
-          content: result.value,
-          provider: result.provider,
-          model: result.model,
-          visionUsed: false,
-          usedHub: false,
-        };
+      const providers: Provider[] = [];
+      for (const row of providerRowsRes.rows) {
+        try {
+          const apiKey = row.api_key_encrypted ? decryptApiKey(row.api_key_encrypted) : '';
+          if (!apiKey) continue;
+          const built = buildRuntimeProvider(row, apiKey, '0.0000', {
+            enabled: () => process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true',
+            allowPaid: false,
+            freeUseAuthorized: process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true',
+            maxOutputTokens: Math.min(256, row.max_output_tokens || 256),
+            timeoutMs: Math.min(12_000, row.timeout_ms || 10_000),
+          });
+          if (built) providers.push(built);
+        } catch {
+          // skip
+        }
       }
+
+      for (const provider of providers) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), provider.timeoutMs);
+        try {
+          const raw = await provider.request(promptContent, provider.model, controller.signal);
+          const text = extractText(raw);
+          if (text) {
+            return {
+              content: text,
+              provider: provider.id,
+              model: provider.model,
+              visionUsed: false,
+              usedHub: false,
+            };
+          }
+        } catch (error) {
+          console.warn(
+            '[support-ai] free provider failed',
+            provider.id,
+            error instanceof Error ? error.message.slice(0, 80) : 'error',
+          );
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    } catch (error) {
+      console.warn('[support-ai] free runtime unavailable', error instanceof Error ? error.message.slice(0, 80) : 'error');
     }
-  } catch {
-    // Fall through to safe localized fallback
+  } else {
+    console.warn('[support-ai] free inference gated (external calls, free-use auth, or emergency stop)');
   }
 
   return {
