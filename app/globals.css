@@ -1368,7 +1368,7 @@ html[data-theme='dark'] .scanner-target-card.is-active > strong {
 
   .panel-navigation-backdrop {
     position: fixed;
-    z-index: 29;
+    z-index: 28;
     inset: 0;
     width: 100%;
     height: 100%;
@@ -1379,6 +1379,8 @@ html[data-theme='dark'] .scanner-target-card.is-active > strong {
 
   .panel-menu-toggle {
     display: inline-flex;
+    position: relative;
+    z-index: 31;
   }
 
   .panel-mobile-toggle {

@@ -196,6 +196,10 @@ function SinglePopup({
             fontSize: 18,
             lineHeight: 1,
             flexShrink: 0,
+            position: 'relative',
+            zIndex: 2,
+            minWidth: 32,
+            minHeight: 32,
           }}
         >×</button>
       </div>

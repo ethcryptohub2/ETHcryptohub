@@ -368,6 +368,31 @@ test('admin: explicit Render Demo reconciliation acceptance', async ({ page }) =
   });
 });
 
+test('admin: Staging authenticated AI agent response', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
+  test.setTimeout(90_000);
+  await withSignedInPage(page, 'admin', async (origin) => {
+    const registry = await page.request.get(`${origin}/api/admin/ai-agents`);
+    expect(registry.ok()).toBe(true);
+    const registryBody = await registry.json();
+    const agentId = Number(registryBody.agents?.[0]?.id);
+    expect(Number.isInteger(agentId) && agentId > 0).toBe(true);
+    const csrf = await page.request.get(`${origin}/api/csrf`);
+    expect(csrf.ok()).toBe(true);
+    const token = (await csrf.json()).data?.csrfToken;
+    expect(typeof token === 'string').toBe(true);
+    const run = await page.request.post(`${origin}/api/admin/ai-agents/run`, {
+      headers: { Origin: origin, 'X-CSRF-Token': token },
+      data: { mode: 'SINGLE', agentId, forceRun: false, limit: 1 },
+      timeout: 75_000,
+    });
+    const body = await run.json();
+    console.log('Staging AI agent run', JSON.stringify({ status: run.status(), result: body }));
+    expect([200, 202, 204].includes(run.status())).toBe(true);
+    expect(body.executed?.some((item: { status: string }) => item.status === 'SUCCESS')).toBe(true);
+  });
+});
+
 test('admin: Staging advisory and operational readback', async ({ page }) => {
   test.skip(process.env.SMARTEXIT_TEST_BASE_URL !== 'https://smartexit-staging.onrender.com');
   test.setTimeout(90_000);
