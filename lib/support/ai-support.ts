@@ -190,8 +190,8 @@ export async function generateSupportAiReply(input: {
            FROM public.ai_provider_configs
           WHERE enabled = TRUE AND is_free_tier = TRUE AND free_eligibility_verified = TRUE
             AND provider_type <> 'OPENROUTER'
-          ORDER BY priority ASC, id ASC
-          LIMIT 4`,
+          ORDER BY CASE WHEN provider_type = 'GROQ' THEN 0 ELSE 1 END, priority ASC, id ASC
+          LIMIT 6`,
       );
       const providers: Provider[] = [];
       for (const row of providerRowsRes.rows) {

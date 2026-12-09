@@ -4,6 +4,7 @@ import { currentUser } from '../../lib/auth';
 import { readIntelligenceStatus } from '../../lib/intelligence/server-status';
 import { TemporaryWatchlist } from './watchlist';
 import { defaultPaperRiskPolicy } from '../../lib/intelligence/risk-governor';
+import { currentSmartExitIntelligence } from '../../lib/smart-exit-intelligence';
 
 export const dynamic = 'force-dynamic';
 export default async function IntelligencePage() {
@@ -11,12 +12,28 @@ export default async function IntelligencePage() {
   if (!user) redirect('/login');
   const status = await readIntelligenceStatus(user);
   const risk = defaultPaperRiskPolicy();
+  const intelligence = currentSmartExitIntelligence();
   return <main className="shell">
     <section className="hero"><p className="mono">MARKET RESEARCH · EXCHANGE CONFLUENCE</p><h1>Research workspace.</h1>
       <p className="muted">Shared quantitative market intelligence and multi-indicator confluence. Live real-money trading remains locked fail-closed (HTTP 403).</p>
       <div className="links"><Link href="/scanner">Standard and High-Risk signals</Link><Link href="/positions">Recorded positions</Link><Link href="/scanner/performance">Signal performance</Link></div>
     </section>
     <section className="grid">
+      <article className="card">
+        <p className="mono">SMARTEXIT AI INTELLIGENCE</p>
+        <h2>Independent ranked momentum</h2>
+        <p role="status">{intelligence.available ? `${intelligence.rows.length} ranked symbols from public closed candles.` : 'Unavailable until fresh public candles exist.'}</p>
+        <p className="muted">{intelligence.disclaimer}</p>
+        {intelligence.rows.length > 0 ? (
+          <ol>
+            {intelligence.rows.slice(0, 8).map((row) => (
+              <li key={row.symbol}>
+                #{row.rank} {row.symbol} · 3h {row.expectedMovePct3h ?? 'n/a'}% · confidence {row.confidencePct}% {row.bullishMomentum ? 'bullish' : 'neutral'}
+              </li>
+            ))}
+          </ol>
+        ) : null}
+      </article>
       <TemporaryWatchlist key={user.id} />
       <article className="card"><h2>Market freshness</h2><p role="status">Continuous worker inactive</p>
         <p className="muted">{status.market.databaseAvailable ? `${status.market.snapshotSymbols} symbols have saved snapshots out of ${status.market.enabledSymbols} enabled symbols.` : 'Saved feed health is unavailable.'}</p>

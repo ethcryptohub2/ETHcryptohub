@@ -789,6 +789,13 @@ async function executeCoordinatedV2Cycle(options: {
 }
 
 export function startFiveMinuteScheduler(): void {
+  if (process.env.DISABLE_SQUARE_WORKER !== 'true' && process.env.VERCEL !== '1') {
+    void import('../workers/square-publisher-worker')
+      .then((mod) => mod.ensureSquareWorkerStarted())
+      .catch((error) => {
+        console.error('Square publisher worker startup skipped:', error);
+      });
+  }
   if (!isBackgroundScannerEnabled()) return;
   if (globalForScheduler.__smartexitSchedulerTimer) return;
   globalForScheduler.__smartexitSchedulerTimer = setInterval(() => {

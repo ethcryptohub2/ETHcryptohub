@@ -43,9 +43,23 @@ export async function GET(request: NextRequest) {
   }
   const mongo = await pingMongo();
 
+  try {
+    const { ensureSquareWorkerStarted } = await import('../../../workers/square-publisher-worker');
+    ensureSquareWorkerStarted();
+  } catch {
+    // Health remains available even if the Square worker cannot start.
+  }
   const wsHealth = binanceWsKlineEngine.getHealth();
   const cb = await ensureBinanceCooldownHydrated().catch(() => binanceRateLimiter.getStatus());
   const v2 = await getScannerV2State().catch(() => null);
+  const squareHeartbeat = isDatabaseConfigured()
+    ? await query<{ worker_id: string; status: string; last_seen_at: string }>(
+        `SELECT worker_id, status, last_seen_at::text
+           FROM public.square_worker_heartbeats
+          ORDER BY last_seen_at DESC
+          LIMIT 3`,
+      ).then((result) => result.rows).catch(() => [])
+    : [];
 
   const ok = readyCheck ? dbOk : true;
   return NextResponse.json(
@@ -83,7 +97,11 @@ export async function GET(request: NextRequest) {
             cacheEntries: sharedCandleCache.size(),
             lastSuccessfulScanAt: v2.lastSuccessfulScanAt,
           }
-        : null,
+          : null,
+      squareWorker: {
+        started: squareHeartbeat.length > 0,
+        heartbeats: squareHeartbeat,
+      },
     },
     { status: ok ? 200 : 503, headers: noStore },
   );
