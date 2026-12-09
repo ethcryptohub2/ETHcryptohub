@@ -123,6 +123,7 @@ export async function fetchHubCandlesWithBackup(
       clearTimeout(timer);
     }
   }
+
   return null;
 }
 
@@ -150,7 +151,7 @@ export async function fetchAlternativePublicCandles(
   timeoutMs = 8000,
 ): Promise<{
   candles: CachedCandle[];
-  provider: 'BYBIT_PUBLIC' | 'OKX_PUBLIC';
+  provider: 'BYBIT_PUBLIC' | 'OKX_PUBLIC' | 'GATEIO_PUBLIC';
   sourceTimestamp: number;
 } | null> {
   const canonical = symbol.trim().toUpperCase();
@@ -234,6 +235,44 @@ export async function fetchAlternativePublicCandles(
     }
   } catch {
     // Unavailable
+  }
+
+  // 3. Try Gate.io USDT Perpetuals for symbols unavailable on Bybit/OKX
+  if (timeframe !== '3m') {
+    const gateContract = `${base}_USDT`;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const url = `https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=${encodeURIComponent(gateContract)}&interval=${timeframe}&limit=${boundedLimit}`;
+        const res = await fetchImpl(url, { signal: controller.signal, cache: 'no-store' });
+        if (res.ok) {
+          const list = (await res.json()) as Array<{ t?: unknown; h?: unknown; l?: unknown; c?: unknown; v?: unknown }>;
+          const candles: CachedCandle[] = [];
+          if (Array.isArray(list)) {
+            for (const row of list) {
+              const openTime = Number(row?.t) * 1000;
+              const high = Number(row?.h);
+              const low = Number(row?.l);
+              const close = Number(row?.c);
+              const volume = Number(row?.v ?? 0);
+              const closeTime = openTime + intervalMs - 1;
+              if (![openTime, high, low, close, volume, closeTime].every(Number.isFinite) || close <= 0 || high < low) continue;
+              candles.push({ openTime, closeTime, high, low, close, volume });
+            }
+          }
+          candles.sort((a, b) => a.openTime - b.openTime);
+          if (candles.length > 0) {
+            sharedCandleCache.setHistory('BINANCE', canonical, timeframe, candles, now);
+            return { candles, provider: 'GATEIO_PUBLIC', sourceTimestamp: now };
+          }
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // Unavailable
+    }
   }
 
   return null;

@@ -33,11 +33,11 @@ export async function register() {
         if (symbols.length > 0) {
           binanceWsKlineEngine.start(symbols, '15m');
         }
-        if (process.env.DISABLE_STARTUP_SCAN !== 'true') {
-          setTimeout(() => {
-            void triggerCoordinatedV2Scan({ timeframe: '15m', deliverNotifications: true }).catch(() => {});
-          }, 8_000);
-        }
+      }
+      if (process.env.DISABLE_STARTUP_SCAN !== 'true') {
+        setTimeout(() => {
+          void triggerCoordinatedV2Scan({ timeframe: '15m', deliverNotifications: true }).catch(() => {});
+        }, 8_000);
       }
     } catch (err) {
       console.warn('[Instrumentation] Scanner boot initialization deferred:', err instanceof Error ? err.message : err);

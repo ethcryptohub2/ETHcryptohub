@@ -794,7 +794,6 @@ export function startFiveMinuteScheduler(): void {
   if (globalForScheduler.__smartexitSchedulerTimer) return;
   globalForScheduler.__smartexitSchedulerTimer = setInterval(() => {
     if (globalForScheduler.__smartexitActiveCyclePromise) return; // Never overlap cycles
-    if (binanceRateLimiter.getStatus().state === 'OPEN') return;
     void triggerCoordinatedV2Scan({ timeframe: '15m', deliverNotifications: true });
   }, FULL_SCAN_INTERVAL_MS);
 }
