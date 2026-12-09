@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import process from 'node:process';
 import { forwardRequestToBackend, shouldForwardToBackend } from '../../../lib/backend-proxy';
 import { binanceRateLimiter } from '../../../lib/binance-rate-limit';
+import { ensureBinanceCooldownHydrated } from '../../../lib/binance-rate-limit-db';
 import { sharedCandleCache } from '../../../lib/candle-cache';
 import { isDatabaseConfigured, query } from '../../../lib/db';
 import { getScannerV2State } from '../../../lib/scanner-scheduler';
@@ -43,7 +44,7 @@ export async function GET(request: NextRequest) {
   const mongo = await pingMongo();
 
   const wsHealth = binanceWsKlineEngine.getHealth();
-  const cb = binanceRateLimiter.getStatus();
+  const cb = await ensureBinanceCooldownHydrated().catch(() => binanceRateLimiter.getStatus());
   const v2 = await getScannerV2State().catch(() => null);
 
   const ok = readyCheck ? dbOk : true;

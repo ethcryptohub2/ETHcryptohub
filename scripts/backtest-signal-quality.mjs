@@ -11,10 +11,11 @@ const STAGING_PROJECT_REF = 'ghecpkpaxbrvehquhzkr';
 const output = process.argv.find((argument) => argument.startsWith('--output='))?.slice(9);
 
 function databaseProjectRef() {
-  const connectionString = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
+  const connectionString = process.env.NEON_DATABASE_URL ?? process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
   const host = connectionString
     ? new URL(connectionString).hostname
     : process.env.SUPABASE_DB_HOST?.trim() ?? '';
+  if (/\.neon\.tech$/i.test(host)) return 'neon';
   const directRef = /^db\.([a-z0-9-]+)\.supabase\.co$/i.exec(host)?.[1];
   if (directRef) return directRef.toLowerCase();
   const username = connectionString
@@ -25,7 +26,9 @@ function databaseProjectRef() {
 
 function assertVerifiedStagingTarget() {
   assertDatabaseTargetIsolation(process.env);
-  if (databaseProjectRef() !== STAGING_PROJECT_REF) {
+  const ref = databaseProjectRef();
+  const isStagingNeon = ref === 'neon' && process.env.SMARTEXIT_DEPLOYMENT_ENV?.trim().toLowerCase() === 'staging';
+  if (ref !== STAGING_PROJECT_REF && !isStagingNeon) {
     throw new Error('Signal-quality backtest requires the verified SmartExit Staging database.');
   }
 }

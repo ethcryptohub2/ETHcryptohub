@@ -2,7 +2,6 @@ import 'server-only';
 
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { createClient } from '@supabase/supabase-js';
 import { createAdminBybitDemoExecutionPort } from './admin-demo-bybit-adapter';
 import { createFixedBinanceDemoClient } from './binance-futures';
 import type {
@@ -1414,27 +1413,7 @@ export async function createServerAdminDemoProviderService() {
   if (process.env.SMARTEXIT_ADMIN_DEMO_REMOTE_SERVICE_ENABLED !== 'true') {
     throw new Error('Admin Demo provider remote service is disabled.');
   }
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceRoleKey) {
-    throw new Error('Admin Demo provider state is unavailable.');
-  }
-  let supabaseUrl: URL;
-  try {
-    supabaseUrl = new URL(url);
-  } catch {
-    throw new Error('Admin Demo provider state is unavailable.');
-  }
-  if (
-    !['https:', 'http:'].includes(supabaseUrl.protocol) ||
-    (supabaseUrl.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(supabaseUrl.hostname))
-  ) {
-    throw new Error('Admin Demo provider state is unavailable.');
-  }
 
-  const serviceClient = createClient(url, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  });
   const repository = createAdminDemoProviderRepository({
     query: async <Row extends Record<string, unknown>>(sql: string, values?: readonly unknown[]) => {
       const result = await pool().query<Row>(sql, values ? [...values] : []);
@@ -1461,11 +1440,37 @@ export async function createServerAdminDemoProviderService() {
       }
     },
     async rpc(functionName, parameters) {
-      const result = await serviceClient.rpc(functionName, parameters);
-      return {
-        data: result.data,
-        error: result.error ? { code: result.error.code ?? undefined } : null,
-      };
+      if (functionName !== 'authorize_admin_demo_exchange_action') {
+        return { data: null, error: { code: '42883' } };
+      }
+      try {
+        const result = await pool().query<{ result: boolean }>(
+          `SELECT public.authorize_admin_demo_exchange_action(
+             $1::integer,
+             $2::text,
+             $3::bigint,
+             $4::bigint,
+             $5::public.admin_demo_provider,
+             $6::text,
+             $7::text
+           ) AS result`,
+          [
+            parameters.p_admin_user_id,
+            parameters.p_admin_scope,
+            parameters.p_session_id,
+            parameters.p_authorization_id,
+            parameters.p_provider,
+            parameters.p_environment,
+            parameters.p_action,
+          ],
+        );
+        return { data: result.rows[0]?.result === true, error: null };
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error
+          ? String(error.code)
+          : undefined;
+        return { data: null, error: { code } };
+      }
     },
   });
   return createAdminDemoProviderService({ repository, bybitLifecycleEnabledForTests: false });

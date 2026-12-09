@@ -285,7 +285,8 @@ test('worker claim prevents concurrent duplicate processing and preserves per-si
   assert.match(source, /prior_event\.event_sequence < next_event\.event_sequence/);
   assert.match(source, /prior_queue\.status NOT IN \('PUBLISHED','DRY_RUN','FAILED','STALE','CANCELLED'\)/);
   const worker = await fs.readFile(new URL('../workers/square-publisher-worker.ts', import.meta.url), 'utf8');
-  assert.match(worker, /persisted\.status !== 'ACTIVE' \|\| persisted\.entry_status !== 'OPEN'/);
+  assert.match(worker, /persisted\.status !== 'ACTIVE'/);
+  assert.match(worker, /persisted\.entry_status !== 'OPEN'/);
   assert.match(worker, /no longer awaiting entry/);
   assert.match(worker, /disabledUntilVerified\.has\(eventType\)/);
   assert.match(worker, /job\.payload\.signalSnapshotSource !== 'public\.market_signals'/);

@@ -1,6 +1,5 @@
 import 'server-only';
 
-import { createClient } from '@supabase/supabase-js';
 import { query } from './db';
 import { isApprovedAdminDemoStagingTarget } from './admin-demo-staging-policy';
 import {
@@ -10,38 +9,10 @@ import {
   type AdminDemoAuthorizationContext,
 } from './admin-demo-authorization';
 
-function isMissingDemoSchemaError(error: unknown) {
-  return typeof error === 'object' && error !== null && 'code' in error &&
-    ['42P01', '42703'].includes(String(error.code));
-}
-
 export async function createServerAdminDemoAuthorizationRepository() {
   if (!isApprovedAdminDemoStagingTarget(process.env)) {
     throw new AdminDemoSchemaNotReadyError();
   }
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceRoleKey) {
-    throw new AdminDemoSchemaNotReadyError();
-  }
-
-  let supabaseUrl: URL;
-  try {
-    supabaseUrl = new URL(url);
-  } catch (error) {
-    if (isMissingDemoSchemaError(error)) throw new AdminDemoSchemaNotReadyError();
-    throw new Error('Admin Demo authorization state is unavailable.');
-  }
-  if (
-    !['https:', 'http:'].includes(supabaseUrl.protocol) ||
-    (supabaseUrl.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(supabaseUrl.hostname))
-  ) {
-    throw new AdminDemoSchemaNotReadyError();
-  }
-
-  const client = createClient(url, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  });
 
   const authorizationReader = {
     async getAuthorization(context: AdminDemoAuthorizationContext): Promise<AdminDemoAuthorization | null> {
@@ -97,8 +68,31 @@ export async function createServerAdminDemoAuthorizationRepository() {
   return createPersistentAdminDemoAuthorizationRepository(
     {
       async rpc(functionName, parameters) {
-        const result = await client.rpc(functionName, parameters);
-        return { data: result.data, error: result.error ? { code: result.error.code } : null };
+        if (functionName !== 'authorize_admin_demo_test_action') {
+          return { data: null, error: { code: '42883' } };
+        }
+        try {
+          const res = await query<{ result: boolean }>(
+            `SELECT public.authorize_admin_demo_test_action(
+               $1::integer,
+               $2::bigint,
+               $3::bigint,
+               $4::text
+             ) AS result`,
+            [
+              parameters.p_admin_user_id,
+              parameters.p_session_id,
+              parameters.p_authorization_id,
+              parameters.p_action,
+            ],
+          );
+          return { data: res.rows[0]?.result === true, error: null };
+        } catch (error) {
+          const code = typeof error === 'object' && error !== null && 'code' in error
+            ? String(error.code)
+            : undefined;
+          return { data: null, error: { code } };
+        }
       },
     },
     authorizationReader,
