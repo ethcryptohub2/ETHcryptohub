@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { MongoClient } from 'mongodb';
 import {
   computeSignalExecutionCosts,
   DEFAULT_SIGNAL_QUALITY_POLICY,
@@ -486,6 +487,67 @@ async function main() {
     WHERE s.generated_at < NOW() - INTERVAL '15 minutes'
     ORDER BY s.generated_at, s.id`);
   const rows = result.rows;
+  if (process.env.MONGODB_URI && rows.some((r) => !r.structure_source && !r.ema9)) {
+    const mongoClient = new MongoClient(process.env.MONGODB_URI);
+    await mongoClient.connect();
+    try {
+      const docs = await mongoClient.db().collection('signal_research_snapshots').find(
+        {},
+        {
+          projection: {
+            _id: 0,
+            signal_id: 1,
+            indicator_snapshot: 1,
+            volume_snapshot: 1,
+            market_structure_snapshot: 1,
+            derivatives_snapshot: 1,
+          },
+        },
+      ).toArray();
+      const bySignalId = new Map(docs.map((d) => [String(d.signal_id), d]));
+      for (const row of rows) {
+        if (row.structure_source || row.ema9) continue;
+        const snap = bySignalId.get(String(row.id));
+        if (!snap) continue;
+        const ind = snap.indicator_snapshot ?? {};
+        const vol = snap.volume_snapshot ?? {};
+        const ms = snap.market_structure_snapshot ?? {};
+        const deriv = snap.derivatives_snapshot ?? {};
+        const isClosedKlines = ind.source === 'BINANCE_USDM_CLOSED_KLINES';
+        const strOrNull = (v) => (v === undefined || v === null ? null : String(v));
+        row.structure_source = strOrNull(ms.source);
+        row.support_lvl = strOrNull(ms.support);
+        row.resistance_lvl = strOrNull(ms.resistance);
+        row.structure_observed_at = strOrNull(ms.observedAt);
+        if (typeof ms.structureAligned === 'boolean') row.structure_aligned = ms.structureAligned;
+        if (isClosedKlines) {
+          row.ema9 = strOrNull(ind.ema?.ema9 ?? ind.context?.ema9);
+          row.ema20 = strOrNull(ind.ema?.ema20 ?? ind.context?.ema20);
+          row.ema50 = strOrNull(ind.ema?.ema50);
+          row.ema200 = strOrNull(ind.ema?.ema200);
+          row.rsi14 = strOrNull(ind.indicators?.rsi14);
+          row.macd_line = strOrNull(ind.indicators?.macdLine);
+          row.macd_signal = strOrNull(ind.indicators?.macdSignal);
+          row.macd_histogram = strOrNull(ind.indicators?.macdHistogram);
+          row.adx14 = strOrNull(ind.indicators?.adx14);
+          row.vwap = strOrNull(ind.indicators?.rollingVwap20);
+          row.price_change_pct = strOrNull(ind.priceChangePercent24h);
+          row.ema_dir = strOrNull(ind.ema?.direction);
+          row.atr = strOrNull(ind.supertrend?.atr);
+          row.supertrend_dir = strOrNull(ind.supertrend?.direction);
+        }
+        if (vol.source === 'BINANCE_USDM_CLOSED_KLINES') {
+          row.quote_volume = strOrNull(vol.quoteVolume24h);
+          row.relative_volume = strOrNull(vol.relativeVolume);
+        }
+        if (deriv.source === 'BINANCE_USDM_CLOSED_KLINES') {
+          row.btc_regime = strOrNull(deriv.btcRegime);
+        }
+      }
+    } finally {
+      await mongoClient.close();
+    }
+  }
   const normalized = rows.map((row) => ({
     ...row,
     netPnl: row.net_pnl === null ? null : Number(row.net_pnl),

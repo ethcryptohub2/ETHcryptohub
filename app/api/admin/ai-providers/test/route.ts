@@ -237,7 +237,8 @@ export async function POST(request: NextRequest) {
       const testMaxOutputTokens =
         provider.provider_type === 'OPENAI' ||
         provider.provider_type === 'XAI' ||
-        provider.provider_type === 'GEMINI'
+        provider.provider_type === 'GEMINI' ||
+        provider.provider_type === 'OPENROUTER'
           ? Math.max(16, Math.min(provider.max_output_tokens, 128))
           : Math.min(provider.max_output_tokens, 32);
 
