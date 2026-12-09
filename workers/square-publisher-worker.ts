@@ -5,7 +5,7 @@ import { getStoredSquareCredential } from '../lib/social-automation/credential-s
 import { renderSquareTemplate } from '../lib/social-automation/templates';
 import { nextSquarePublishingWindow } from '../lib/social-automation/schedule';
 import { fetchSignalCandles } from '../lib/social-automation/chart-data';
-import { generateSignalChart } from '../lib/social-automation/charts/chart-generator';
+import { ChartValidationError, generateSignalChart } from '../lib/social-automation/charts/chart-generator';
 import { publishSquarePost, uploadSquareImage, SquareApiError } from '../lib/social-automation/square-client';
 import { finalizeSquareQuota, reserveSquareQuota } from '../lib/social-automation/quota';
 import { isCurrentSquareSettingsVersion } from '../lib/social-automation/publishing-guard';
@@ -556,7 +556,7 @@ export async function processOneSquareJob(): Promise<boolean> {
         chartFailureReason = error instanceof Error
           ? `Chart unavailable: ${error.message}`
           : 'Chart unavailable due to an unknown rendering error.';
-        if (config.chart_failure_behavior === 'HOLD_REVIEW') {
+        if (error instanceof ChartValidationError || config.chart_failure_behavior === 'HOLD_REVIEW') {
           await releaseLease(job.id, 'AWAITING_APPROVAL', chartFailureReason);
           return true;
         }
@@ -1039,7 +1039,7 @@ export async function executeSquareJobById(queueId: string, adminId: string): Pr
         chartFailureReason = error instanceof Error
           ? `Chart unavailable: ${error.message}`
           : 'Chart unavailable due to an unknown rendering error.';
-        if (config.chart_failure_behavior === 'HOLD_REVIEW') {
+        if (error instanceof ChartValidationError || config.chart_failure_behavior === 'HOLD_REVIEW') {
           await releaseLease(job.id, 'AWAITING_APPROVAL', chartFailureReason, undefined, true);
           return {
             ok: false,
