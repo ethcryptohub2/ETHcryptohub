@@ -4,7 +4,7 @@ import { currentUser } from '../../lib/auth';
 import { readIntelligenceStatus } from '../../lib/intelligence/server-status';
 import { TemporaryWatchlist } from './watchlist';
 import { defaultPaperRiskPolicy } from '../../lib/intelligence/risk-governor';
-import { currentSmartExitIntelligence } from '../../lib/smart-exit-intelligence';
+import { resolveSmartExitIntelligence } from '../../lib/smart-exit-intelligence';
 
 export const dynamic = 'force-dynamic';
 export default async function IntelligencePage() {
@@ -12,7 +12,7 @@ export default async function IntelligencePage() {
   if (!user) redirect('/login');
   const status = await readIntelligenceStatus(user);
   const risk = defaultPaperRiskPolicy();
-  const intelligence = currentSmartExitIntelligence();
+  const intelligence = await resolveSmartExitIntelligence();
   return <main className="shell">
     <section className="hero"><p className="mono">MARKET RESEARCH · EXCHANGE CONFLUENCE</p><h1>Research workspace.</h1>
       <p className="muted">Shared quantitative market intelligence and multi-indicator confluence. Live real-money trading remains locked fail-closed (HTTP 403).</p>

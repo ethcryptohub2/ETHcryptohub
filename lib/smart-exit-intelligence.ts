@@ -112,6 +112,52 @@ export function buildSmartExitIntelligence(
   };
 }
 
+const PERSIST_KEY = 'smartexit_ai_intelligence';
+const PERSIST_MAX_AGE_MS = 30 * 60_000;
+
 export function currentSmartExitIntelligence(now = Date.now()): SmartExitIntelligenceSnapshot {
   return buildSmartExitIntelligence(sharedCandleCache.exportSnapshot(48), now);
+}
+
+export async function persistSmartExitIntelligence(snapshot: SmartExitIntelligenceSnapshot): Promise<void> {
+  if (!snapshot.available || snapshot.rows.length === 0) return;
+  const { query } = await import('./db');
+  await query(
+    `INSERT INTO public.app_settings (key, value_json, updated_at)
+     VALUES ($1, $2::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+    [PERSIST_KEY, JSON.stringify(snapshot)],
+  );
+}
+
+export async function readPersistedSmartExitIntelligence(now = Date.now()): Promise<SmartExitIntelligenceSnapshot | null> {
+  try {
+    const { query } = await import('./db');
+    const result = await query<{ value_json: SmartExitIntelligenceSnapshot }>(
+      `SELECT value_json FROM public.app_settings WHERE key = $1`,
+      [PERSIST_KEY],
+    );
+    const stored = result.rows[0]?.value_json;
+    if (!stored || stored.source !== SMARTEXIT_INTELLIGENCE_SOURCE || stored.officialBinanceAiSignalsApi !== false) {
+      return null;
+    }
+    const generatedAt = Date.parse(stored.generatedAt);
+    if (!Number.isFinite(generatedAt) || now - generatedAt > PERSIST_MAX_AGE_MS) {
+      return stored.rows?.length
+        ? { ...stored, available: true, reason: 'PERSISTED_SNAPSHOT_MAY_BE_STALE' }
+        : null;
+    }
+    return stored;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveSmartExitIntelligence(now = Date.now()): Promise<SmartExitIntelligenceSnapshot> {
+  const live = currentSmartExitIntelligence(now);
+  if (live.available) {
+    await persistSmartExitIntelligence(live).catch(() => {});
+    return live;
+  }
+  return (await readPersistedSmartExitIntelligence(now)) ?? live;
 }

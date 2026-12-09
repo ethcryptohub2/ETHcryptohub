@@ -747,6 +747,12 @@ async function executeCoordinatedV2Cycle(options: {
     };
 
     await saveScannerV2State(finalState);
+    try {
+      const { persistSmartExitIntelligence, currentSmartExitIntelligence } = await import('./smart-exit-intelligence');
+      await persistSmartExitIntelligence(currentSmartExitIntelligence());
+    } catch {
+      // Intelligence snapshot is supplementary; scanner completion still stands.
+    }
     if (useFailoverMode) {
       await persistCoinApiQuotaToDb();
     }

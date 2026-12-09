@@ -63,16 +63,21 @@ export function isTaskEvidenceFresh(evidenceAtMs: number | null, nowMs: number, 
   return ageMs >= 0 && ageMs <= Math.max(1, maxAgeSeconds) * 1000;
 }
 
+export const AI_TASK_MAX_PENDING_AGE_HOURS = 6;
+
 export async function expireStaleTasks(query: Q, nowIso: string): Promise<number> {
   const res = await query(
     `UPDATE public.ai_advisory_tasks
         SET status = 'expired', updated_at = NOW(), completed_at = NOW(),
             last_error = COALESCE(last_error, 'Task expired before fresh execution.')
       WHERE status IN ('pending','deferred')
-        AND evidence_at IS NOT NULL
-        AND evidence_at < NOW() - (evidence_max_age_seconds * INTERVAL '1 second')
+        AND (
+          (evidence_at IS NOT NULL
+            AND evidence_at < NOW() - (evidence_max_age_seconds * INTERVAL '1 second'))
+          OR created_at < NOW() - ($1::int * INTERVAL '1 hour')
+        )
       RETURNING id`,
-    [],
+    [AI_TASK_MAX_PENDING_AGE_HOURS],
   );
   void nowIso;
   return res.rowCount ?? res.rows.length;

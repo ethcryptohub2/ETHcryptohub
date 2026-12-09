@@ -15,7 +15,7 @@ import { getSavedScannerUniverse } from '../../../lib/scanner-coins';
 import { query } from '../../../lib/db';
 import { requirePremiumUser, SubscriptionError } from '../../../lib/subscriptions';
 import { z } from 'zod';
-import { currentSmartExitIntelligence } from '../../../lib/smart-exit-intelligence';
+import { resolveSmartExitIntelligence } from '../../../lib/smart-exit-intelligence';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -408,7 +408,7 @@ export async function GET(request: NextRequest) {
         weightLimit1m: cbStatus.weightLimit1m ?? 1200,
       },
       v2State,
-      marketIntelligence: currentSmartExitIntelligence(),
+      marketIntelligence: await resolveSmartExitIntelligence(),
       signalMetadata: {
         signals: signalMap,
         qualityDecisions: qualityDecisionMap,
