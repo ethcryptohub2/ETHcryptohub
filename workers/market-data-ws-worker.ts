@@ -1,5 +1,7 @@
 import os from 'node:os';
+import { binanceRateLimiter } from '../lib/binance-rate-limit';
 import { binanceWsKlineEngine } from '../lib/ws-kline-engine';
+import { AlternativeWsKlineEngine } from '../lib/ws-alt-kline-engine';
 import { resolveMarketDataHubConfig } from '../lib/market-data-hub-client';
 import type { CachedCandle, CandleTimeframe } from '../lib/candle-cache';
 
@@ -9,12 +11,13 @@ export class PersistentMarketDataWorker {
   private readonly workerId: string;
   private readonly platform: 'render' | 'northflank' | 'other';
   private readonly region: string;
+  private readonly altWsEngine = new AlternativeWsKlineEngine();
   private fencingToken = 0;
   private isLeader = false;
   private pendingCandles: Array<{
     symbol: string;
     timeframe: CandleTimeframe;
-    provider: 'BINANCE_FUTURES';
+    provider: 'BINANCE_FUTURES' | 'BYBIT' | 'OKX';
     openTime: number;
     closeTime: number;
     open: number;
@@ -37,12 +40,17 @@ export class PersistentMarketDataWorker {
     this.region = process.env.RENDER_REGION?.trim() || process.env.AWS_REGION?.trim() || 'ap-southeast';
   }
 
-  onClosedCandle(symbol: string, timeframe: CandleTimeframe, candle: CachedCandle): void {
+  onClosedCandle(
+    symbol: string,
+    timeframe: CandleTimeframe,
+    candle: CachedCandle,
+    provider: 'BINANCE_FUTURES' | 'BYBIT' | 'OKX' = 'BINANCE_FUTURES',
+  ): void {
     if (!this.isLeader) return;
     this.pendingCandles.push({
       symbol,
       timeframe,
-      provider: 'BINANCE_FUTURES',
+      provider,
       openTime: candle.openTime,
       closeTime: candle.closeTime,
       open: candle.close,
@@ -63,18 +71,22 @@ export class PersistentMarketDataWorker {
     if (!config) return false;
 
     const ws = binanceWsKlineEngine.getHealth();
+    const altWs = this.altWsEngine.getHealth();
+    const wsConnected = ws.state === 'CONNECTED' || altWs.state === 'CONNECTED';
+    const activeConnections = ws.activeConnections + altWs.activeConnections;
+    const subscribedStreams = ws.subscribedStreams + altWs.subscribedStreams;
     const batch = this.isLeader ? this.pendingCandles.splice(0, 200) : [];
     const payload = {
       workerId: this.workerId,
       platform: this.platform,
       region: this.region,
       fencingToken: this.fencingToken || undefined,
-      wsConnected: ws.state === 'CONNECTED',
-      activeConnections: ws.activeConnections,
-      subscribedStreams: ws.subscribedStreams,
-      coveredSymbols: ws.subscribedStreams,
-      lastCandleAt: ws.lastMessageAt,
-      errorCount: ws.error ? 1 : 0,
+      wsConnected,
+      activeConnections,
+      subscribedStreams,
+      coveredSymbols: subscribedStreams,
+      lastCandleAt: ws.lastMessageAt ?? altWs.lastMessageAt,
+      errorCount: ws.error || altWs.error ? 1 : 0,
       candles: batch,
     };
 
@@ -108,9 +120,16 @@ export class PersistentMarketDataWorker {
   }
 
   start(symbols: readonly string[], timeframe: CandleTimeframe = '15m'): ReturnType<typeof setInterval> {
-    binanceWsKlineEngine.start(symbols, timeframe, (sym, tf, candle) => {
-      this.onClosedCandle(sym, tf, candle);
-    });
+    const cb = binanceRateLimiter.getStatus();
+    if (cb.state === 'OPEN') {
+      this.altWsEngine.start(symbols, timeframe, 'BYBIT', (sym, tf, candle, isClosed, provider) => {
+        if (isClosed) this.onClosedCandle(sym, tf, candle, provider);
+      });
+    } else {
+      binanceWsKlineEngine.start(symbols, timeframe, (sym, tf, candle) => {
+        this.onClosedCandle(sym, tf, candle, 'BINANCE_FUTURES');
+      });
+    }
     void this.tick();
     return setInterval(() => {
       void this.tick();
