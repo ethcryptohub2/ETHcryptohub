@@ -422,7 +422,17 @@ export async function authRoute(action: string, request: NextRequest) {
         code: 'EMAIL_DELIVERY_FAILED',
       }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
     }
-    if (error instanceof Error && error.message.includes('duplicate key')) return jsonError('An account with that email already exists.', 409);
+    if (action === 'signup' && error instanceof Error && error.message.includes('duplicate key')) {
+      return jsonError('An account with that email already exists.', 409);
+    }
+    if (error instanceof Error) {
+      const pgCode = 'code' in error ? String((error as Error & { code?: string }).code) : '';
+      console.error('Authentication route database error', JSON.stringify({
+        action,
+        code: pgCode,
+        message: error.message,
+      }));
+    }
     console.error('Authentication route failed:', error instanceof Error ? error.message : 'Unknown error');
     return jsonError('Authentication is temporarily unavailable.', 503);
   }
