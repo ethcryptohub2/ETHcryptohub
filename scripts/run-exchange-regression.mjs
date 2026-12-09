@@ -34,16 +34,8 @@ const failed = [];
 for (const [index, file] of files.entries()) {
   console.log(`[${index + 1}/${files.length}] ${file}`);
 
-  const needsTsx =
-    /ai-.*batch\d+\.test\.mjs$/.test(file) ||
-    /[\\/]ai-[^\\/]+\.test\.mjs$/.test(file) ||
-    file.endsWith('binance-credential-route.test.mjs') ||
-    file.endsWith('binance-live-recovery.test.mjs') ||
-    file.endsWith('signal-guardian.test.mjs') ||
-    file.endsWith('staging-scanner-evaluation.test.mjs');
-
   const args = [
-    ...(needsTsx ? ['--import', 'tsx'] : []),
+    '--import', 'tsx',
     '--test',
     '--test-concurrency=1',
     '--test-timeout=60000',
