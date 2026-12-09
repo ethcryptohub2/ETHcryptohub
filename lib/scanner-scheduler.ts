@@ -232,9 +232,10 @@ export async function getScannerV2State(): Promise<ScannerV2PersistedState> {
   );
   const hasBackupLiveProvider =
     mdSettings.autoFailoverEnabled &&
-    mdSettings.coinapiEnabled &&
-    Boolean(coinapiKey) &&
-    coinapiTracker.isEligible(now);
+    (
+      mdSettings.alternativeEnabled ||
+      (mdSettings.coinapiEnabled && Boolean(coinapiKey) && coinapiTracker.isEligible(now))
+    );
 
   const res = await safeDbQuery<{ value_json: Partial<ScannerV2PersistedState> }>(
     `SELECT value_json FROM public.app_settings WHERE key = $1`,
@@ -323,11 +324,15 @@ async function executeCoordinatedV2Cycle(options: {
     },
     startedMs,
   );
-  const hasBackupLiveProvider =
+  const hasCoinapiBackup =
     mdSettings.autoFailoverEnabled &&
     mdSettings.coinapiEnabled &&
     Boolean(coinapiKey) &&
     coinapiTracker.isEligible(startedMs);
+  const hasAlternativeShadowProvider =
+    mdSettings.autoFailoverEnabled &&
+    mdSettings.alternativeEnabled;
+  const hasBackupLiveProvider = hasCoinapiBackup || hasAlternativeShadowProvider;
 
   if (cb.state === 'OPEN' && !hasBackupLiveProvider) {
     const cooldownState: ScannerV2PersistedState = {
@@ -393,14 +398,35 @@ async function executeCoordinatedV2Cycle(options: {
         throw err;
       });
     } else {
-      // Backup live provider mode (CoinAPI): build snapshot from fetched candles without hitting Binance
+      // Backup live provider mode (Hub / Bybit / OKX shadow or CoinAPI): build snapshot without hitting Binance
       marketSnapshot = {
         exchange: 'BINANCE',
         market: 'USDⓈ-M FUTURES',
-        source: 'COINAPI_BINANCEFTS_FAILOVER',
+        source: hasAlternativeShadowProvider ? 'ALT_SHADOW_BYBIT_OKX' : 'COINAPI_BINANCEFTS_FAILOVER',
         updatedAt: new Date().toISOString(),
         symbols: [],
       };
+      if (hasAlternativeShadowProvider) {
+        const btcCandles = (await fetchHubCandlesWithBackup('BTCUSDT', timeframe, 120))
+          ?? (await fetchAlternativePublicCandles('BTCUSDT', timeframe, 120));
+        if (btcCandles?.candles.length) {
+          const latestBtc = btcCandles.candles.at(-1)!;
+          const bars24h = btcCandles.candles.slice(-96);
+          const first24h = bars24h[0];
+          const pct = first24h && first24h.close > 0 ? ((latestBtc.close - first24h.close) / first24h.close) * 100 : 0;
+          const quoteVol = bars24h.reduce((sum, c) => sum + c.volume * c.close, 0);
+          marketSnapshot.symbols.push({
+            symbol: 'BTCUSDT',
+            contractType: 'PERPETUAL',
+            baseAsset: 'BTC',
+            quoteAsset: 'USDT',
+            lastPrice: latestBtc.close,
+            priceChangePercent24h: pct,
+            quoteVolume24h: quoteVol,
+            tradeCount24h: bars24h.length,
+          });
+        }
+      }
     }
 
     const PRIORITY_CORE = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'DOTUSDT', 'SUIUSDT', 'APTUSDT', 'NEARUSDT', 'ARBUSDT', 'OPUSDT', 'LTCUSDT'];
@@ -410,7 +436,7 @@ async function executeCoordinatedV2Cycle(options: {
           ...enabledSymbols.filter((s) => !PRIORITY_CORE.includes(s)),
         ]
       : enabledSymbols;
-    const maxSymbolsThisCycle = useFailoverMode ? 16 : orderedSymbols.length;
+    const maxSymbolsThisCycle = (useFailoverMode && !hasAlternativeShadowProvider) ? 16 : orderedSymbols.length;
     let failoverUsedCount = 0;
 
     const btcMarket = marketSnapshot.symbols.find((m) => m.symbol === 'BTCUSDT');
@@ -465,7 +491,7 @@ async function executeCoordinatedV2Cycle(options: {
         let preSkipped = 0;
         if (useFailoverMode) {
           const remainingBudget = Math.max(0, maxSymbolsThisCycle - failoverUsedCount);
-          if (remainingBudget === 0 || !coinapiTracker.isEligible()) {
+          if (remainingBudget === 0 || (!hasAlternativeShadowProvider && !coinapiTracker.isEligible())) {
             return {
               successfulCount: 0,
               failedCount: 0,
@@ -479,31 +505,40 @@ async function executeCoordinatedV2Cycle(options: {
           preSkipped = batchSymbols.length - activeBatchSymbols.length;
           failoverUsedCount += activeBatchSymbols.length;
 
-          // Fetch CoinAPI candles for activeBatchSymbols and build snapshot entries
           for (const sym of activeBatchSymbols) {
             try {
-              const res = await fetchCandlesWithFailover({
-                symbol: sym,
-                timeframe,
-                limit: 250,
-                config: failoverConfig,
-              });
-              const latest = res.candles.at(-1);
-              if (latest) {
-                const bars24h = res.candles.slice(-96);
-                const first24h = bars24h[0];
-                const quoteVol = bars24h.reduce((sum, c) => sum + c.volume * c.close, 0);
-                const pct = first24h && first24h.open > 0 ? ((latest.close - first24h.open) / first24h.open) * 100 : 0;
-                marketSnapshot.symbols.push({
-                  symbol: sym,
-                  contractType: 'PERPETUAL',
-                  baseAsset: sym.replace(/USDT$/, ''),
-                  quoteAsset: 'USDT',
-                  lastPrice: latest.close,
-                  priceChangePercent24h: pct,
-                  quoteVolume24h: quoteVol,
-                  tradeCount24h: bars24h.length,
-                });
+              const res = hasAlternativeShadowProvider
+                ? ((await fetchHubCandlesWithBackup(sym, timeframe, 210))
+                  ?? (await fetchAlternativePublicCandles(sym, timeframe, 210)))
+                : await fetchCandlesWithFailover({
+                    symbol: sym,
+                    timeframe,
+                    limit: 250,
+                    config: failoverConfig,
+                  });
+              if (res) {
+                const latest = res.candles.at(-1);
+                if (latest) {
+                  const bars24h = res.candles.slice(-96);
+                  const first24h = bars24h[0];
+                  const quoteVol = bars24h.reduce((sum, c) => sum + c.volume * c.close, 0);
+                  const pct = first24h && first24h.close > 0 ? ((latest.close - first24h.close) / first24h.close) * 100 : 0;
+                  if (!marketSnapshot.symbols.some((m) => m.symbol === sym)) {
+                    marketSnapshot.symbols.push({
+                      symbol: sym,
+                      contractType: 'PERPETUAL',
+                      baseAsset: sym.replace(/USDT$/, ''),
+                      quoteAsset: 'USDT',
+                      lastPrice: latest.close,
+                      priceChangePercent24h: pct,
+                      quoteVolume24h: quoteVol,
+                      tradeCount24h: bars24h.length,
+                    });
+                  }
+                }
+              }
+              if (hasAlternativeShadowProvider) {
+                await new Promise((r) => setTimeout(r, 80));
               }
             } catch {
               // Individual symbol error handled by scannerService as DATA_UNAVAILABLE
@@ -556,7 +591,9 @@ async function executeCoordinatedV2Cycle(options: {
             signalIds: persisted.createdSignalIds,
             reason: 'V2 Standard AI-Approved Final Signal',
           });
-          await triggerImmediateDemoExecution(persisted.createdSignalIds, 'V2 Standard Auto-Execution');
+          if (!useFailoverMode) {
+            await triggerImmediateDemoExecution(persisted.createdSignalIds, 'V2 Standard Auto-Execution');
+          }
         }
 
         // Shared-cache High-Risk Strategy evaluation (zero extra REST candle requests)
@@ -619,7 +656,9 @@ async function executeCoordinatedV2Cycle(options: {
               signalIds: hrCreatedIds,
               reason: 'V2 High-Risk AI-Approved Final Signal',
             });
-            await triggerImmediateDemoExecution(hrCreatedIds, 'V2 High-Risk Auto-Execution');
+            if (!useFailoverMode) {
+              await triggerImmediateDemoExecution(hrCreatedIds, 'V2 High-Risk Auto-Execution');
+            }
           }
         }
 
