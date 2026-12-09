@@ -4,7 +4,8 @@ import type { QueryResultRow } from 'pg';
 import { tradingExecutionGate } from './binance-futures';
 import { binanceRateLimiter, BinanceCooldownError } from './binance-rate-limit';
 import { ensureBinanceCooldownHydrated } from './binance-rate-limit-db';
-import { sharedCandleCache } from './candle-cache';
+import { sharedCandleCache, type CandleTimeframe } from './candle-cache';
+import { fetchHubCandlesWithBackup } from './market-data-hub-client';
 import {
   analyzeHighRiskScalpingSetup,
   getHighRiskScalpingSettings,
@@ -522,6 +523,8 @@ async function executeCoordinatedV2Cycle(options: {
             ? async (sym, tf) => {
                 const assessed = sharedCandleCache.assess('BINANCE', sym, tf, Date.now(), false);
                 if (assessed.candles.length > 0) return assessed.candles;
+                const hub = await fetchHubCandlesWithBackup(sym, tf as CandleTimeframe, 210);
+                if (hub?.candles.length) return hub.candles;
                 throw new Error('Market candle unavailable from failover provider.');
               }
             : undefined,
