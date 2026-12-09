@@ -25,7 +25,7 @@ export class ChartValidationError extends Error {
   }
 }
 
-const FONT_FAMILY = 'Geist, sans-serif';
+const FONT_FAMILY = 'Geist, &quot;Noto Sans Symbols 2&quot;, sans-serif';
 let cachedFontBase64: string | null = null;
 let fontConfigInitialized = false;
 
@@ -50,8 +50,15 @@ export function ensureBundledFontsRegistered(): string {
 <fontconfig>
   <dir>${escapeXml(fontDir)}</dir>
   <alias>
+    <family>Geist</family>
+    <default><family>Noto Sans Symbols 2</family></default>
+  </alias>
+  <alias>
     <family>sans-serif</family>
-    <prefer><family>Geist</family></prefer>
+    <prefer>
+      <family>Geist</family>
+      <family>Noto Sans Symbols 2</family>
+    </prefer>
   </alias>
 </fontconfig>
 `;
