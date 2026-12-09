@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Script from 'next/script';
 import { PanelNavigation } from './panel-navigation';
+import { CustomerSupportWidget } from './customer-support-widget';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -25,6 +26,6 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         }
       `}</Script>
     </head>
-    <body><div className="app-frame"><PanelNavigation />{children}</div></body>
+    <body><div className="app-frame"><PanelNavigation />{children}<CustomerSupportWidget /></div></body>
   </html>;
 }

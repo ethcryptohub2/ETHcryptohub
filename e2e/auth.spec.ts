@@ -870,4 +870,59 @@ test('user & admin: Flash Messaging, Fresh Cycle preview, Square settings, and C
       }
     });
   });
+
+  test('customer & admin: Customer Support widget, attachments, escalation, Admin Inbox, permissions, and mobile popup', async ({ browser, page }) => {
+    test.setTimeout(120_000);
+    await withAdminAndUser(browser, page, async (adminPage, origin) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
+
+      const fab = page.getByTestId('support-fab');
+      await expect(fab).toBeVisible({ timeout: 20_000 });
+      await fab.click();
+
+      const popup = page.getByTestId('support-popup');
+      await expect(popup).toBeVisible();
+      const box = await popup.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+
+      // Minimize -> Restore
+      await page.getByRole('button', { name: 'Minimize Customer Support' }).click();
+      await expect(page.getByTestId('support-minimized-bar')).toBeVisible();
+      await page.getByRole('button', { name: 'Restore Customer Support' }).click();
+      await expect(popup).toBeVisible();
+
+      // Upload 1x1 PNG screenshot attachment via hidden file input
+      const pngBytes = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const fileInput = page.locator('input[type="file"]');
+      await fileInput.setInputFiles({ name: 'support-check.png', mimeType: 'image/png', buffer: pngBytes });
+      await expect(page.getByRole('button', { name: 'Remove support-check.png' })).toBeVisible({ timeout: 15_000 });
+
+      // Send Hinglish message with attachment and verify persistence + escalation
+      await page.getByLabel('Support message input').fill('Mera scanner status check karna hai bhai');
+      await page.getByRole('button', { name: 'Send' }).click();
+      await expect(page.getByText('Mera scanner status check karna hai bhai')).toBeVisible({ timeout: 20_000 });
+      await page.getByRole('button', { name: 'Escalate to Human' }).click();
+      await expect(page.getByText(/ESCALATED/i)).toBeVisible({ timeout: 15_000 });
+
+      // Admin Support Inbox verification & reply
+      await adminPage.goto(`${origin}/admin/support`, { waitUntil: 'domcontentloaded' });
+      await expect(adminPage.getByRole('heading', { name: 'Admin Support Inbox' })).toBeVisible({ timeout: 20_000 });
+      await expect(adminPage.getByText('Mera scanner status check karna hai bhai')).toBeVisible({ timeout: 20_000 });
+
+      await adminPage.getByLabel('Admin support reply').fill('Admin checked your ticket and confirmed access.');
+      await adminPage.getByRole('button', { name: 'Send Reply' }).click();
+      await expect(adminPage.getByText('Admin checked your ticket and confirmed access.')).toBeVisible({ timeout: 15_000 });
+
+      // Customer sees unread notification badge & Admin reply
+      await page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
+      await expect(page.getByTestId('support-unread-badge')).toBeVisible({ timeout: 20_000 });
+      await page.getByTestId('support-fab').click();
+      await expect(page.getByText('Admin checked your ticket and confirmed access.')).toBeVisible({ timeout: 15_000 });
+    });
+  });
 });

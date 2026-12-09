@@ -35,6 +35,9 @@ export default async function AdminPage() {
           <Link href="/admin/trade-performance" className="button" style={{ background: '#10b981', color: '#fff', border: '1px solid #059669', fontWeight: 600 }}>
             📈 Trade Performance Report
           </Link>
+          <Link href="/admin/support" className="button-secondary" style={{ border: '1px solid #0ea5e9', color: '#0ea5e9', fontWeight: 600 }}>
+            Support Inbox
+          </Link>
           <Link href="/admin/social-automation" className="button-secondary" style={{ border: '1px solid #f59e0b', color: '#f59e0b', fontWeight: 600 }}>
             Binance Square
           </Link>
