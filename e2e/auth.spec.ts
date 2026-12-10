@@ -964,3 +964,100 @@ test('customer & admin: Customer Support widget, attachments, escalation, Admin 
       await expect(page.getByText(adminReply).first()).toBeVisible({ timeout: 15_000 });
     });
 });
+
+test('user: authenticated Staging market data and quota smoke', async ({ page }) => {
+  test.skip(process.env.SMARTEXIT_RUN_LIVE_MARKET_E2E !== 'true', 'Opt in to the stateful Staging market-data test.');
+  test.setTimeout(240_000);
+
+  const origin = await openLoginPage(page);
+  await signIn(page, origin, 'user');
+
+  const supportResponse = await page.request.get(`${origin}/api/support`);
+  expect(supportResponse.status()).toBe(200);
+  const support = await supportResponse.json() as {
+    enabled: boolean;
+    coinQuota: { limit: number; used: number; remaining: number; kind: string; consumed: boolean };
+  };
+  expect(support.enabled).toBe(true);
+
+  const csrfResponse = await page.request.get(`${origin}/api/csrf`);
+  expect(csrfResponse.status()).toBe(200);
+  const csrfBody = await csrfResponse.json() as { data?: { csrfToken?: string } };
+  const csrfToken = csrfBody.data?.csrfToken;
+  if (!csrfToken || !/^[a-f0-9]{64}$/.test(csrfToken)) {
+    throw new Error('Staging did not return a valid CSRF token.');
+  }
+
+  type MarketReply = {
+    createdMessages: Array<{ sender_role: string; ai_provider: string | null }>;
+    coinQuota: { limit: number; used: number; remaining: number; kind: string; consumed: boolean };
+  };
+  const send = async (message: string): Promise<MarketReply> => {
+    const response = await page.request.post(`${origin}/api/support/messages`, {
+      headers: { Origin: origin, 'X-CSRF-Token': csrfToken },
+      data: { message, language: 'en' },
+      timeout: 30_000,
+    });
+    expect(response.status()).toBe(200);
+    const result = await response.json() as MarketReply;
+    expect(result.createdMessages.some((row) => row.sender_role === 'AI')).toBe(true);
+    return result;
+  };
+
+  const equityUsed = support.coinQuota.used;
+  for (const ticker of ['SOXL', 'AAPL']) {
+    const result = await send(`Please analyze ${ticker} using current market data.`);
+    expect(result.coinQuota.kind).toBe('general_support');
+    expect(result.coinQuota.used).toBe(equityUsed);
+  }
+
+  let quota = support.coinQuota;
+  let verifiedAnalyses = 0;
+  let verifiedMarketRequests = 0;
+  for (const message of [
+    'Analyze BTCUSDT with current market data.',
+    'Analyze gold XAU/USD with current market data.',
+    'Analyze EUR/USD with current market data.',
+    'Analyze GBP/JPY with current market data.',
+  ]) {
+    const result = await send(message);
+    if (/XAU\/USD|EUR\/USD|GBP\/JPY/.test(message)) {
+      expect(['coin_analysis', 'quota_exhausted']).toContain(result.coinQuota.kind);
+      verifiedMarketRequests += 1;
+    }
+    if (result.coinQuota.kind === 'coin_analysis') {
+      expect(result.coinQuota.consumed).toBe(true);
+      expect(result.coinQuota.used).toBe(quota.used + 1);
+      verifiedAnalyses += 1;
+    } else if (result.coinQuota.kind === 'quota_exhausted') {
+      expect(result.createdMessages.find((row) => row.sender_role === 'AI')?.ai_provider).toBe('SYSTEM_QUOTA');
+      expect(result.coinQuota.remaining).toBe(0);
+    } else {
+      expect(result.coinQuota.kind).toBe('general_support');
+      expect(result.coinQuota.used).toBe(quota.used);
+    }
+    quota = result.coinQuota;
+  }
+
+  for (let attempt = 0; quota.limit === 5 && quota.remaining > 0 && attempt < 5; attempt += 1) {
+    const result = await send('Analyze gold XAU/USD using its latest available reference data.');
+    expect(result.coinQuota.kind).toBe('coin_analysis');
+    expect(result.coinQuota.consumed).toBe(true);
+    expect(result.coinQuota.used).toBe(quota.used + 1);
+    quota = result.coinQuota;
+    verifiedAnalyses += 1;
+  }
+
+  if (quota.remaining === 0) {
+    const blocked = await send('Analyze gold XAU/USD again.');
+    expect(blocked.coinQuota.kind).toBe('quota_exhausted');
+    expect(blocked.createdMessages.find((row) => row.sender_role === 'AI')?.ai_provider).toBe('SYSTEM_QUOTA');
+    verifiedMarketRequests += 1;
+
+    const general = await send('How do I open the scanner page?');
+    expect(general.coinQuota.kind).toBe('general_support');
+    expect(general.coinQuota.used).toBe(quota.used);
+  }
+
+  console.log(`Staging support checks: SOXL/AAPL background-only; ${verifiedMarketRequests} live gold/forex requests; ${verifiedAnalyses} analyses consumed; ${quota.remaining} quota remaining.`);
+});
