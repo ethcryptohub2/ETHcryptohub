@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { query } from '../db';
 import { SMARTEXIT_INTELLIGENCE_SOURCE } from '../smart-exit-intelligence';
 
@@ -19,6 +20,7 @@ export type CoinMarketEvidence = {
   trend: string | null;
   supertrend: string | null;
   rsi14: number | null;
+  adx14: number | null;
   macdHistogram: number | null;
   ema9: number | null;
   ema20: number | null;
@@ -63,7 +65,8 @@ export function extractRequestedSymbol(message: string, knownSymbols: Set<string
   }
   const tokens = upper.match(/\b[A-Z]{2,12}\b/g) ?? [];
   for (const token of tokens) {
-    if (token === 'USDT' || token === 'AI' || token === 'SE') continue;
+    // Common words also list as tokens. Explicit trading pairs remain available above.
+    if (/^(USDT|AI|SE|I|A|ME|MY|ON|IN|IS|KA|KI|KO|IT|THE|FOR|AND|OR|OF|TO|AN|AS|AT|BY|HOW|DO|CAN|OPEN|HELP|SUPPORT|PRICE|RISK|TREND|ABOUT|PLEASE|WITH|THIS|THAT|ONE|US|JUST|GIVE|MORE|WHAT|NOW|DATA|HIGH|LOW)$/.test(token)) continue;
     const aliased = ALIAS[token];
     if (aliased && knownSymbols.has(aliased)) return aliased;
     const asUsdt = `${token}USDT`;
@@ -117,7 +120,7 @@ export async function loadCoinMarketEvidence(symbol: string): Promise<CoinMarket
   const sr = (json.supportResistance ?? {}) as Record<string, unknown>;
   const supertrend = (json.supertrend ?? {}) as Record<string, unknown>;
   const warnings = Array.isArray(json.warnings) ? json.warnings.map((w) => String(w)).slice(0, 4) : [];
-  const scannedAt = row.scanned_at;
+  const scannedAt = typeof json.lastCandleCloseAt === 'string' ? json.lastCandleCloseAt : row.scanned_at;
   const scannedMs = Date.parse(scannedAt);
   const freshnessMinutes = Number.isFinite(scannedMs) ? Math.max(0, Math.round((Date.now() - scannedMs) / 60000)) : -1;
   const price = asFiniteNumber(json.price);
@@ -152,6 +155,7 @@ export async function loadCoinMarketEvidence(symbol: string): Promise<CoinMarket
     trend: typeof ema.direction === 'string' ? ema.direction : null,
     supertrend: typeof supertrend.direction === 'string' ? supertrend.direction : null,
     rsi14: asFiniteNumber(indicators.rsi14),
+    adx14: asFiniteNumber(indicators.adx14),
     macdHistogram: asFiniteNumber(indicators.macdHistogram),
     ema9: asFiniteNumber(ema.ema9),
     ema20: asFiniteNumber(ema.ema20),
@@ -163,18 +167,18 @@ export async function loadCoinMarketEvidence(symbol: string): Promise<CoinMarket
     intelligenceRank,
     intelligenceMovePct3h,
     intelligenceSource,
-    hasNumericPrice: price !== null && price > 0,
+    hasNumericPrice: price !== null && price > 0 && scannedMs <= Date.now() && freshnessMinutes >= 0 && freshnessMinutes <= 1440,
   };
 }
 
 export function formatCoinMarketFacts(evidence: CoinMarketEvidence): string {
   const lines = [
     `Authorized market facts for ${evidence.symbol} (read-only scanner snapshot, timeframe ${evidence.timeframe}).`,
-    `Data freshness: scanned_at ${evidence.scannedAt} (~${evidence.freshnessMinutes} minutes old).`,
+    `Historical scanner snapshot as of ${evidence.scannedAt} (~${evidence.freshnessMinutes} minutes old).`,
     evidence.price !== null ? `Last scanner price: ${evidence.price}` : 'Last scanner price: unavailable.',
     evidence.priceChangePercent24h !== null ? `24h change %: ${evidence.priceChangePercent24h}` : '24h change %: unavailable.',
     `EMA trend: ${evidence.trend ?? 'unavailable'}; Supertrend: ${evidence.supertrend ?? 'unavailable'}.`,
-    `RSI14: ${fmt(evidence.rsi14)}; MACD histogram: ${fmt(evidence.macdHistogram)}; EMA9: ${fmt(evidence.ema9)}; EMA20: ${fmt(evidence.ema20)}.`,
+    `ADX14: ${fmt(evidence.adx14)}; RSI14: ${fmt(evidence.rsi14)}; MACD histogram: ${fmt(evidence.macdHistogram)}; EMA9: ${fmt(evidence.ema9)}; EMA20: ${fmt(evidence.ema20)}.`,
     `Support: ${fmt(evidence.support)}; Resistance: ${fmt(evidence.resistance)}; Relative volume: ${fmt(evidence.relativeVolume)}.`,
     `Scanner status: ${evidence.status ?? 'unavailable'}.`,
   ];
@@ -215,12 +219,8 @@ export async function getCoinAnalysisQuota(userId: number): Promise<CoinQuota> {
   };
 }
 
-export async function tryConsumeCoinAnalysisSlot(userId: number): Promise<CoinQuota> {
-  const current = await getCoinAnalysisQuota(userId);
-  if (current.remaining <= 0) {
-    return { ...current, remaining: 0, consumed: false, kind: 'quota_exhausted' };
-  }
-  const updated = await query<{ used_count: number }>(
+export async function tryConsumeCoinAnalysisSlot(client: PoolClient, userId: number, current: CoinQuota): Promise<CoinQuota> {
+  const updated = await client.query<{ used_count: number }>(
     `INSERT INTO public.support_coin_analysis_usage (user_id, usage_date, used_count)
      VALUES ($1, (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date, 1)
      ON CONFLICT (user_id, usage_date) DO UPDATE
@@ -231,8 +231,7 @@ export async function tryConsumeCoinAnalysisSlot(userId: number): Promise<CoinQu
   );
   const used = updated.rows[0]?.used_count;
   if (used === undefined) {
-    const latest = await getCoinAnalysisQuota(userId);
-    return { ...latest, remaining: 0, consumed: false, kind: 'quota_exhausted' };
+    return { ...current, used: current.limit, remaining: 0, consumed: false, kind: 'quota_exhausted' };
   }
   return {
     limit: current.limit,
@@ -243,23 +242,14 @@ export async function tryConsumeCoinAnalysisSlot(userId: number): Promise<CoinQu
   };
 }
 
-export async function releaseCoinAnalysisSlot(userId: number): Promise<void> {
-  await query(
-    `UPDATE public.support_coin_analysis_usage
-        SET used_count = GREATEST(used_count - 1, 0)
-      WHERE user_id = $1 AND usage_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date`,
-    [userId],
-  ).catch(() => undefined);
-}
-
 export function quotaExhaustedReply(language: 'auto' | 'en' | 'hi' | 'hinglish', quota: CoinQuota): string {
   if (language === 'hi') {
-    return `आज की ${quota.limit} मुफ्त कॉइन विश्लेषण सीमा पूरी हो गई है (शेष 0)। सामान्य सपोर्ट प्रश्न अभी भी पूछ सकते हैं। कल फिर से विश्लेषण उपलब्ध होगा, या मानव सहायता के लिए Escalate to Human दबाएँ।`;
+    return `आज की ${quota.limit} मुफ्त विश्लेषण सीमा पूरी हो गई है (शेष 0)। सामान्य सपोर्ट प्रश्न अभी भी पूछ सकते हैं। सीमा 00:00 UTC (सुबह 05:30 IST) पर रीसेट होगी।`;
   }
   if (language === 'hinglish') {
-    return `Aaj ki ${quota.limit} free coin analysis limit khatam ho gayi hai (remaining 0). General support questions abhi bhi pooch sakte ho. Kal phir se analysis milega, ya Escalate to Human dabayein.`;
+    return `Aaj ki ${quota.limit} free analysis limit khatam ho gayi hai (remaining 0). General support questions abhi bhi pooch sakte ho. Limit 00:00 UTC (05:30 IST) par reset hogi.`;
   }
-  return `Today's free coin-analysis limit (${quota.limit}) is used up (remaining 0). General support questions still do not use this quota. Try again after UTC midnight, or click Escalate to Human.`;
+  return `Today's free analysis limit (${quota.limit}) is used up (remaining 0). General support questions still do not use this quota. The limit resets at 00:00 UTC (05:30 IST).`;
 }
 
 function asFiniteNumber(value: unknown): number | null {

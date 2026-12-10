@@ -9,7 +9,7 @@ export async function loadSupportCustomerFacts(user: User): Promise<string> {
   const facts: string[] = [
     `Authenticated customer display name: ${user.full_name?.trim() || 'Customer'}.`,
     `Account role: ${user.role === 'admin' ? 'Administrator' : 'Customer'}.`,
-    'Do not invent balances, PnL, open orders, or prices. Cite Authorized market facts only when present. If a coin analysis has no market facts, say scanner data is unavailable — do not guess numbers.',
+    'Do not invent balances, PnL, open orders, or prices. Cite Authorized market facts only when present. Use verified asset background when a market quote is unavailable.',
     'You cannot place, cancel, or modify trades.',
   ];
 

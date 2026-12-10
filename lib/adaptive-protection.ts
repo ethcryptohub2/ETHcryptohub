@@ -98,7 +98,7 @@ export function calculateEma(candles: MarketCandle[], period: number): number | 
   return Number.isFinite(ema) && ema > 0 ? ema : null;
 }
 
-export function calculateRsi(candles: MarketCandle[], period = 14): number | null {
+export function calculateRsi(candles: Pick<MarketCandle, 'close'>[], period = 14): number | null {
   if (!Number.isInteger(period) || period < 2 || candles.length <= period) return null;
   const changes = candles.slice(1).map((curr, idx) => curr.close - candles[idx]!.close);
   if (!changes.every(Number.isFinite)) return null;

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { AuthError, requireUser } from '../../../../lib/auth';
-import { query } from '../../../../lib/db';
+import { quotaExhaustedReply, tryConsumeCoinAnalysisSlot } from '../../../../lib/support/coin-analysis';
+import { withTransaction, query } from '../../../../lib/db';
 import { validCsrf } from '../../../../lib/http';
 import { generateSupportAiReply } from '../../../../lib/support/ai-support';
 import {
@@ -148,13 +149,23 @@ export async function POST(request: NextRequest) {
         user,
       });
 
-      const insertedAi = await query<SupportMessageRow>(
-        `INSERT INTO public.support_messages (conversation_id, sender_role, content, ai_provider, ai_model)
-         VALUES ($1, 'AI', $2, $3, $4)
-         RETURNING id::TEXT, conversation_id::TEXT, sender_role, sender_user_id::int,
-                   content, ai_provider, ai_model, created_at::TEXT`,
-        [conversation.id, aiReply.content, aiReply.provider, aiReply.model],
-      );
+      const insertedAi = await withTransaction(async client => {
+        if (aiReply.quota.kind === 'coin_analysis') {
+          aiReply.quota = await tryConsumeCoinAnalysisSlot(client, user.id, aiReply.quota);
+          if (!aiReply.quota.consumed) {
+            aiReply.content = quotaExhaustedReply(language, aiReply.quota);
+            aiReply.provider = 'SYSTEM_QUOTA';
+            aiReply.model = 'daily-analysis';
+          }
+        }
+        return client.query<SupportMessageRow>(
+          `INSERT INTO public.support_messages (conversation_id, sender_role, content, ai_provider, ai_model)
+           VALUES ($1, 'AI', $2, $3, $4)
+           RETURNING id::TEXT, conversation_id::TEXT, sender_role, sender_user_id::int,
+                     content, ai_provider, ai_model, created_at::TEXT`,
+          [conversation.id, aiReply.content, aiReply.provider, aiReply.model],
+        );
+      });
       if (insertedAi.rows[0]) createdMessages.push(insertedAi.rows[0]);
 
       return NextResponse.json(

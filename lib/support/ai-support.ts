@@ -5,17 +5,16 @@ import { buildRuntimeProvider, type RuntimeProviderRow } from '../ai/provider-ru
 import type { Provider } from '../ai/gateway';
 import type { SupportLanguage } from './db';
 import type { User } from '../auth';
+import { resolveSupportRequest } from './assets';
+import { loadReferenceFacts } from './reference-data';
+import { fetchHubCandlesWithBackup } from '../market-data-hub-client';
 import { loadSupportCustomerFacts } from './customer-context';
 import {
-  extractRequestedSymbol,
   formatCoinMarketFacts,
   getCoinAnalysisQuota,
-  isCoinAnalysisRequest,
   loadCoinMarketEvidence,
   loadKnownSupportSymbols,
   quotaExhaustedReply,
-  releaseCoinAnalysisSlot,
-  tryConsumeCoinAnalysisSlot,
   type CoinQuota,
 } from './coin-analysis';
 
@@ -31,14 +30,14 @@ export type SupportAiReply = {
 const SUPPORT_SYSTEM_PROMPT = [
   'You are SmartExit Customer Support for ETHcryptohub.',
   'Reply in the user language: English, Hindi (Devanagari), or Hinglish (Romanized Hindi+English).',
-  'Keep 2-4 helpful sentences. Be a professional fintech support agent.',
+  'Give concise conversational answers. For analysis, cover the dated observations, available indicators, conditional bullish and bearish scenarios and risks. Be a professional fintech support agent.',
   'Rules:',
   '1. Advisory and product help ONLY. You have no tools to place, cancel, or modify exchange orders or trades. Never say you executed a trade.',
   '2. Never invent prices, balances, fills, API keys, or profit promises. Never reveal secrets.',
-  '3. You may use only Authorized account facts and Authorized market facts. If a fact is missing, say so and offer Escalate to Human.',
+  '3. You may use only Authorized account facts and Authorized market facts. If a fact is missing, explain the specific limitation and give available asset background. Do not redirect market questions to Scanner or Human Support.',
   '4. Screenshots: if no vision is authorized, say the image is saved for human Admin review and do not guess what it shows.',
   '5. For billing disputes, Demo reconciliation, or account-specific money questions, ask the user to Escalate to Human.',
-  '6. For coin analysis, summarize price, trend, indicators, support/resistance, momentum, risk, and data freshness from Authorized market facts. Never fabricate prices or give trade orders.',
+  '6. For asset analysis, summarize price, trend, indicators, support/resistance, momentum, risk, and data freshness from Authorized market facts. Never fabricate prices or give trade orders.',
 ].join('\n');
 
 function resolveLanguageHint(language: SupportLanguage, userMessage: string): string {
@@ -46,7 +45,7 @@ function resolveLanguageHint(language: SupportLanguage, userMessage: string): st
   if (language === 'hinglish') return 'Reply in friendly natural Hinglish (Romanized Hindi + English).';
   if (language === 'en') return 'Reply in clear concise English.';
   if (/[\u0900-\u097F]/.test(userMessage)) return 'User wrote in Hindi. Reply in Hindi (Devanagari).';
-  if (/\b(kya|kaise|nahi|hai|mera|meri|karo|bhai|batao|samjhao|madad|chahiye)\b/i.test(userMessage)) {
+  if (/\b(mujhe|iska|krke|kya|kaise|nahi|hai|mera|meri|karo|bhai|batao|samjhao|madad|chahiye)\b/i.test(userMessage)) {
     return 'User wrote in Hinglish. Reply in Hinglish.';
   }
   return 'Reply in the same language as the user (English, Hindi, or Hinglish).';
@@ -132,41 +131,30 @@ export async function generateSupportAiReply(input: {
   const langHint = resolveLanguageHint(input.language, input.userMessage);
   const customerFacts = await loadSupportCustomerFacts(input.user);
   const knownSymbols = await loadKnownSupportSymbols();
-  const requestedSymbol = extractRequestedSymbol(input.userMessage, knownSymbols);
-  const coinAnalysis = isCoinAnalysisRequest(input.userMessage, requestedSymbol);
-  let quota = await getCoinAnalysisQuota(input.user.id);
-  quota = { ...quota, kind: coinAnalysis ? 'coin_analysis' : 'general_support' };
-
-  if (coinAnalysis) {
-    const reserved = await tryConsumeCoinAnalysisSlot(input.user.id);
-    if (reserved.kind === 'quota_exhausted') {
-      return {
-        content: quotaExhaustedReply(input.language, reserved),
-        provider: 'SYSTEM_QUOTA',
-        model: 'coin-analysis-daily',
-        visionUsed: false,
-        usedHub: false,
-        quota: reserved,
-      };
-    }
-    quota = reserved;
-  }
-
-  let marketFacts = '';
-  try {
-    if (coinAnalysis && requestedSymbol) {
-      const evidence = await loadCoinMarketEvidence(requestedSymbol);
-      if (evidence?.hasNumericPrice) {
-        marketFacts = formatCoinMarketFacts(evidence);
-      } else {
-        marketFacts = `Authorized market facts: no usable numeric scanner price is available for ${requestedSymbol}. Say the scanner snapshot is unavailable. Do not invent a price.`;
+  const { asset, analysis, note } = resolveSupportRequest(input.userMessage, knownSymbols, input.history);
+  let marketFacts = note;
+  let verified: string | null = null;
+  if (asset) {
+    marketFacts = [asset.name, asset.ticker, asset.category, asset.venue, asset.description].join(' | ');
+    if (analysis && asset.category === 'cryptocurrency') {
+      const snapshot = await loadCoinMarketEvidence(asset.ticker);
+      if (snapshot?.hasNumericPrice) verified = formatCoinMarketFacts(snapshot);
+      else {
+        const hub = await fetchHubCandlesWithBackup(asset.ticker, '15m', 50).catch(() => null);
+        const candle = hub?.candles.filter(c => c.closeTime <= Date.now() && Number.isFinite(c.close) && c.close > 0).at(-1);
+        if (hub && candle) verified = `Market Data Hub ${hub.provider}, historical completed 15m close ${candle.close} USDT at ${new Date(candle.closeTime).toISOString()}`;
       }
+    } else if (analysis) {
+      verified = await loadReferenceFacts(asset.ticker);
     }
-  } catch {
-    marketFacts = requestedSymbol
-      ? `Authorized market facts: scanner lookup failed for ${requestedSymbol}. Do not invent a price.`
-      : '';
+    marketFacts += '\n' + (verified || 'Only instrument background is available. No verified market observations for this answer. Never infer prices or indicators from conversation history.');
   }
+  const quota = await getCoinAnalysisQuota(input.user.id);
+  if (verified && quota.remaining <= 0) {
+    quota.kind = 'quota_exhausted';
+    return { content: quotaExhaustedReply(input.language, quota), provider: 'SYSTEM_QUOTA', model: 'daily-analysis', visionUsed: false, usedHub: false, quota };
+  }
+  if (verified) quota.kind = 'coin_analysis';
 
   const attachmentContext = hasAttachments
     ? visionAuthorized
@@ -213,7 +201,7 @@ export async function generateSupportAiReply(input: {
         body: JSON.stringify({
           agent: 'customer-support',
           messages: [{ role: 'user', content: promptContent }],
-          max_tokens: 256,
+          max_tokens: 512,
         }),
         signal: controller.signal,
         cache: 'no-store',
@@ -248,7 +236,7 @@ export async function generateSupportAiReply(input: {
                 free_eligibility_verified, monthly_cost_limit_usd, max_output_tokens
            FROM public.ai_provider_configs
           WHERE enabled = TRUE AND is_free_tier = TRUE AND free_eligibility_verified = TRUE
-            AND provider_type <> 'OPENROUTER'
+            AND (provider_type <> 'OPENROUTER' OR model_name = 'openrouter/free' OR model_name LIKE '%:free')
           ORDER BY CASE WHEN provider_type = 'GROQ' THEN 0 ELSE 1 END, priority ASC, id ASC
           LIMIT 6`,
       );
@@ -256,12 +244,12 @@ export async function generateSupportAiReply(input: {
       for (const row of providerRowsRes.rows) {
         try {
           const apiKey = row.api_key_encrypted ? decryptApiKey(row.api_key_encrypted) : '';
-          if (!apiKey) continue;
+          if (!apiKey && row.provider_type !== 'OLLAMA') continue;
           const built = buildRuntimeProvider(row, apiKey, '0.0000', {
             enabled: () => process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true',
             allowPaid: false,
             freeUseAuthorized: process.env.SMARTEXIT_AI_FREE_USE_AUTHORIZED === 'true',
-            maxOutputTokens: Math.min(256, row.max_output_tokens || 256),
+            maxOutputTokens: Math.min(768, row.max_output_tokens || 256),
             timeoutMs: Math.min(12_000, row.timeout_ms || 10_000),
           });
           if (built) providers.push(built);
@@ -303,10 +291,7 @@ export async function generateSupportAiReply(input: {
     console.warn('[support-ai] free inference gated (external calls, free-use auth, or emergency stop)');
   }
 
-  if (quota.consumed) {
-    await releaseCoinAnalysisSlot(input.user.id);
-    quota = { ...quota, used: Math.max(0, quota.used - 1), remaining: quota.remaining + 1, consumed: false };
-  }
+  quota.kind = 'general_support';
 
   return {
     content: fallbackLocalizedReply(input.language, input.userMessage, hasAttachments),

@@ -888,9 +888,18 @@ test('customer & admin: Customer Support widget, attachments, escalation, Admin 
 
       const popup = page.getByTestId('support-popup');
       await expect(popup).toBeVisible();
-      const box = await popup.boundingBox();
-      expect(box).not.toBeNull();
-      expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+      for (const width of [320, 360, 390, 430]) {
+        await page.setViewportSize({ width, height: 700 });
+        const box = await popup.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      }
+      await page.setViewportSize({ width: 320, height: 400 });
+      await page.getByLabel('Support message input').focus();
+      await expect(page.getByLabel('Support message input')).toBeInViewport();
+      await page.setViewportSize({ width: 390, height: 844 });
 
       // Minimize -> Restore
       await page.getByRole('button', { name: 'Minimize Customer Support' }).click();

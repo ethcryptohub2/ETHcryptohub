@@ -132,6 +132,23 @@ export function CustomerSupportWidget() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevUnreadRef = useRef(0);
+  const loadedReplies = useRef(false);
+  const widgetRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport || !widgetRef.current) return;
+    const resize = () => {
+      widgetRef.current?.style.setProperty('--chat-height', viewport.height + 'px');
+      widgetRef.current?.style.setProperty('--chat-inset', Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) + 'px');
+    };
+    resize();
+    viewport.addEventListener('resize', resize);
+    viewport.addEventListener('scroll', resize);
+    return () => {
+      viewport.removeEventListener('resize', resize);
+      viewport.removeEventListener('scroll', resize);
+    };
+  }, [ready, enabled, viewMode]);
   const lastReplyIdRef = useRef<string | null>(null);
   const viewModeRef = useRef(viewMode);
 
@@ -175,12 +192,12 @@ export function CustomerSupportWidget() {
       if (
         latestInbound &&
         latestInbound.id !== lastReplyIdRef.current &&
-        lastReplyIdRef.current !== null &&
-        viewModeRef.current !== 'open'
+        loadedReplies.current
       ) {
         playCustomerChime();
-        setAdminToast(latestInbound.sender_role === 'ADMIN' ? 'Support Admin replied to your ticket.' : 'AI Support replied.');
+        if (viewModeRef.current !== 'open') setAdminToast(latestInbound.sender_role === 'ADMIN' ? 'Support Admin replied to your ticket.' : 'AI Support replied.');
       }
+      loadedReplies.current = true;
       if (latestInbound) lastReplyIdRef.current = latestInbound.id;
       if (nextUnread > prevUnreadRef.current && viewModeRef.current !== 'open') {
         setAdminToast((prev) => prev ?? 'You have a new support reply.');
@@ -370,11 +387,14 @@ export function CustomerSupportWidget() {
 
   return (
     <div
+      ref={widgetRef}
       data-testid="customer-support-widget"
       style={{
         position: 'fixed',
-        right: 18,
-        bottom: 18,
+        maxWidth: 'calc(100% - 24px)',
+        overflowWrap: 'anywhere',
+        right: 12,
+        bottom: 'calc(12px + var(--chat-inset, 0px))',
         zIndex: 950,
         fontFamily: 'inherit',
       }}
@@ -502,7 +522,9 @@ export function CustomerSupportWidget() {
           data-testid="support-popup"
           style={{
             width: 'min(400px, calc(100vw - 24px))',
-            height: 'min(620px, calc(100vh - 88px))',
+            boxSizing: 'border-box',
+            maxWidth: '100%',
+            height: 'min(620px, calc(var(--chat-height, 100dvh) - 24px))',
             display: 'flex',
             flexDirection: 'column',
             borderRadius: 18,
@@ -519,7 +541,8 @@ export function CustomerSupportWidget() {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              padding: '12px 14px',
+              flexWrap: 'wrap',
+              padding: '8px 10px',
               background: 'linear-gradient(135deg, #0f172a 0%, #0369a1 100%)',
               color: '#f8fafc',
               gap: 8,
@@ -533,7 +556,7 @@ export function CustomerSupportWidget() {
                   English · हिन्दी · Hinglish · {ticketStatus}
                 </div>
                 <div data-testid="support-coin-quota" style={{ fontSize: 10, color: '#7dd3fc', marginTop: 2 }}>
-                  Coin analyses remaining: {coinQuota.remaining}/{coinQuota.limit}
+                  Analyses remaining: {coinQuota.remaining}/{coinQuota.limit} · Resets 00:00 UTC
                 </div>
               </div>
             </div>
@@ -803,17 +826,18 @@ export function CustomerSupportWidget() {
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     void sendMessage(false);
                   }
                 }}
                 style={{
                   flex: 1,
+                  minWidth: 0,
                   padding: '8px 10px',
                   borderRadius: 8,
                   border: '1px solid var(--border-color, #cbd5e1)',
-                  fontSize: 13,
+                  fontSize: 16,
                   background: 'var(--bg-body, #fff)',
                   color: 'inherit',
                 }}
@@ -848,6 +872,7 @@ export function CustomerSupportWidget() {
           style={{
             position: 'fixed',
             inset: 0,
+            overflow: 'hidden',
             background: 'rgba(15,23,42,0.84)',
             zIndex: 1200,
             display: 'flex',

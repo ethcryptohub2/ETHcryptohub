@@ -201,13 +201,13 @@ export function AdminSupportInbox() {
           </button>
           <span className="muted">Per-user permissions control whether each customer sees the floating chat widget.</span>
           <label className="muted" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-            Daily coin analyses
+            Daily market analyses
             <input
               type="number"
               min={1}
               max={50}
               value={coinLimitDraft}
-              aria-label="Daily coin analysis limit"
+              aria-label="Daily market analysis limit"
               onChange={(e) => setCoinLimitDraft(e.target.value)}
               style={{ width: 72, padding: '4px 6px' }}
             />
