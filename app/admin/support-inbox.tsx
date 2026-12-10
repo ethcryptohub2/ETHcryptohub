@@ -109,10 +109,10 @@ export function AdminSupportInbox() {
 
   useEffect(() => {
     if (!selectedId) return;
-    const timer = setTimeout(() => {
-      void loadThread(selectedId);
-    }, 0);
-    return () => clearTimeout(timer);
+    const refresh = () => void loadThread(selectedId);
+    refresh();
+    const timer = setInterval(refresh, 3000);
+    return () => clearInterval(timer);
   }, [selectedId, loadThread]);
 
   const toggleGlobal = async (globalEnabled: boolean) => {

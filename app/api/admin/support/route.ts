@@ -43,7 +43,7 @@ export async function GET(request: NextRequest) {
       await query(
         `UPDATE public.support_conversations
             SET unread_for_admin = 0, updated_at = NOW()
-          WHERE id = $1`,
+          WHERE id = $1 AND unread_for_admin > 0`,
         [conversationId],
       );
       const [messagesRes, attachmentsRes] = await Promise.all([
