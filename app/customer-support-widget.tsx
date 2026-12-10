@@ -157,11 +157,14 @@ export function CustomerSupportWidget() {
   }, [viewMode]);
 
   useEffect(() => {
-    try {
-      setSoundOn(localStorage.getItem(SOUND_KEY) !== 'off');
-    } catch {
-      // ignore
-    }
+    const frame = requestAnimationFrame(() => {
+      try {
+        setSoundOn(localStorage.getItem(SOUND_KEY) !== 'off');
+      } catch {
+        // ignore
+      }
+    });
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   const loadSupport = useCallback(async (markRead = false) => {
@@ -230,13 +233,22 @@ export function CustomerSupportWidget() {
     };
   }, [isHiddenRoute, loadSupport, viewMode]);
 
+  const persistView = useCallback((mode: typeof viewMode) => {
+    setViewMode(mode);
+    try {
+      sessionStorage.setItem(VIEW_KEY, mode);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     if (isHiddenRoute || !ready || !enabled) return;
     try {
       const storedView = sessionStorage.getItem(VIEW_KEY);
       if (storedView === 'minimized' || storedView === 'closed' || storedView === 'open') {
-        setViewMode(storedView);
-        return;
+        const frame = requestAnimationFrame(() => setViewMode(storedView));
+        return () => cancelAnimationFrame(frame);
       }
       const welcomeFor = sessionStorage.getItem(WELCOME_KEY);
       const identity = String(customerName);
@@ -251,7 +263,7 @@ export function CustomerSupportWidget() {
     } catch {
       // ignore
     }
-  }, [isHiddenRoute, ready, enabled, customerName, loadSupport]);
+  }, [isHiddenRoute, ready, enabled, customerName, loadSupport, persistView]);
 
   useEffect(() => {
     if (viewMode === 'open') {
@@ -260,15 +272,6 @@ export function CustomerSupportWidget() {
   }, [messages.length, viewMode, sending]);
 
   if (isHiddenRoute || !ready || !enabled) return null;
-
-  const persistView = (mode: typeof viewMode) => {
-    setViewMode(mode);
-    try {
-      sessionStorage.setItem(VIEW_KEY, mode);
-    } catch {
-      // ignore
-    }
-  };
 
   const openChat = () => {
     persistView('open');

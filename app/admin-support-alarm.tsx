@@ -53,14 +53,17 @@ export function AdminSupportAlarm() {
   const selectedRef = useRef<string | null>(null);
 
   useEffect(() => {
-    try {
-      setSoundOn(localStorage.getItem(SOUND_PREF_KEY) !== 'off');
-    } catch {
-      // ignore
-    }
-    if (typeof Notification !== 'undefined') {
-      setBrowserNotes(Notification.permission);
-    }
+    const frame = requestAnimationFrame(() => {
+      try {
+        setSoundOn(localStorage.getItem(SOUND_PREF_KEY) !== 'off');
+      } catch {
+        // ignore
+      }
+      if (typeof Notification !== 'undefined') {
+        setBrowserNotes(Notification.permission);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   const stopTone = () => {
@@ -94,7 +97,6 @@ export function AdminSupportAlarm() {
   useEffect(() => {
     if (!isAdminRoute) {
       stopTone();
-      setAlarming(false);
       return;
     }
 
