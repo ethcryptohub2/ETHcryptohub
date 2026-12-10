@@ -19,6 +19,7 @@ const patchSchema = z.discriminatedUnion('action', [
     action: z.literal('update_settings'),
     globalEnabled: z.boolean(),
     aiAutoReplyEnabled: z.boolean().optional(),
+    dailyCoinAnalysisLimit: z.number().int().min(1).max(50).optional(),
   }).strict(),
   z.object({
     action: z.literal('set_user_permission'),
@@ -77,7 +78,9 @@ export async function GET(request: NextRequest) {
 
     const [settingsRes, usersRes, conversationsRes] = await Promise.all([
       query<SupportSettingsRow>(
-        `SELECT global_enabled, ai_auto_reply_enabled, welcome_message, updated_at::TEXT
+        `SELECT global_enabled, ai_auto_reply_enabled, welcome_message,
+                COALESCE(daily_coin_analysis_limit, 5)::int AS daily_coin_analysis_limit,
+                updated_at::TEXT
            FROM public.support_settings WHERE id = 1 LIMIT 1`,
       ),
       query<{
@@ -130,6 +133,7 @@ export async function GET(request: NextRequest) {
           global_enabled: true,
           ai_auto_reply_enabled: true,
           welcome_message: 'Hi! Ask SmartExit Support in English, Hindi, or Hinglish.',
+          daily_coin_analysis_limit: 5,
           updated_at: new Date().toISOString(),
         },
         users: usersRes.rows,
@@ -164,9 +168,10 @@ export async function PATCH(request: NextRequest) {
         `UPDATE public.support_settings
             SET global_enabled = $1,
                 ai_auto_reply_enabled = COALESCE($2, ai_auto_reply_enabled),
+                daily_coin_analysis_limit = COALESCE($3, daily_coin_analysis_limit),
                 updated_at = NOW()
           WHERE id = 1`,
-        [payload.globalEnabled, payload.aiAutoReplyEnabled ?? null],
+        [payload.globalEnabled, payload.aiAutoReplyEnabled ?? null, payload.dailyCoinAnalysisLimit ?? null],
       );
       return NextResponse.json({ ok: true }, { headers: noStore });
     }

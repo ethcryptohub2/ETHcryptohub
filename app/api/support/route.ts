@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { currentUser } from '../../../lib/auth';
 import { query } from '../../../lib/db';
+import { getCoinAnalysisQuota } from '../../../lib/support/coin-analysis';
 import {
   getOrCreateActiveConversation,
   getSupportAccessState,
@@ -48,6 +49,7 @@ export async function GET(request: NextRequest) {
       conversation.unread_for_user = 0;
     }
 
+    const coinQuota = await getCoinAnalysisQuota(user.id);
     const [messagesRes, attachmentsRes] = await Promise.all([
       query<SupportMessageRow>(
         `SELECT id::TEXT, conversation_id::TEXT, sender_role, sender_user_id::int,
@@ -83,6 +85,7 @@ export async function GET(request: NextRequest) {
         conversation,
         messages: messagesRes.rows,
         attachments: attachmentsRes.rows,
+        coinQuota,
       },
       { headers: noStore },
     );

@@ -6,6 +6,18 @@ import type { Provider } from '../ai/gateway';
 import type { SupportLanguage } from './db';
 import type { User } from '../auth';
 import { loadSupportCustomerFacts } from './customer-context';
+import {
+  extractRequestedSymbol,
+  formatCoinMarketFacts,
+  getCoinAnalysisQuota,
+  isCoinAnalysisRequest,
+  loadCoinMarketEvidence,
+  loadKnownSupportSymbols,
+  quotaExhaustedReply,
+  releaseCoinAnalysisSlot,
+  tryConsumeCoinAnalysisSlot,
+  type CoinQuota,
+} from './coin-analysis';
 
 export type SupportAiReply = {
   content: string;
@@ -13,6 +25,7 @@ export type SupportAiReply = {
   model: string;
   visionUsed: boolean;
   usedHub: boolean;
+  quota: CoinQuota;
 };
 
 const SUPPORT_SYSTEM_PROMPT = [
@@ -22,9 +35,10 @@ const SUPPORT_SYSTEM_PROMPT = [
   'Rules:',
   '1. Advisory and product help ONLY. You have no tools to place, cancel, or modify exchange orders or trades. Never say you executed a trade.',
   '2. Never invent prices, balances, fills, API keys, or profit promises. Never reveal secrets.',
-  '3. You may use only the Authorized account facts block. If a fact is missing, say so and offer Escalate to Human.',
+  '3. You may use only Authorized account facts and Authorized market facts. If a fact is missing, say so and offer Escalate to Human.',
   '4. Screenshots: if no vision is authorized, say the image is saved for human Admin review and do not guess what it shows.',
   '5. For billing disputes, Demo reconciliation, or account-specific money questions, ask the user to Escalate to Human.',
+  '6. For coin analysis, summarize price, trend, indicators, support/resistance, momentum, risk, and data freshness from Authorized market facts. Never fabricate prices or give trade orders.',
 ].join('\n');
 
 function resolveLanguageHint(language: SupportLanguage, userMessage: string): string {
@@ -96,6 +110,12 @@ async function supervisorAllowsFreeSupport(): Promise<boolean> {
 
 function extractText(result: unknown): string | null {
   if (typeof result === 'string' && result.trim()) return stripModelNoise(result);
+  if (result && typeof result === 'object') {
+    const rec = result as Record<string, unknown>;
+    for (const key of ['output', 'text', 'content', 'message']) {
+      if (typeof rec[key] === 'string' && rec[key].trim()) return stripModelNoise(rec[key] as string);
+    }
+  }
   return null;
 }
 
@@ -111,6 +131,43 @@ export async function generateSupportAiReply(input: {
   const visionAuthorized = hasAttachments ? await hasAuthorizedFreeVisionProvider() : false;
   const langHint = resolveLanguageHint(input.language, input.userMessage);
   const customerFacts = await loadSupportCustomerFacts(input.user);
+  const knownSymbols = await loadKnownSupportSymbols();
+  const requestedSymbol = extractRequestedSymbol(input.userMessage, knownSymbols);
+  const coinAnalysis = isCoinAnalysisRequest(input.userMessage, requestedSymbol);
+  let quota = await getCoinAnalysisQuota(input.user.id);
+  quota = { ...quota, kind: coinAnalysis ? 'coin_analysis' : 'general_support' };
+
+  if (coinAnalysis) {
+    const reserved = await tryConsumeCoinAnalysisSlot(input.user.id);
+    if (reserved.kind === 'quota_exhausted') {
+      return {
+        content: quotaExhaustedReply(input.language, reserved),
+        provider: 'SYSTEM_QUOTA',
+        model: 'coin-analysis-daily',
+        visionUsed: false,
+        usedHub: false,
+        quota: reserved,
+      };
+    }
+    quota = reserved;
+  }
+
+  let marketFacts = '';
+  try {
+    if (coinAnalysis && requestedSymbol) {
+      const evidence = await loadCoinMarketEvidence(requestedSymbol);
+      if (evidence?.hasNumericPrice) {
+        marketFacts = formatCoinMarketFacts(evidence);
+      } else {
+        marketFacts = `Authorized market facts: no usable numeric scanner price is available for ${requestedSymbol}. Say the scanner snapshot is unavailable. Do not invent a price.`;
+      }
+    }
+  } catch {
+    marketFacts = requestedSymbol
+      ? `Authorized market facts: scanner lookup failed for ${requestedSymbol}. Do not invent a price.`
+      : '';
+  }
+
   const attachmentContext = hasAttachments
     ? visionAuthorized
       ? `User attached ${input.attachments.length} image(s): ${input.attachments.map((a) => `${a.file_name} (${a.mime_type})`).join(', ')}. Only text metadata is available; do not invent image contents.`
@@ -126,6 +183,7 @@ export async function generateSupportAiReply(input: {
     langHint,
     'Authorized account facts:',
     customerFacts,
+    marketFacts,
     attachmentContext,
     recentHistory ? `Recent thread:\n${recentHistory}` : '',
     `User message: ${input.userMessage}`,
@@ -170,6 +228,7 @@ export async function generateSupportAiReply(input: {
             model: json.model || 'customer-support',
             visionUsed: false,
             usedHub: true,
+            quota,
           };
         }
       }
@@ -224,6 +283,7 @@ export async function generateSupportAiReply(input: {
               model: provider.model,
               visionUsed: false,
               usedHub: false,
+              quota,
             };
           }
         } catch (error) {
@@ -243,11 +303,17 @@ export async function generateSupportAiReply(input: {
     console.warn('[support-ai] free inference gated (external calls, free-use auth, or emergency stop)');
   }
 
+  if (quota.consumed) {
+    await releaseCoinAnalysisSlot(input.user.id);
+    quota = { ...quota, used: Math.max(0, quota.used - 1), remaining: quota.remaining + 1, consumed: false };
+  }
+
   return {
     content: fallbackLocalizedReply(input.language, input.userMessage, hasAttachments),
     provider: 'SYSTEM_FALLBACK',
     model: 'none',
     visionUsed: false,
     usedHub: false,
+    quota,
   };
 }

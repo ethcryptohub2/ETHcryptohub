@@ -156,6 +156,11 @@ export async function POST(request: NextRequest) {
         [conversation.id, aiReply.content, aiReply.provider, aiReply.model],
       );
       if (insertedAi.rows[0]) createdMessages.push(insertedAi.rows[0]);
+
+      return NextResponse.json(
+        { ok: true, createdMessages, coinQuota: aiReply.quota },
+        { headers: noStore },
+      );
     }
 
     return NextResponse.json(

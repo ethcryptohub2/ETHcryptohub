@@ -1,0 +1,272 @@
+import { query } from '../db';
+import { SMARTEXIT_INTELLIGENCE_SOURCE } from '../smart-exit-intelligence';
+
+export type CoinQuota = {
+  limit: number;
+  used: number;
+  remaining: number;
+  consumed: boolean;
+  kind: 'coin_analysis' | 'general_support' | 'quota_exhausted';
+};
+
+export type CoinMarketEvidence = {
+  symbol: string;
+  timeframe: string;
+  scannedAt: string;
+  freshnessMinutes: number;
+  price: number | null;
+  priceChangePercent24h: number | null;
+  trend: string | null;
+  supertrend: string | null;
+  rsi14: number | null;
+  macdHistogram: number | null;
+  ema9: number | null;
+  ema20: number | null;
+  support: number | null;
+  resistance: number | null;
+  relativeVolume: number | null;
+  status: string | null;
+  riskNotes: string[];
+  intelligenceRank: number | null;
+  intelligenceMovePct3h: number | null;
+  intelligenceSource: typeof SMARTEXIT_INTELLIGENCE_SOURCE | null;
+  hasNumericPrice: boolean;
+};
+
+const ANALYSIS_HINT =
+  /\b(analy[sz]e|analysis|price|trend|rsi|macd|support|resistance|momentum|outlook|chart|indicator|risk|target|kitna|kya chal|kaise chal|price kya|review)\b/i;
+
+const ALIAS: Record<string, string> = {
+  BTC: 'BTCUSDT',
+  BITCOIN: 'BTCUSDT',
+  ETH: 'ETHUSDT',
+  ETHEREUM: 'ETHUSDT',
+  SOL: 'SOLUSDT',
+  SOLANA: 'SOLUSDT',
+  BNB: 'BNBUSDT',
+  XRP: 'XRPUSDT',
+  DOGE: 'DOGEUSDT',
+  DOGECOIN: 'DOGEUSDT',
+  ADA: 'ADAUSDT',
+  AVAX: 'AVAXUSDT',
+  LINK: 'LINKUSDT',
+};
+
+let knownSymbolsCache: { at: number; symbols: Set<string> } | null = null;
+
+export function extractRequestedSymbol(message: string, knownSymbols: Set<string>): string | null {
+  const upper = message.toUpperCase();
+  const pair = upper.match(/\b([A-Z0-9]{2,20})[/\-_]?USDT\b/);
+  if (pair) {
+    const symbol = `${pair[1]}USDT`;
+    if (knownSymbols.has(symbol)) return symbol;
+  }
+  const tokens = upper.match(/\b[A-Z]{2,12}\b/g) ?? [];
+  for (const token of tokens) {
+    if (token === 'USDT' || token === 'AI' || token === 'SE') continue;
+    const aliased = ALIAS[token];
+    if (aliased && knownSymbols.has(aliased)) return aliased;
+    const asUsdt = `${token}USDT`;
+    if (knownSymbols.has(asUsdt)) return asUsdt;
+  }
+  return null;
+}
+
+export function isCoinAnalysisRequest(message: string, symbol: string | null): boolean {
+  if (!symbol) return false;
+  if (ANALYSIS_HINT.test(message)) return true;
+  const compact = message.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  return compact === symbol || compact === symbol.replace(/USDT$/, '') || compact === `${symbol}?`;
+}
+
+export async function loadKnownSupportSymbols(): Promise<Set<string>> {
+  const now = Date.now();
+  if (knownSymbolsCache && now - knownSymbolsCache.at < 5 * 60_000) {
+    return knownSymbolsCache.symbols;
+  }
+  const res = await query<{ symbol: string }>(
+    `SELECT symbol FROM public.scanner_coin_configs
+      WHERE exchange = 'BINANCE' AND quote_asset = 'USDT' AND is_enabled = TRUE
+        AND trading_status = 'TRADING'`,
+  ).catch(() => ({ rows: [] as Array<{ symbol: string }> }));
+  const symbols = new Set(res.rows.map((row) => row.symbol.toUpperCase()));
+  knownSymbolsCache = { at: now, symbols };
+  return symbols;
+}
+
+export async function loadCoinMarketEvidence(symbol: string): Promise<CoinMarketEvidence | null> {
+  const snap = await query<{
+    timeframe: string;
+    scanned_at: string;
+    candidate_json: Record<string, unknown>;
+  }>(
+    `SELECT timeframe, scanned_at::TEXT, candidate_json
+       FROM public.scanner_candidate_snapshots
+      WHERE symbol = $1
+      ORDER BY CASE timeframe WHEN '15m' THEN 0 WHEN '1h' THEN 1 WHEN '5m' THEN 2 ELSE 3 END,
+               scanned_at DESC
+      LIMIT 1`,
+    [symbol],
+  ).catch(() => ({ rows: [] as Array<{ timeframe: string; scanned_at: string; candidate_json: Record<string, unknown> }> }));
+  const row = snap.rows[0];
+  if (!row) return null;
+
+  const json = row.candidate_json ?? {};
+  const ema = (json.ema ?? {}) as Record<string, unknown>;
+  const indicators = (json.indicators ?? {}) as Record<string, unknown>;
+  const sr = (json.supportResistance ?? {}) as Record<string, unknown>;
+  const supertrend = (json.supertrend ?? {}) as Record<string, unknown>;
+  const warnings = Array.isArray(json.warnings) ? json.warnings.map((w) => String(w)).slice(0, 4) : [];
+  const scannedAt = row.scanned_at;
+  const scannedMs = Date.parse(scannedAt);
+  const freshnessMinutes = Number.isFinite(scannedMs) ? Math.max(0, Math.round((Date.now() - scannedMs) / 60000)) : -1;
+  const price = asFiniteNumber(json.price);
+
+  let intelligenceRank: number | null = null;
+  let intelligenceMovePct3h: number | null = null;
+  let intelligenceSource: typeof SMARTEXIT_INTELLIGENCE_SOURCE | null = null;
+  try {
+    const intel = await query<{ value_json: { source?: string; officialBinanceAiSignalsApi?: boolean; rows?: Array<{ symbol: string; rank: number; expectedMovePct3h: number | null }> } }>(
+      `SELECT value_json FROM public.app_settings WHERE key = 'smartexit_ai_intelligence' LIMIT 1`,
+    );
+    const stored = intel.rows[0]?.value_json;
+    if (stored?.source === SMARTEXIT_INTELLIGENCE_SOURCE && stored.officialBinanceAiSignalsApi === false) {
+      const match = stored.rows?.find((item) => item.symbol === symbol);
+      if (match) {
+        intelligenceRank = match.rank;
+        intelligenceMovePct3h = match.expectedMovePct3h;
+        intelligenceSource = SMARTEXIT_INTELLIGENCE_SOURCE;
+      }
+    }
+  } catch {
+    // optional
+  }
+
+  return {
+    symbol,
+    timeframe: row.timeframe,
+    scannedAt,
+    freshnessMinutes,
+    price,
+    priceChangePercent24h: asFiniteNumber(json.priceChangePercent24h),
+    trend: typeof ema.direction === 'string' ? ema.direction : null,
+    supertrend: typeof supertrend.direction === 'string' ? supertrend.direction : null,
+    rsi14: asFiniteNumber(indicators.rsi14),
+    macdHistogram: asFiniteNumber(indicators.macdHistogram),
+    ema9: asFiniteNumber(ema.ema9),
+    ema20: asFiniteNumber(ema.ema20),
+    support: asFiniteNumber(sr.support),
+    resistance: asFiniteNumber(sr.resistance),
+    relativeVolume: asFiniteNumber(json.relativeVolume),
+    status: typeof json.status === 'string' ? json.status : null,
+    riskNotes: warnings,
+    intelligenceRank,
+    intelligenceMovePct3h,
+    intelligenceSource,
+    hasNumericPrice: price !== null && price > 0,
+  };
+}
+
+export function formatCoinMarketFacts(evidence: CoinMarketEvidence): string {
+  const lines = [
+    `Authorized market facts for ${evidence.symbol} (read-only scanner snapshot, timeframe ${evidence.timeframe}).`,
+    `Data freshness: scanned_at ${evidence.scannedAt} (~${evidence.freshnessMinutes} minutes old).`,
+    evidence.price !== null ? `Last scanner price: ${evidence.price}` : 'Last scanner price: unavailable.',
+    evidence.priceChangePercent24h !== null ? `24h change %: ${evidence.priceChangePercent24h}` : '24h change %: unavailable.',
+    `EMA trend: ${evidence.trend ?? 'unavailable'}; Supertrend: ${evidence.supertrend ?? 'unavailable'}.`,
+    `RSI14: ${fmt(evidence.rsi14)}; MACD histogram: ${fmt(evidence.macdHistogram)}; EMA9: ${fmt(evidence.ema9)}; EMA20: ${fmt(evidence.ema20)}.`,
+    `Support: ${fmt(evidence.support)}; Resistance: ${fmt(evidence.resistance)}; Relative volume: ${fmt(evidence.relativeVolume)}.`,
+    `Scanner status: ${evidence.status ?? 'unavailable'}.`,
+  ];
+  if (evidence.intelligenceSource && evidence.intelligenceRank !== null) {
+    lines.push(
+      `SmartExit AI Intelligence rank ${evidence.intelligenceRank} (source ${evidence.intelligenceSource}, not Binance AI Signals). 3h move estimate: ${fmt(evidence.intelligenceMovePct3h)}%. Unverified.`,
+    );
+  }
+  if (evidence.riskNotes.length > 0) {
+    lines.push(`Scanner risk notes: ${evidence.riskNotes.join(' | ')}`);
+  }
+  lines.push(
+    'Cite only these numbers. If a field is unavailable, say so. Do not invent other prices, fills, or balances.',
+    'Advisory only. Do not recommend placing, cancelling, or modifying trades. Never claim an order was executed.',
+  );
+  return lines.join('\n');
+}
+
+export async function getCoinAnalysisQuota(userId: number): Promise<CoinQuota> {
+  const settings = await query<{ daily_coin_analysis_limit: number }>(
+    `SELECT COALESCE(daily_coin_analysis_limit, 5)::int AS daily_coin_analysis_limit
+       FROM public.support_settings WHERE id = 1 LIMIT 1`,
+  ).catch(() => ({ rows: [] as Array<{ daily_coin_analysis_limit: number }> }));
+  const limit = Math.min(50, Math.max(1, settings.rows[0]?.daily_coin_analysis_limit ?? 5));
+  const usedRes = await query<{ used_count: number }>(
+    `SELECT used_count::int FROM public.support_coin_analysis_usage
+      WHERE user_id = $1 AND usage_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date
+      LIMIT 1`,
+    [userId],
+  ).catch(() => ({ rows: [] as Array<{ used_count: number }> }));
+  const used = usedRes.rows[0]?.used_count ?? 0;
+  return {
+    limit,
+    used,
+    remaining: Math.max(0, limit - used),
+    consumed: false,
+    kind: 'general_support',
+  };
+}
+
+export async function tryConsumeCoinAnalysisSlot(userId: number): Promise<CoinQuota> {
+  const current = await getCoinAnalysisQuota(userId);
+  if (current.remaining <= 0) {
+    return { ...current, remaining: 0, consumed: false, kind: 'quota_exhausted' };
+  }
+  const updated = await query<{ used_count: number }>(
+    `INSERT INTO public.support_coin_analysis_usage (user_id, usage_date, used_count)
+     VALUES ($1, (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date, 1)
+     ON CONFLICT (user_id, usage_date) DO UPDATE
+        SET used_count = public.support_coin_analysis_usage.used_count + 1
+      WHERE public.support_coin_analysis_usage.used_count < $2
+     RETURNING used_count::int`,
+    [userId, current.limit],
+  );
+  const used = updated.rows[0]?.used_count;
+  if (used === undefined) {
+    const latest = await getCoinAnalysisQuota(userId);
+    return { ...latest, remaining: 0, consumed: false, kind: 'quota_exhausted' };
+  }
+  return {
+    limit: current.limit,
+    used,
+    remaining: Math.max(0, current.limit - used),
+    consumed: true,
+    kind: 'coin_analysis',
+  };
+}
+
+export async function releaseCoinAnalysisSlot(userId: number): Promise<void> {
+  await query(
+    `UPDATE public.support_coin_analysis_usage
+        SET used_count = GREATEST(used_count - 1, 0)
+      WHERE user_id = $1 AND usage_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date`,
+    [userId],
+  ).catch(() => undefined);
+}
+
+export function quotaExhaustedReply(language: 'auto' | 'en' | 'hi' | 'hinglish', quota: CoinQuota): string {
+  if (language === 'hi') {
+    return `आज की ${quota.limit} मुफ्त कॉइन विश्लेषण सीमा पूरी हो गई है (शेष 0)। सामान्य सपोर्ट प्रश्न अभी भी पूछ सकते हैं। कल फिर से विश्लेषण उपलब्ध होगा, या मानव सहायता के लिए Escalate to Human दबाएँ।`;
+  }
+  if (language === 'hinglish') {
+    return `Aaj ki ${quota.limit} free coin analysis limit khatam ho gayi hai (remaining 0). General support questions abhi bhi pooch sakte ho. Kal phir se analysis milega, ya Escalate to Human dabayein.`;
+  }
+  return `Today's free coin-analysis limit (${quota.limit}) is used up (remaining 0). General support questions still do not use this quota. Try again after UTC midnight, or click Escalate to Human.`;
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+function fmt(value: number | null): string {
+  return value === null ? 'unavailable' : String(value);
+}

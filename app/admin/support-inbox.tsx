@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 type SupportSettings = {
   global_enabled: boolean;
   ai_auto_reply_enabled: boolean;
+  daily_coin_analysis_limit?: number;
 };
 
 type SupportUserPerm = {
@@ -55,7 +56,12 @@ async function getCsrf(): Promise<string> {
 }
 
 export function AdminSupportInbox() {
-  const [settings, setSettings] = useState<SupportSettings>({ global_enabled: true, ai_auto_reply_enabled: true });
+  const [settings, setSettings] = useState<SupportSettings>({
+    global_enabled: true,
+    ai_auto_reply_enabled: true,
+    daily_coin_analysis_limit: 5,
+  });
+  const [coinLimitDraft, setCoinLimitDraft] = useState('5');
   const [users, setUsers] = useState<SupportUserPerm[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -74,6 +80,7 @@ export function AdminSupportInbox() {
       conversations: ConversationSummary[];
     };
     setSettings(json.settings);
+    setCoinLimitDraft(String(json.settings?.daily_coin_analysis_limit ?? 5));
     setUsers(json.users ?? []);
     setConversations(json.conversations ?? []);
     setSelectedId((prev) => prev ?? json.conversations?.[0]?.id ?? null);
@@ -193,6 +200,48 @@ export function AdminSupportInbox() {
             Global Support: {settings.global_enabled ? 'ENABLED' : 'DISABLED'}
           </button>
           <span className="muted">Per-user permissions control whether each customer sees the floating chat widget.</span>
+          <label className="muted" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+            Daily coin analyses
+            <input
+              type="number"
+              min={1}
+              max={50}
+              value={coinLimitDraft}
+              aria-label="Daily coin analysis limit"
+              onChange={(e) => setCoinLimitDraft(e.target.value)}
+              style={{ width: 72, padding: '4px 6px' }}
+            />
+            <button
+              type="button"
+              disabled={busy}
+              className="button"
+              onClick={() => {
+                const next = Number(coinLimitDraft);
+                if (!Number.isInteger(next) || next < 1 || next > 50) return;
+                setBusy(true);
+                void (async () => {
+                  try {
+                    const csrf = await getCsrf();
+                    await fetch('/api/admin/support', {
+                      method: 'PATCH',
+                      headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf },
+                      body: JSON.stringify({
+                        action: 'update_settings',
+                        globalEnabled: settings.global_enabled,
+                        dailyCoinAnalysisLimit: next,
+                      }),
+                    });
+                    await loadInbox();
+                    setNotice(`Daily coin-analysis limit set to ${next}.`);
+                  } finally {
+                    setBusy(false);
+                  }
+                })();
+              }}
+            >
+              Save limit
+            </button>
+          </label>
         </div>
       </section>
 

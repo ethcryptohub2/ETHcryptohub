@@ -42,6 +42,11 @@ type SupportStateResponse = {
   };
   messages?: SupportMessage[];
   attachments?: SupportAttachment[];
+  coinQuota?: {
+    limit: number;
+    used: number;
+    remaining: number;
+  };
 };
 
 const CATEGORIES = [
@@ -118,6 +123,11 @@ export function CustomerSupportWidget() {
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [showWelcomeBanner, setShowWelcomeBanner] = useState(false);
+  const [coinQuota, setCoinQuota] = useState<{ limit: number; used: number; remaining: number }>({
+    limit: 5,
+    used: 0,
+    remaining: 5,
+  });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -177,6 +187,13 @@ export function CustomerSupportWidget() {
       }
       prevUnreadRef.current = nextUnread;
       setUnreadCount(nextUnread);
+      if (data.coinQuota) {
+        setCoinQuota({
+          limit: Number(data.coinQuota.limit ?? 5),
+          used: Number(data.coinQuota.used ?? 0),
+          remaining: Number(data.coinQuota.remaining ?? 5),
+        });
+      }
     } catch {
       setReady(true);
     }
@@ -514,6 +531,9 @@ export function CustomerSupportWidget() {
                 <div style={{ fontWeight: 800, fontSize: 14 }}>ETHcryptohub Support</div>
                 <div style={{ fontSize: 11, color: '#bae6fd' }}>
                   English · हिन्दी · Hinglish · {ticketStatus}
+                </div>
+                <div data-testid="support-coin-quota" style={{ fontSize: 10, color: '#7dd3fc', marginTop: 2 }}>
+                  Coin analyses remaining: {coinQuota.remaining}/{coinQuota.limit}
                 </div>
               </div>
             </div>

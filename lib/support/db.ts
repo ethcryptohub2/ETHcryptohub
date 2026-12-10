@@ -16,6 +16,7 @@ export type SupportSettingsRow = {
   global_enabled: boolean;
   ai_auto_reply_enabled: boolean;
   welcome_message: string;
+  daily_coin_analysis_limit: number;
   updated_at: string;
 };
 
@@ -73,6 +74,21 @@ export async function ensureSupportSchema(): Promise<void> {
         INSERT INTO public.support_settings (id, global_enabled, ai_auto_reply_enabled)
         VALUES (1, TRUE, TRUE)
         ON CONFLICT (id) DO NOTHING;
+
+        ALTER TABLE public.support_settings
+          ADD COLUMN IF NOT EXISTS daily_coin_analysis_limit INTEGER NOT NULL DEFAULT 5;
+        ALTER TABLE public.support_settings
+          DROP CONSTRAINT IF EXISTS support_settings_daily_coin_analysis_limit_check;
+        ALTER TABLE public.support_settings
+          ADD CONSTRAINT support_settings_daily_coin_analysis_limit_check
+          CHECK (daily_coin_analysis_limit BETWEEN 1 AND 50);
+
+        CREATE TABLE IF NOT EXISTS public.support_coin_analysis_usage (
+          user_id BIGINT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+          usage_date DATE NOT NULL,
+          used_count INTEGER NOT NULL DEFAULT 0 CHECK (used_count >= 0),
+          PRIMARY KEY (user_id, usage_date)
+        );
 
         CREATE TABLE IF NOT EXISTS public.support_user_permissions (
           user_id BIGINT PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
@@ -163,7 +179,9 @@ export async function getSupportAccessState(userId: number): Promise<{
   await ensureSupportSchema();
   const [settingsRes, permRes] = await Promise.all([
     query<SupportSettingsRow>(
-      `SELECT global_enabled, ai_auto_reply_enabled, welcome_message, updated_at::TEXT
+      `SELECT global_enabled, ai_auto_reply_enabled, welcome_message,
+              COALESCE(daily_coin_analysis_limit, 5)::int AS daily_coin_analysis_limit,
+              updated_at::TEXT
          FROM public.support_settings WHERE id = 1 LIMIT 1`,
     ),
     query<{ support_enabled: boolean }>(
@@ -175,6 +193,7 @@ export async function getSupportAccessState(userId: number): Promise<{
     global_enabled: true,
     ai_auto_reply_enabled: true,
     welcome_message: 'Hi! Ask SmartExit Support in English, Hindi, or Hinglish.',
+    daily_coin_analysis_limit: 5,
     updated_at: new Date().toISOString(),
   };
   const userAllowed = permRes.rows[0]?.support_enabled ?? true;
