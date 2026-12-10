@@ -10,7 +10,7 @@ const catalogue = [
   { asset: equity('TSLA', 'Tesla'), alias: /\b(tsla|tesla)\b/i },
   { asset: equity('MSFT', 'Microsoft'), alias: /\b(msft|microsoft)\b/i },
   { asset: equity('CAT', 'Caterpillar', 'NYSE'), alias: /\bcaterpillar\b|\bcat (?:stock|shares)\b/i },
-  { asset: { ticker: 'XAU/USD', name: 'Gold', category: 'commodity', venue: 'OTC reference market', description: 'USD per troy ounce of gold. Interest rates and currency moves affect valuation.' }, alias: /\b(gold|xau(?:\/?usd)?)\b|सोना|सोने/i },
+  { asset: { ticker: 'GC=F', name: 'Gold', category: 'commodity', venue: 'OTC reference market', description: 'USD per troy ounce of gold. Interest rates and currency moves affect valuation.' }, alias: /\b(gold|xau(?:\/?usd)?)\b|सोना|सोने/i },
 ];
 const currencies = 'EUR|USD|JPY|GBP|INR|AUD|CAD|CHF|NZD';
 const fx = new RegExp('\\b(' + currencies + ')[ /-]?(' + currencies + ')\\b', 'i');
