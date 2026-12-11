@@ -157,8 +157,13 @@ export class ProviderHealthTracker {
     this.dailyWindowStart = 0;
   }
 
-  snapshot(now = Date.now(), minuteWeightUsed = 0, minuteWeightLimit: number | null = null): ProviderHealthSnapshot {
-    this.rollDailyWindowIfNeeded(now);
+  private createSnapshot(
+    now: number,
+    minuteWeightUsed: number,
+    minuteWeightLimit: number | null,
+  ): ProviderHealthSnapshot {
+    const dayMs = 24 * 60 * 60_000;
+    const hasCurrentWindow = this.dailyWindowStart > 0 && now - this.dailyWindowStart < dayMs;
     let effectiveState: ProviderCircuitState = this.circuitState;
     if (!this.enabled) effectiveState = 'DISABLED';
     else if (!this.configured) effectiveState = 'UNCONFIGURED';
@@ -179,12 +184,21 @@ export class ProviderHealthTracker {
       lastErrorSanitized: this.lastErrorSanitized,
       quota: {
         dailyLimit: this.dailyLimit,
-        dailyUsed: this.dailyUsed,
+        dailyUsed: hasCurrentWindow ? this.dailyUsed : 0,
         minuteWeightLimit,
         minuteWeightUsed,
-        resetAt: this.dailyWindowStart > 0 ? this.dailyWindowStart + 24 * 60 * 60_000 : null,
+        resetAt: hasCurrentWindow ? this.dailyWindowStart + dayMs : now + dayMs,
       },
       capabilities: this.capabilities,
     };
+  }
+
+  snapshot(now = Date.now(), minuteWeightUsed = 0, minuteWeightLimit: number | null = null): ProviderHealthSnapshot {
+    this.rollDailyWindowIfNeeded(now);
+    return this.createSnapshot(now, minuteWeightUsed, minuteWeightLimit);
+  }
+
+  peekSnapshot(now = Date.now(), minuteWeightUsed = 0, minuteWeightLimit: number | null = null): ProviderHealthSnapshot {
+    return this.createSnapshot(now, minuteWeightUsed, minuteWeightLimit);
   }
 }

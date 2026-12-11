@@ -97,15 +97,14 @@ export class BinanceWsKlineEngine {
   private onClosedCandle?: (symbol: string, timeframe: CandleTimeframe, candle: CachedCandle) => void;
 
   getHealth(now = Date.now()): WsEngineHealth {
-    if (
+    const state =
       this.state === 'CONNECTED' &&
       this.lastMessageAt !== null &&
       now - this.lastMessageAt > STALE_THRESHOLD_MS
-    ) {
-      this.state = 'STALE';
-    }
+        ? 'STALE'
+        : this.state;
     return {
-      state: this.state,
+      state,
       activeConnections: this.sockets.filter((s) => s.readyState === WebSocket.OPEN).length,
       subscribedStreams: this.subscribedStreams,
       lastMessageAt: this.lastMessageAt,
