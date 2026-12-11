@@ -52,6 +52,20 @@ export function isFreshCoinMarketObservation(timeframe: string, observedAt: numb
     now - observedAt <= maxAgeMs;
 }
 
+export function latestFreshCoinMarketCandle<T extends { closeTime: number; close: number }>(
+  candles: T[],
+  timeframe: string,
+  now = Date.now(),
+): T | null {
+  return candles
+    .filter(candle =>
+      isFreshCoinMarketObservation(timeframe, candle.closeTime, now) &&
+      Number.isFinite(candle.close) &&
+      candle.close > 0,
+    )
+    .reduce<T | null>((latest, candle) => !latest || candle.closeTime > latest.closeTime ? candle : latest, null);
+}
+
 export function hasFreshCoinMarketPrice(input: {
   timeframe: string;
   price: number | null;

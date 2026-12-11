@@ -41,8 +41,16 @@ type HubCandlesResult = {
 const inFlightHubCandleRequests = new Map<string, Promise<HubCandlesResult>>();
 
 export function resolveMarketDataHubConfig(env: NodeJS.ProcessEnv = process.env): MarketDataHubClientConfig | null {
-  const primary = env.SMARTEXIT_MARKET_DATA_HUB_URL?.trim() || env.SMARTEXIT_AI_HUB_URL?.trim() || '';
-  const apiKey = env.SMARTEXIT_MARKET_DATA_HUB_API_KEY?.trim() || env.SMARTEXIT_AI_HUB_API_KEY?.trim() || '';
+  const primary =
+    env.SMARTEXIT_MARKET_DATA_HUB_URL?.trim() ||
+    env.SMARTEXIT_AI_HUB_URL?.trim() ||
+    env.AI_GATEWAY_URL?.trim() ||
+    '';
+  const apiKey =
+    env.SMARTEXIT_MARKET_DATA_HUB_API_KEY?.trim() ||
+    env.SMARTEXIT_AI_HUB_API_KEY?.trim() ||
+    env.AI_GATEWAY_API_KEY?.trim() ||
+    '';
   if (!primary || !apiKey) return null;
   return {
     primaryBaseUrl: primary.replace(/\/+$/, ''),

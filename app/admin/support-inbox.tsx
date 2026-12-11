@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { SupportMarkdown } from '../support-markdown';
 
 type SupportSettings = {
   global_enabled: boolean;
@@ -269,7 +270,11 @@ export function AdminSupportInbox() {
                   {conv.unread_for_admin > 0 ? ` (${conv.unread_for_admin} new)` : ''}
                 </div>
                 <div className="muted" style={{ fontSize: 11 }}>{conv.customer_email}</div>
-                <div style={{ fontSize: 12, marginTop: 4 }}>{conv.latest_message?.slice(0, 80) || 'No messages yet'}</div>
+                <div style={{ fontSize: 12, marginTop: 4, maxHeight: 36, overflow: 'hidden' }}>
+                  {conv.latest_message
+                    ? <SupportMarkdown content={conv.latest_message} />
+                    : 'No messages yet'}
+                </div>
               </button>
             ))}
           </div>
@@ -301,7 +306,9 @@ export function AdminSupportInbox() {
                   return (
                     <div key={m.id} style={{ padding: 8, borderRadius: 8, border: '1px solid var(--border-color, #e2e8f0)' }}>
                       <div className="mono" style={{ fontSize: 11 }}>{m.sender_role} · {new Date(m.created_at).toLocaleString()}</div>
-                      <div style={{ fontSize: 13, marginTop: 4 }}>{m.content}</div>
+                      <div style={{ fontSize: 13, marginTop: 4 }}>
+                        <SupportMarkdown content={m.content} />
+                      </div>
                       {msgAtts.map((a) => (
                         <div key={a.id} style={{ marginTop: 6 }}>
                           {/* eslint-disable-next-line @next/next/no-img-element */}

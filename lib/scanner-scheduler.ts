@@ -38,6 +38,7 @@ import {
 import { binanceWsKlineEngine } from './ws-kline-engine';
 import { BinanceFuturesMarketsService, BinanceMarketDataError } from '../smartexit/apps/api/src/services/binance-futures-markets';
 import { BinanceMarketScannerService, recommendedMaxAgeSeconds } from '../smartexit/apps/api/src/services/market-scanner';
+import { summarizeScannerError } from './scanner-error-summary';
 
 export const FULL_SCAN_INTERVAL_MS = 300_000; // 5 minutes
 export const DEFAULT_V2_BATCH_SIZE = 32;
@@ -758,6 +759,7 @@ async function executeCoordinatedV2Cycle(options: {
     }
     return finalState;
   } catch (err) {
+    console.error('[ScannerScheduler] V2 cycle failed:', summarizeScannerError(err));
     const cbErr = binanceRateLimiter.getStatus();
     const isCooldown = err instanceof BinanceCooldownError || cbErr.state === 'OPEN';
     const errorState: ScannerV2PersistedState = {
@@ -806,7 +808,9 @@ export function startFiveMinuteScheduler(): void {
   if (globalForScheduler.__smartexitSchedulerTimer) return;
   globalForScheduler.__smartexitSchedulerTimer = setInterval(() => {
     if (globalForScheduler.__smartexitActiveCyclePromise) return; // Never overlap cycles
-    void triggerCoordinatedV2Scan({ timeframe: '15m', deliverNotifications: true });
+    void triggerCoordinatedV2Scan({ timeframe: '15m', deliverNotifications: true }).catch((error) => {
+      console.error('[ScannerScheduler] Scheduled V2 scan failed:', summarizeScannerError(error));
+    });
   }, FULL_SCAN_INTERVAL_MS);
 }
 

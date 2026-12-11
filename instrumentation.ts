@@ -23,6 +23,7 @@ export async function register() {
       const { ensureBinanceCooldownHydrated } = await import('./lib/binance-rate-limit-db');
       const cb = await ensureBinanceCooldownHydrated();
       const { startFiveMinuteScheduler, startDemoAutomationLoop, triggerCoordinatedV2Scan } = await import('./lib/scanner-scheduler');
+      const { summarizeScannerError } = await import('./lib/scanner-error-summary');
       startFiveMinuteScheduler();
       startDemoAutomationLoop();
 
@@ -36,7 +37,9 @@ export async function register() {
       }
       if (process.env.DISABLE_STARTUP_SCAN !== 'true') {
         setTimeout(() => {
-          void triggerCoordinatedV2Scan({ timeframe: '15m', deliverNotifications: true }).catch(() => {});
+          void triggerCoordinatedV2Scan({ timeframe: '15m', deliverNotifications: true }).catch((error) => {
+            console.error('[Instrumentation] Startup scanner cycle failed:', summarizeScannerError(error));
+          });
         }, 8_000);
       }
     } catch (err) {

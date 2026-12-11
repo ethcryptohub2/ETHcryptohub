@@ -2,6 +2,7 @@
 
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { SupportMarkdown } from './support-markdown';
 
 type SupportMessage = {
   id: string;
@@ -694,7 +695,7 @@ export function CustomerSupportWidget() {
                     <span>{isUser ? 'You' : msg.sender_role === 'ADMIN' ? 'Support Admin' : msg.sender_role === 'SYSTEM' ? 'Ticket Update' : 'AI Support'} · {avatar}</span>
                     <span>{formatTime(msg.created_at)}</span>
                   </div>
-                  <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{msg.content}</div>
+                  <SupportMarkdown content={msg.content} />
                   {msgAttachments.length > 0 ? (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                       {msgAttachments.map((att) => (

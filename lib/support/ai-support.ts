@@ -7,17 +7,81 @@ import type { SupportLanguage } from './db';
 import type { User } from '../auth';
 import { resolveSupportRequest } from './assets';
 import { loadReferenceFacts } from './reference-data';
-import { fetchHubCandlesWithBackup } from '../market-data-hub-client';
+import { fetchAlternativePublicCandles, fetchHubCandlesWithBackup, resolveMarketDataHubConfig } from '../market-data-hub-client';
 import { loadSupportCustomerFacts } from './customer-context';
 import {
   formatCoinMarketFacts,
   getCoinAnalysisQuota,
-  isFreshCoinMarketObservation,
+  latestFreshCoinMarketCandle,
   loadCoinMarketEvidence,
   loadKnownSupportSymbols,
   quotaExhaustedReply,
   type CoinQuota,
 } from './coin-analysis';
+
+type FreshSupportMarketObservation = {
+  source: string;
+  close: number;
+  closeTime: number;
+};
+
+const PUBLIC_MARKET_SOURCE_LABELS = {
+  BYBIT_PUBLIC: 'Bybit public market data',
+  OKX_PUBLIC: 'OKX public market data',
+  GATEIO_PUBLIC: 'Gate.io public market data',
+} as const;
+
+const inFlightSupportMarketRequests = new Map<string, Promise<FreshSupportMarketObservation | null>>();
+
+async function fetchFreshSupportMarketObservation(symbol: string): Promise<FreshSupportMarketObservation | null> {
+  const key = symbol.toUpperCase();
+  const existing = inFlightSupportMarketRequests.get(key);
+  if (existing) return existing;
+
+  const request = (async (): Promise<FreshSupportMarketObservation | null> => {
+    let candles: Array<{ closeTime: number; close: number }> = [];
+    let source: string | null = null;
+    try {
+      const config = resolveMarketDataHubConfig();
+      const hub = await fetchHubCandlesWithBackup(
+        key,
+        '15m',
+        50,
+        config ? { ...config, timeoutMs: 4000 } : null,
+        { forceRefresh: true },
+      );
+      if (hub) {
+        candles = hub.candles;
+        source = `Market Data Hub (${hub.provider})`;
+      }
+    } catch (error) {
+      console.warn(
+        '[support-ai] Market Data Hub unavailable',
+        error instanceof Error ? error.message.slice(0, 80) : 'error',
+      );
+    }
+
+    const now = Date.now();
+    let candle = latestFreshCoinMarketCandle(candles, '15m', now);
+    if (!candle) {
+      const alternative = await fetchAlternativePublicCandles(key, '15m', 50, fetch, 3000);
+      if (alternative) {
+        candle = latestFreshCoinMarketCandle(alternative.candles, '15m', Date.now());
+        if (candle) source = PUBLIC_MARKET_SOURCE_LABELS[alternative.provider];
+      }
+    }
+    return candle && source ? { source, close: candle.close, closeTime: candle.closeTime } : null;
+  })();
+
+  inFlightSupportMarketRequests.set(key, request);
+  try {
+    return await request;
+  } finally {
+    if (inFlightSupportMarketRequests.get(key) === request) {
+      inFlightSupportMarketRequests.delete(key);
+    }
+  }
+}
 
 export type SupportAiReply = {
   content: string;
@@ -31,7 +95,7 @@ export type SupportAiReply = {
 const SUPPORT_SYSTEM_PROMPT = [
   'You are SmartExit Customer Support for ETHcryptohub.',
   'Reply in the user language: English, Hindi (Devanagari), or Hinglish (Romanized Hindi+English).',
-  'Give concise conversational answers. For market analysis, use a professional, mobile-friendly format of at most 120 words unless asked for detail: asset/timeframe; verified price, source, timestamp and 24h change; available trend/indicators; support/resistance; market bias and risk; concise conclusion. Omit unavailable fields instead of guessing.',
+  'Give concise conversational answers without restating the question or repeating advice. For market analysis, use a compact professional card of at most 90 words: asset/timeframe, verified price/source/timestamp/24h change, available trend and RSI/MACD, support/resistance, risk, and one justified assessment. Use short Markdown bullets; omit unavailable fields instead of guessing.',
   'Use WAIT/LONG/SHORT assessment only when the verified facts support it, and clarify it is advisory, not an order. Never give entry, stop-loss, or take-profit levels unless those levels are explicitly calculated and present in Authorized market facts.',
   'Rules:',
   '1. Advisory and product help ONLY. You have no tools to place, cancel, or modify exchange orders or trades. Never say you executed a trade.',
@@ -142,26 +206,13 @@ export async function generateSupportAiReply(input: {
       const snapshot = await loadCoinMarketEvidence(asset.ticker);
       if (snapshot?.hasFreshNumericPrice) verified = formatCoinMarketFacts(snapshot);
       else {
-        let hub = null;
-        try {
-          hub = await fetchHubCandlesWithBackup(asset.ticker, '15m', 50, undefined, { forceRefresh: true });
-        } catch (error) {
-          console.warn(
-            '[support-ai] Market Data Hub unavailable',
-            error instanceof Error ? error.message.slice(0, 80) : 'error',
-          );
-        }
-        const now = Date.now();
-        const candle = hub?.candles
-          .filter(c => isFreshCoinMarketObservation('15m', c.closeTime, now) && Number.isFinite(c.close) && c.close > 0)
-          .sort((a, b) => a.closeTime - b.closeTime)
-          .at(-1);
-        if (hub && candle) {
+        const observation = await fetchFreshSupportMarketObservation(asset.ticker);
+        if (observation) {
           verified = [
-            `Source: Market Data Hub (${hub.provider})`,
+            `Source: ${observation.source}`,
             `Asset: ${asset.ticker}; timeframe: 15m`,
-            `Last completed close: ${candle.close} USDT`,
-            `As of: ${new Date(candle.closeTime).toISOString()}`,
+            `Last completed close: ${observation.close} USDT`,
+            `As of: ${new Date(observation.closeTime).toISOString()}`,
             'Other indicators and 24h change are unavailable from this observation.',
           ].join('. ');
         }
