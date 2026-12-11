@@ -35,6 +35,15 @@ export function isWatchdogRuntimeApproved(): boolean {
   );
 }
 
+export function didWatchdogRecoverySucceed(
+  recoveryStartedAt: string,
+  lastSuccessfulScanAt: string | null,
+): boolean {
+  const startedAt = Date.parse(recoveryStartedAt);
+  const successAt = lastSuccessfulScanAt ? Date.parse(lastSuccessfulScanAt) : 0;
+  return Number.isFinite(startedAt) && successAt > startedAt;
+}
+
 async function persistWatchdogState(state: WatchdogState, incidents: WatchdogIncident[]): Promise<void> {
   try {
     const { query } = await import('./db');
@@ -123,7 +132,10 @@ export async function runSystemWatchdogCheck(): Promise<WatchdogState> {
     recoveryAttempted = true;
     try {
       const result = await triggerCoordinatedV2Scan({ timeframe: '15m', deliverNotifications: false });
-      recoverySucceeded = result.deduplicated || Boolean(result.state.lastSuccessfulScanAt);
+      recoverySucceeded = didWatchdogRecoverySucceed(
+        checkedAt,
+        result.state.lastSuccessfulScanAt,
+      );
       if (!recoverySucceeded) {
         incidents.push({
           at: new Date().toISOString(),
