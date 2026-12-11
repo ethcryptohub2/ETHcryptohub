@@ -32,8 +32,42 @@ export type CoinMarketEvidence = {
   intelligenceRank: number | null;
   intelligenceMovePct3h: number | null;
   intelligenceSource: typeof SMARTEXIT_INTELLIGENCE_SOURCE | null;
-  hasNumericPrice: boolean;
+  hasFreshNumericPrice: boolean;
 };
+
+const SUPPORT_CANDLE_MAX_AGE_MS: Record<string, number> = {
+  '1m': 2 * 60_000,
+  '3m': 4 * 60_000,
+  '5m': 6 * 60_000,
+  '15m': 16 * 60_000,
+  '1h': 61 * 60_000,
+  '4h': 241 * 60_000,
+};
+
+export function isFreshCoinMarketObservation(timeframe: string, observedAt: number, now = Date.now()): boolean {
+  const maxAgeMs = SUPPORT_CANDLE_MAX_AGE_MS[timeframe];
+  return maxAgeMs !== undefined &&
+    Number.isFinite(observedAt) &&
+    observedAt <= now &&
+    now - observedAt <= maxAgeMs;
+}
+
+export function hasFreshCoinMarketPrice(input: {
+  timeframe: string;
+  price: number | null;
+  candleCloseAt: string | null;
+  snapshotSavedAt: string | null;
+}, now = Date.now()): boolean {
+  if (input.price === null || !Number.isFinite(input.price) || input.price <= 0 || !input.candleCloseAt || !input.snapshotSavedAt) {
+    return false;
+  }
+  const candleCloseMs = Date.parse(input.candleCloseAt);
+  const snapshotSavedMs = Date.parse(input.snapshotSavedAt);
+  return isFreshCoinMarketObservation(input.timeframe, candleCloseMs, now) &&
+    Number.isFinite(snapshotSavedMs) &&
+    candleCloseMs <= snapshotSavedMs &&
+    snapshotSavedMs <= now;
+}
 
 const ANALYSIS_HINT =
   /\b(analy[sz]e|analysis|price|trend|rsi|macd|support|resistance|momentum|outlook|chart|indicator|risk|target|kitna|kya chal|kaise chal|price kya|review)\b/i;
@@ -105,7 +139,7 @@ export async function loadCoinMarketEvidence(symbol: string): Promise<CoinMarket
   }>(
     `SELECT timeframe, scanned_at::TEXT, candidate_json
        FROM public.scanner_candidate_snapshots
-      WHERE symbol = $1
+      WHERE exchange = 'BINANCE' AND symbol = $1
       ORDER BY CASE timeframe WHEN '15m' THEN 0 WHEN '1h' THEN 1 WHEN '5m' THEN 2 ELSE 3 END,
                scanned_at DESC
       LIMIT 1`,
@@ -120,9 +154,11 @@ export async function loadCoinMarketEvidence(symbol: string): Promise<CoinMarket
   const sr = (json.supportResistance ?? {}) as Record<string, unknown>;
   const supertrend = (json.supertrend ?? {}) as Record<string, unknown>;
   const warnings = Array.isArray(json.warnings) ? json.warnings.map((w) => String(w)).slice(0, 4) : [];
-  const scannedAt = typeof json.lastCandleCloseAt === 'string' ? json.lastCandleCloseAt : row.scanned_at;
+  const candleCloseAt = typeof json.lastCandleCloseAt === 'string' ? json.lastCandleCloseAt : null;
+  const scannedAt = candleCloseAt ?? row.scanned_at;
   const scannedMs = Date.parse(scannedAt);
-  const freshnessMinutes = Number.isFinite(scannedMs) ? Math.max(0, Math.round((Date.now() - scannedMs) / 60000)) : -1;
+  const now = Date.now();
+  const freshnessMinutes = Number.isFinite(scannedMs) ? Math.floor((now - scannedMs) / 60000) : -1;
   const price = asFiniteNumber(json.price);
 
   let intelligenceRank: number | null = null;
@@ -167,14 +203,19 @@ export async function loadCoinMarketEvidence(symbol: string): Promise<CoinMarket
     intelligenceRank,
     intelligenceMovePct3h,
     intelligenceSource,
-    hasNumericPrice: price !== null && price > 0 && scannedMs <= Date.now() && freshnessMinutes >= 0 && freshnessMinutes <= 1440,
+    hasFreshNumericPrice: hasFreshCoinMarketPrice({
+      timeframe: row.timeframe,
+      price,
+      candleCloseAt,
+      snapshotSavedAt: row.scanned_at,
+    }, now),
   };
 }
 
 export function formatCoinMarketFacts(evidence: CoinMarketEvidence): string {
   const lines = [
     `Authorized market facts for ${evidence.symbol} (read-only scanner snapshot, timeframe ${evidence.timeframe}).`,
-    `Historical scanner snapshot as of ${evidence.scannedAt} (~${evidence.freshnessMinutes} minutes old).`,
+    `SmartExit scanner observation as of ${evidence.scannedAt} (~${evidence.freshnessMinutes} minutes since candle close).`,
     evidence.price !== null ? `Last scanner price: ${evidence.price}` : 'Last scanner price: unavailable.',
     evidence.priceChangePercent24h !== null ? `24h change %: ${evidence.priceChangePercent24h}` : '24h change %: unavailable.',
     `EMA trend: ${evidence.trend ?? 'unavailable'}; Supertrend: ${evidence.supertrend ?? 'unavailable'}.`,

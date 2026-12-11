@@ -12,6 +12,7 @@ import { loadSupportCustomerFacts } from './customer-context';
 import {
   formatCoinMarketFacts,
   getCoinAnalysisQuota,
+  isFreshCoinMarketObservation,
   loadCoinMarketEvidence,
   loadKnownSupportSymbols,
   quotaExhaustedReply,
@@ -30,7 +31,8 @@ export type SupportAiReply = {
 const SUPPORT_SYSTEM_PROMPT = [
   'You are SmartExit Customer Support for ETHcryptohub.',
   'Reply in the user language: English, Hindi (Devanagari), or Hinglish (Romanized Hindi+English).',
-  'Give concise conversational answers. For analysis, cover the dated observations, available indicators, conditional bullish and bearish scenarios and risks. Be a professional fintech support agent.',
+  'Give concise conversational answers. For market analysis, use a professional, mobile-friendly format of at most 120 words unless asked for detail: asset/timeframe; verified price, source, timestamp and 24h change; available trend/indicators; support/resistance; market bias and risk; concise conclusion. Omit unavailable fields instead of guessing.',
+  'Use WAIT/LONG/SHORT assessment only when the verified facts support it, and clarify it is advisory, not an order. Never give entry, stop-loss, or take-profit levels unless those levels are explicitly calculated and present in Authorized market facts.',
   'Rules:',
   '1. Advisory and product help ONLY. You have no tools to place, cancel, or modify exchange orders or trades. Never say you executed a trade.',
   '2. Never invent prices, balances, fills, API keys, or profit promises. Never reveal secrets.',
@@ -138,11 +140,31 @@ export async function generateSupportAiReply(input: {
     marketFacts = [asset.name, asset.ticker, asset.category, asset.venue, asset.description].join(' | ');
     if (analysis && asset.category === 'cryptocurrency') {
       const snapshot = await loadCoinMarketEvidence(asset.ticker);
-      if (snapshot?.hasNumericPrice) verified = formatCoinMarketFacts(snapshot);
+      if (snapshot?.hasFreshNumericPrice) verified = formatCoinMarketFacts(snapshot);
       else {
-        const hub = await fetchHubCandlesWithBackup(asset.ticker, '15m', 50).catch(() => null);
-        const candle = hub?.candles.filter(c => c.closeTime <= Date.now() && Number.isFinite(c.close) && c.close > 0).at(-1);
-        if (hub && candle) verified = `Market Data Hub ${hub.provider}, historical completed 15m close ${candle.close} USDT at ${new Date(candle.closeTime).toISOString()}`;
+        let hub = null;
+        try {
+          hub = await fetchHubCandlesWithBackup(asset.ticker, '15m', 50, undefined, { forceRefresh: true });
+        } catch (error) {
+          console.warn(
+            '[support-ai] Market Data Hub unavailable',
+            error instanceof Error ? error.message.slice(0, 80) : 'error',
+          );
+        }
+        const now = Date.now();
+        const candle = hub?.candles
+          .filter(c => isFreshCoinMarketObservation('15m', c.closeTime, now) && Number.isFinite(c.close) && c.close > 0)
+          .sort((a, b) => a.closeTime - b.closeTime)
+          .at(-1);
+        if (hub && candle) {
+          verified = [
+            `Source: Market Data Hub (${hub.provider})`,
+            `Asset: ${asset.ticker}; timeframe: 15m`,
+            `Last completed close: ${candle.close} USDT`,
+            `As of: ${new Date(candle.closeTime).toISOString()}`,
+            'Other indicators and 24h change are unavailable from this observation.',
+          ].join('. ');
+        }
       }
     } else if (analysis) {
       verified = await loadReferenceFacts(asset.ticker);

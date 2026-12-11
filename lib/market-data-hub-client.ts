@@ -31,6 +31,15 @@ export interface MarketDataHubClientConfig {
   timeoutMs?: number;
 }
 
+type HubCandlesResult = {
+  candles: CachedCandle[];
+  provider: string;
+  source: 'HUB_PRIMARY' | 'HUB_BACKUP' | 'LOCAL_CACHE';
+  crossValidated: boolean;
+} | null;
+
+const inFlightHubCandleRequests = new Map<string, Promise<HubCandlesResult>>();
+
 export function resolveMarketDataHubConfig(env: NodeJS.ProcessEnv = process.env): MarketDataHubClientConfig | null {
   const primary = env.SMARTEXIT_MARKET_DATA_HUB_URL?.trim() || env.SMARTEXIT_AI_HUB_URL?.trim() || '';
   const apiKey = env.SMARTEXIT_MARKET_DATA_HUB_API_KEY?.trim() || env.SMARTEXIT_AI_HUB_API_KEY?.trim() || '';
@@ -54,14 +63,10 @@ export async function fetchHubCandlesWithBackup(
   timeframe: CandleTimeframe,
   limit = 210,
   config: MarketDataHubClientConfig | null = resolveMarketDataHubConfig(),
-): Promise<{
-  candles: CachedCandle[];
-  provider: string;
-  source: 'HUB_PRIMARY' | 'HUB_BACKUP' | 'LOCAL_CACHE';
-  crossValidated: boolean;
-} | null> {
+  options: { forceRefresh?: boolean } = {},
+): Promise<HubCandlesResult> {
   const cached = sharedCandleCache.assess('BINANCE', symbol, timeframe);
-  if (cached.candles.length >= Math.min(limit, 50) && (cached.status === 'FRESH_LIVE' || cached.status === 'VALID_CACHED')) {
+  if (!options.forceRefresh && cached.candles.length >= Math.min(limit, 50) && (cached.status === 'FRESH_LIVE' || cached.status === 'VALID_CACHED')) {
     return {
       candles: cached.candles.slice(-limit),
       provider: 'CACHE',
@@ -71,60 +76,72 @@ export async function fetchHubCandlesWithBackup(
   }
 
   if (!config) return null;
-  const fetchFn = config.fetchImpl ?? fetch;
-  const timeoutMs = config.timeoutMs ?? 8000;
-  const endpoints: Array<{ url: string; source: 'HUB_PRIMARY' | 'HUB_BACKUP' }> = [
-    { url: config.primaryBaseUrl, source: 'HUB_PRIMARY' },
-    ...(config.backupBaseUrl ? [{ url: config.backupBaseUrl, source: 'HUB_BACKUP' as const }] : []),
-  ];
+  const requestKey = `${symbol.toUpperCase()}|${timeframe}|${limit}|${config.primaryBaseUrl}|${config.backupBaseUrl ?? ''}`;
+  const existing = inFlightHubCandleRequests.get(requestKey);
+  if (existing) return existing;
 
-  const cbStatus = binanceRateLimiter.getStatus();
+  const request = (async (): Promise<HubCandlesResult> => {
+    const fetchFn = config.fetchImpl ?? fetch;
+    const timeoutMs = config.timeoutMs ?? 8000;
+    const endpoints: Array<{ url: string; source: 'HUB_PRIMARY' | 'HUB_BACKUP' }> = [
+      { url: config.primaryBaseUrl, source: 'HUB_PRIMARY' },
+      ...(config.backupBaseUrl ? [{ url: config.backupBaseUrl, source: 'HUB_BACKUP' as const }] : []),
+    ];
+    const cbStatus = binanceRateLimiter.getStatus();
 
-  for (const endpoint of endpoints) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const target = `${endpoint.url}/api/v1/market-data/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&limit=${limit}&crossValidate=true`;
-      const res = await fetchFn(target, {
-        headers: {
-          Authorization: `Bearer ${config.apiKey}`,
-          Accept: 'application/json',
-        },
-        signal: controller.signal,
-        cache: 'no-store',
-      });
-      if (!res.ok) continue;
-      const body = (await res.json()) as HubCandleResponse;
-      if (!body.ok || !Array.isArray(body.candles) || body.candles.length === 0) continue;
+    for (const endpoint of endpoints) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const target = `${endpoint.url}/api/v1/market-data/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&limit=${limit}&crossValidate=true`;
+        const res = await fetchFn(target, {
+          headers: {
+            Authorization: `Bearer ${config.apiKey}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (!res.ok) continue;
+        const body = (await res.json()) as HubCandleResponse;
+        if (!body.ok || !Array.isArray(body.candles) || body.candles.length === 0) continue;
 
-      // Never treat alternative exchange data as Binance execution readiness during active Binance cooldown
-      if (cbStatus.state === 'OPEN' && body.provider === 'BINANCE_FUTURES') {
-        continue;
+        if (cbStatus.state === 'OPEN' && body.provider === 'BINANCE_FUTURES') {
+          continue;
+        }
+
+        const normalized: CachedCandle[] = body.candles.map((c) => ({
+          openTime: c.openTime,
+          closeTime: c.closeTime,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+          volume: c.volume,
+        }));
+        sharedCandleCache.setHistory('BINANCE', symbol, timeframe, normalized);
+        return {
+          candles: normalized,
+          provider: body.provider,
+          source: endpoint.source,
+          crossValidated: Boolean(body.crossValidated),
+        };
+      } catch {
+        // Try backup gateway.
+      } finally {
+        clearTimeout(timer);
       }
+    }
 
-      const normalized: CachedCandle[] = body.candles.map((c) => ({
-        openTime: c.openTime,
-        closeTime: c.closeTime,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-        volume: c.volume,
-      }));
-      sharedCandleCache.setHistory('BINANCE', symbol, timeframe, normalized);
-      return {
-        candles: normalized,
-        provider: body.provider,
-        source: endpoint.source,
-        crossValidated: Boolean(body.crossValidated),
-      };
-    } catch {
-      // Try backup gateway
-    } finally {
-      clearTimeout(timer);
+    return null;
+  })();
+  inFlightHubCandleRequests.set(requestKey, request);
+  try {
+    return await request;
+  } finally {
+    if (inFlightHubCandleRequests.get(requestKey) === request) {
+      inFlightHubCandleRequests.delete(requestKey);
     }
   }
-
-  return null;
 }
 
 function tfMs(timeframe: CandleTimeframe): number {
