@@ -1,12 +1,31 @@
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+const STAGING_RENDER_SERVICE_ID = 'srv-dc3ute6q1p3s73cdssl0';
+const STAGING_RENDER_BRANCH = 'functional-staging';
+const PRODUCTION_NEON_BRANCH_ID = 'br-red-block-bizcjxvp';
+
 function extractPublicRef(urlStr?: string): string | null {
   if (!urlStr) return null;
   try {
     const url = new URL(urlStr);
     const match = /^([a-z0-9-]+)\.supabase\.co$/i.exec(url.hostname);
     return match?.[1]?.toLowerCase() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function getDatabaseIdentity(env: NodeJS.ProcessEnv): string | null {
+  const connectionString = env.SUPABASE_DB_URL ?? env.DATABASE_URL;
+  if (!connectionString) return null;
+
+  try {
+    const url = new URL(connectionString);
+    if (!['postgres:', 'postgresql:'].includes(url.protocol)) return null;
+    const database = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+    if (!url.hostname || !database) return null;
+    return `${url.hostname.toLowerCase()}/${database}`;
   } catch {
     return null;
   }
@@ -65,6 +84,32 @@ export async function GET() {
   // Staging / Preview Classification
   const isPreview = vercelEnv === 'preview' || deploymentEnv === 'staging';
   if (isPreview) {
+    if (env.RENDER === 'true') {
+      const renderEnvironment = env.SMARTEXIT_RENDER_PROJECT_ENVIRONMENT?.trim().toLowerCase();
+      const databaseIdentity = getDatabaseIdentity(env);
+      const verifiedDatabaseIdentity = env.SMARTEXIT_STAGING_DIAGNOSTICS_DB_IDENTITY?.trim();
+      const neonBranchId = env.SMARTEXIT_STAGING_NEON_BRANCH_ID?.trim();
+      const isApprovedRenderStaging =
+        env.RENDER_SERVICE_ID === STAGING_RENDER_SERVICE_ID &&
+        env.RENDER_GIT_BRANCH === STAGING_RENDER_BRANCH &&
+        renderEnvironment === 'staging' &&
+        databaseIdentity !== null &&
+        verifiedDatabaseIdentity === databaseIdentity &&
+        (dbRef !== 'neon' || (Boolean(neonBranchId) && neonBranchId !== PRODUCTION_NEON_BRANCH_ID));
+
+      if (!isApprovedRenderStaging) {
+        return Response.json(
+          {
+            ok: false,
+            status: 'FAILED_CLOSED',
+            label: 'Config Inconsistent (Fail-Closed)',
+            error: 'Render Staging service, environment, Neon branch, or database identity is missing or does not match its verified pin.',
+          },
+          { status: 500 },
+        );
+      }
+    }
+
     // Staging must NEVER point to Production
     if (activeRef === prodExpectedRef) {
       return Response.json(
@@ -82,11 +127,11 @@ export async function GET() {
       ok: true,
       status: 'STAGING',
       label: 'Staging · Sydney',
-      projectRef: dbRef === 'neon' ? 'neon:smartexit-clean-staging' : activeRef || stagingExpectedRef,
+      projectRef: dbRef === 'neon' ? 'neon' : activeRef || stagingExpectedRef,
       relationalDatabase: dbRef === 'neon' ? 'neon' : 'supabase',
       authProjectRef: publicRef || stagingExpectedRef,
       region: 'ap-southeast-2',
-      hosting: env.RENDER ? 'Render Staging' : (vercelEnv ? 'Vercel Preview' : 'Staging'),
+      hosting: env.RENDER ? 'Render' : (vercelEnv ? 'Vercel Preview' : 'Staging'),
       liveTradingEnabled: false,
     });
   }

@@ -69,3 +69,84 @@ test('environment route blocks preview targeting production ref', async () => {
     process.env = originalEnv;
   }
 });
+
+test('environment route fails closed for Render staging without a verified Neon identity', async () => {
+  const originalEnv = { ...process.env };
+  try {
+    process.env.RENDER = 'true';
+    process.env.RENDER_SERVICE_ID = 'srv-dc3ute6q1p3s73cdssl0';
+    process.env.RENDER_GIT_BRANCH = 'functional-staging';
+    process.env.SMARTEXIT_DEPLOYMENT_ENV = 'staging';
+    process.env.DATABASE_URL = 'postgresql://user:password@ep-staging.aws-ap-southeast-1.aws.neon.tech/smartexit_clean_staging';
+    delete process.env.SUPABASE_DB_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.VERCEL_ENV;
+    delete process.env.SMARTEXIT_RENDER_PROJECT_ENVIRONMENT;
+    delete process.env.SMARTEXIT_STAGING_NEON_BRANCH_ID;
+    delete process.env.SMARTEXIT_STAGING_DIAGNOSTICS_DB_IDENTITY;
+
+    const res = await GET();
+    assert.equal(res.status, 500);
+    const body = await res.json();
+    assert.equal(body.ok, false);
+    assert.equal(body.status, 'FAILED_CLOSED');
+    assert.match(body.error, /identity.*missing|does not match/i);
+  } finally {
+    process.env = originalEnv;
+  }
+});
+
+test('environment route accepts Render staging only when service, environment, branch, and Neon identity match', async () => {
+  const originalEnv = { ...process.env };
+  try {
+    process.env.RENDER = 'true';
+    process.env.RENDER_SERVICE_ID = 'srv-dc3ute6q1p3s73cdssl0';
+    process.env.RENDER_GIT_BRANCH = 'functional-staging';
+    process.env.SMARTEXIT_DEPLOYMENT_ENV = 'staging';
+    process.env.SMARTEXIT_RENDER_PROJECT_ENVIRONMENT = 'staging';
+    process.env.SMARTEXIT_STAGING_NEON_BRANCH_ID = 'br-staging-verified';
+    process.env.DATABASE_URL = 'postgresql://user:password@ep-staging.aws-ap-southeast-1.aws.neon.tech/smartexit_clean_staging';
+    process.env.SMARTEXIT_STAGING_DIAGNOSTICS_DB_IDENTITY =
+      'ep-staging.aws-ap-southeast-1.aws.neon.tech/smartexit_clean_staging';
+    delete process.env.SUPABASE_DB_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.VERCEL_ENV;
+
+    const res = await GET();
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.status, 'STAGING');
+    assert.equal(body.projectRef, 'neon');
+    assert.equal(body.hosting, 'Render');
+  } finally {
+    process.env = originalEnv;
+  }
+});
+
+test('environment route rejects a staging database on the known Production Neon branch', async () => {
+  const originalEnv = { ...process.env };
+  try {
+    process.env.RENDER = 'true';
+    process.env.RENDER_SERVICE_ID = 'srv-dc3ute6q1p3s73cdssl0';
+    process.env.RENDER_GIT_BRANCH = 'functional-staging';
+    process.env.SMARTEXIT_DEPLOYMENT_ENV = 'staging';
+    process.env.SMARTEXIT_RENDER_PROJECT_ENVIRONMENT = 'staging';
+    process.env.SMARTEXIT_STAGING_NEON_BRANCH_ID = 'br-red-block-bizcjxvp';
+    process.env.DATABASE_URL = 'postgresql://user:password@ep-production.aws-ap-southeast-1.aws.neon.tech/smartexit_clean_staging';
+    process.env.SMARTEXIT_STAGING_DIAGNOSTICS_DB_IDENTITY =
+      'ep-production.aws-ap-southeast-1.aws.neon.tech/smartexit_clean_staging';
+    delete process.env.SUPABASE_DB_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.VERCEL_ENV;
+
+    const res = await GET();
+    assert.equal(res.status, 500);
+    const body = await res.json();
+    assert.equal(body.ok, false);
+    assert.equal(body.status, 'FAILED_CLOSED');
+    assert.match(body.error, /identity.*missing|does not match/i);
+  } finally {
+    process.env = originalEnv;
+  }
+});

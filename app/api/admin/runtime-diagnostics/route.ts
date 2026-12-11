@@ -18,6 +18,7 @@ export const dynamic = 'force-dynamic';
 const allowRead = createAdminReadLimiter();
 const STAGING_RENDER_SERVICE_ID = 'srv-dc3ute6q1p3s73cdssl0';
 const STAGING_RENDER_BRANCH = 'functional-staging';
+const PRODUCTION_NEON_BRANCH_ID = 'br-red-block-bizcjxvp';
 const SNAPSHOT_MAX_AGE_SECONDS = 20 * 60;
 const CANDLE_MAX_AGE_SECONDS = 16 * 60;
 
@@ -94,13 +95,15 @@ function getDeploymentIdentity() {
 }
 
 function isApprovedStagingTarget(identity: DatabaseIdentity | null): boolean {
+  const neonBranchId = process.env.SMARTEXIT_STAGING_NEON_BRANCH_ID?.trim();
   return Boolean(
     process.env.RENDER === 'true' &&
     process.env.RENDER_SERVICE_ID === STAGING_RENDER_SERVICE_ID &&
     process.env.RENDER_GIT_BRANCH === STAGING_RENDER_BRANCH &&
     process.env.SMARTEXIT_DEPLOYMENT_ENV?.trim().toLowerCase() === 'staging' &&
     identity &&
-    process.env.SMARTEXIT_STAGING_DIAGNOSTICS_DB_IDENTITY?.trim() === identity.value,
+    process.env.SMARTEXIT_STAGING_DIAGNOSTICS_DB_IDENTITY?.trim() === identity.value &&
+    (identity.provider !== 'neon' || (neonBranchId && neonBranchId !== PRODUCTION_NEON_BRANCH_ID)),
   );
 }
 

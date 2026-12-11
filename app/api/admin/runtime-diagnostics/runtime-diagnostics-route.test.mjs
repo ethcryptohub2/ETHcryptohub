@@ -134,6 +134,7 @@ const environmentKeys = [
   'SMARTEXIT_DEPLOYMENT_ENV',
   'DATABASE_URL',
   'SMARTEXIT_STAGING_DIAGNOSTICS_DB_IDENTITY',
+  'SMARTEXIT_STAGING_NEON_BRANCH_ID',
 ];
 
 function withStagingEnvironment(t, identityOverride) {
@@ -152,10 +153,24 @@ function withStagingEnvironment(t, identityOverride) {
   process.env.DATABASE_URL = 'postgresql://user:password@ep-staging.us-east-2.aws.neon.tech/smartexit';
   process.env.SMARTEXIT_STAGING_DIAGNOSTICS_DB_IDENTITY =
     identityOverride ?? 'ep-staging.us-east-2.aws.neon.tech/smartexit';
+  process.env.SMARTEXIT_STAGING_NEON_BRANCH_ID = 'br-staging-verified';
 }
 
 test('unapproved database identity is blocked before any database or worker read', async (t) => {
   withStagingEnvironment(t, 'ep-production.us-east-2.aws.neon.tech/smartexit');
+  calls.length = 0;
+
+  const response = await routeModule.exports.GET();
+
+  assert.equal(response.status, 409);
+  assert.equal(calls.length, 0);
+  const body = await response.json();
+  assert.equal(body.data.database.identityApproved, false);
+});
+
+test('known Production Neon branch is blocked before any database or worker read', async (t) => {
+  withStagingEnvironment(t);
+  process.env.SMARTEXIT_STAGING_NEON_BRANCH_ID = 'br-red-block-bizcjxvp';
   calls.length = 0;
 
   const response = await routeModule.exports.GET();
