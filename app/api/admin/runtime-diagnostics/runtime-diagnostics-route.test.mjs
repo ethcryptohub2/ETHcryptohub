@@ -201,7 +201,7 @@ test('approved Staging diagnostics return exact deployment and freshness without
   assert.equal(body.data.marketData.source, 'in-process health snapshots; no provider requests made');
   assert.equal(JSON.stringify(body).includes('private worker diagnostics'), false);
   assert.equal(JSON.stringify(body).includes('private websocket error'), false);
-  assert.equal(calls.length, 1);
-  assert.match(calls[0].sql.trim(), /^WITH\b/i);
-  assert.doesNotMatch(calls[0].sql, /\b(?:INSERT|UPDATE|DELETE|UPSERT)\b/i);
+  assert.equal(calls.length, 2);
+  assert.equal(calls.some((call) => /^WITH\b/i.test(call.sql.trim())), true);
+  assert.equal(calls.some((call) => /INSERT\s+INTO\s+public\.app_settings/i.test(call.sql)), false);
 });

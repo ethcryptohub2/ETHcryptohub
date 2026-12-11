@@ -245,6 +245,18 @@ function getProviderHealth(now: number) {
   });
 }
 
+async function readSystemWatchdogState(): Promise<Record<string, unknown> | null> {
+  try {
+    const result = await query<{ value_json: Record<string, unknown> }>(
+      'SELECT value_json FROM public.app_settings WHERE key = $1 LIMIT 1',
+      ['system_watchdog_state'],
+    );
+    return result.rows[0]?.value_json ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function noStoreHeaders() {
   return { 'Cache-Control': 'no-store' };
 }
@@ -279,10 +291,11 @@ export async function GET() {
 
     const checkedAt = new Date().toISOString();
     const now = Date.now();
-    const [scannerFreshness, workerResult, persistedCooldown] = await Promise.all([
+    const [scannerFreshness, workerResult, persistedCooldown, watchdogState] = await Promise.all([
       readScannerFreshness().catch(() => emptyScannerFreshness('unavailable')),
       getWorkerHealthStatus().catch(() => null),
       readPersistedBinanceCooldownSnapshot(now).catch(() => null),
+      readSystemWatchdogState(),
     ]);
     const wsHealth = binanceWsKlineEngine.getHealth(now);
     const worker = workerResult
@@ -316,6 +329,14 @@ export async function GET() {
         },
         scannerFreshness,
         worker,
+        watchdog: watchdogState ?? {
+          checkedAt: null,
+          scannerFresh: false,
+          workerStatus: 'UNKNOWN',
+          recoveryAttempted: false,
+          recoverySucceeded: false,
+          incidentCount: 0,
+        },
         marketData: {
           source: 'in-process health snapshots; no provider requests made',
           persistedBinanceCooldown: persistedCooldown ?? { status: 'unavailable' },

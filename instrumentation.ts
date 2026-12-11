@@ -19,6 +19,14 @@ export async function register() {
     if (process.env.VERCEL === '1' || process.env.DISABLE_BACKGROUND_SCANNER === 'true') {
       return;
     }
+    if (process.env.NEXT_RUNTIME === 'nodejs') {
+      try {
+        const { startSystemWatchdog } = await import('./lib/system-watchdog');
+        startSystemWatchdog();
+      } catch (error) {
+        console.error('[Instrumentation] System watchdog startup skipped:', error);
+      }
+    }
     try {
       const { ensureBinanceCooldownHydrated } = await import('./lib/binance-rate-limit-db');
       const cb = await ensureBinanceCooldownHydrated();
