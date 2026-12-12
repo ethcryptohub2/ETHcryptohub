@@ -49,6 +49,11 @@ export function SubscriptionPanel({ paywall = false }: { paywall?: boolean }) {
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [history, setHistory] = useState<History | null>(null);
+  const [membershipLoading, setMembershipLoading] = useState(true);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState('');
+  const [renewalOpen, setRenewalOpen] = useState(false);
+  const [renewalDismissedKey, setRenewalDismissedKey] = useState('');
   const [activationCode, setActivationCode] = useState('');
   const [codeVisible, setCodeVisible] = useState(false);
   const [supportEmail, setSupportEmail] = useState('');
@@ -59,26 +64,60 @@ export function SubscriptionPanel({ paywall = false }: { paywall?: boolean }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  const load = useCallback(async () => {
-    const [subscriptionResponse, historyResponse] = await Promise.all([
-      fetch('/api/subscription?mode=read-only', { cache: 'no-store' }),
-      fetch('/api/subscription/history', { cache: 'no-store' }),
-    ]);
-    const body = await subscriptionResponse.json() as {
-      data?: { subscription: Subscription; plans: Plan[]; supportEmail?: string };
-      error?: string;
-    };
-    if (!subscriptionResponse.ok || !body.data) throw new Error(body.error ?? 'Subscription status is unavailable.');
-    receivedAt.current = performance.now();
-    setTick(0);
-    setSubscription(body.data.subscription);
-    setPlans(body.data.plans);
-    setSupportEmail(body.data.supportEmail ?? '');
-    if (historyResponse.ok) {
-      const historyBody = await historyResponse.json() as { data?: History };
-      if (historyBody.data) setHistory(historyBody.data);
+  const loadMembership = useCallback(async () => {
+    setMembershipLoading(true);
+    try {
+      const subscriptionResponse = await fetch('/api/subscription?mode=read-only', { cache: 'no-store' });
+      const body = await subscriptionResponse.json() as {
+        data?: { subscription: Subscription; plans: Plan[]; supportEmail?: string };
+        error?: string;
+      };
+      if (!subscriptionResponse.ok || !body.data) throw new Error(body.error ?? 'Subscription status is unavailable.');
+      receivedAt.current = performance.now();
+      setTick(0);
+      setSubscription(body.data.subscription);
+      setPlans(body.data.plans);
+      setSupportEmail(body.data.supportEmail ?? '');
+      const next = body.data.subscription;
+      const expiry = next.status === 'PREMIUM_EXPIRED'
+        ? next.premiumExpiresAt
+        : next.status === 'TRIAL_EXPIRED'
+          ? next.trialExpiresAt
+          : '';
+      const key = expiry ? `${next.status}:${expiry}` : '';
+      setRenewalOpen(
+        (next.status === 'PREMIUM_EXPIRED' || next.status === 'TRIAL_EXPIRED') &&
+        renewalDismissedKey !== key,
+      );
+      setError('');
+    } catch (reason) {
+      setSubscription(null);
+      setError(reason instanceof Error ? reason.message : 'Subscription status is unavailable.');
+      throw reason;
+    } finally {
+      setMembershipLoading(false);
+    }
+  }, [renewalDismissedKey]);
+
+  const loadHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    setHistoryError('');
+    try {
+      const historyResponse = await fetch('/api/subscription/history', { cache: 'no-store' });
+      const historyBody = await historyResponse.json() as { data?: History; error?: string };
+      if (!historyResponse.ok || !historyBody.data) throw new Error(historyBody.error ?? 'Subscription history is unavailable.');
+      setHistory(historyBody.data);
+    } catch (reason) {
+      setHistory(null);
+      setHistoryError(reason instanceof Error ? reason.message : 'Subscription history is unavailable.');
+    } finally {
+      setHistoryLoading(false);
     }
   }, []);
+
+  const load = useCallback(async () => {
+    await Promise.all([loadMembership(), loadHistory()]);
+  }, [loadHistory, loadMembership]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -89,11 +128,24 @@ export function SubscriptionPanel({ paywall = false }: { paywall?: boolean }) {
     const refresh = window.setInterval(() => {
       if (receivedAt.current !== null) setTick(performance.now() - receivedAt.current);
     }, 1000);
+    const membershipRefresh = window.setInterval(() => {
+      void loadMembership().catch((reason: unknown) =>
+        setError(reason instanceof Error ? reason.message : 'Subscription status is unavailable.'),
+      );
+    }, 60_000);
+    const refreshOnFocus = () => {
+      void loadMembership().catch((reason: unknown) =>
+        setError(reason instanceof Error ? reason.message : 'Subscription status is unavailable.'),
+      );
+    };
+    window.addEventListener('focus', refreshOnFocus);
     return () => {
       window.clearTimeout(timer);
       window.clearInterval(refresh);
+      window.clearInterval(membershipRefresh);
+      window.removeEventListener('focus', refreshOnFocus);
     };
-  }, [load]);
+  }, [load, loadMembership]);
 
   async function activate() {
     setBusy(true);
@@ -113,6 +165,10 @@ export function SubscriptionPanel({ paywall = false }: { paywall?: boolean }) {
       if (!response.ok) throw new Error(body.error ?? 'Activation code could not be redeemed.');
       setActivationCode('');
       setNotice('Premium access activated successfully.');
+      setRenewalOpen(false);
+      setRenewalDismissedKey(
+        subscription ? `${subscription.status}:${subscription.status === 'PREMIUM_EXPIRED' ? subscription.premiumExpiresAt : subscription.trialExpiresAt}` : 'activated',
+      );
       await load();
       if (paywall) router.refresh();
     } catch (reason) {
@@ -135,7 +191,41 @@ export function SubscriptionPanel({ paywall = false }: { paywall?: boolean }) {
     return `mailto:${encodeURIComponent(supportEmail)}?subject=${subject}&body=${body}`;
   };
 
-  return <section id="subscription" className={`card stack subscription-panel${isLocked ? ' is-locked' : ''}`}>
+  if (membershipLoading && !subscription) {
+    return <section id="subscription" className="card stack subscription-panel" aria-busy="true">
+      <p className="mono">ACCOUNT SUBSCRIPTION</p>
+      <p className="muted">Loading membership status…</p>
+    </section>;
+  }
+
+  return <>
+    {renewalOpen && subscription && (subscription.status === 'PREMIUM_EXPIRED' || subscription.status === 'TRIAL_EXPIRED') && (
+      <div className="subscription-renewal-backdrop" role="presentation">
+        <section className="subscription-renewal-dialog" role="dialog" aria-modal="true" aria-labelledby="subscription-renewal-title">
+          <button type="button" className="subscription-renewal-close" aria-label="Close renewal message" onClick={() => {
+            setRenewalOpen(false);
+            setRenewalDismissedKey(`${subscription.status}:${subscription.status === 'PREMIUM_EXPIRED' ? subscription.premiumExpiresAt : subscription.trialExpiresAt}`);
+          }}>×</button>
+          <p className="mono">MEMBERSHIP UPDATE</p>
+          <h2 id="subscription-renewal-title">
+            {subscription.status === 'PREMIUM_EXPIRED' ? 'Your Premium Subscription Has Expired' : 'Your Free Trial Has Expired'}
+          </h2>
+          {subscription.status === 'PREMIUM_EXPIRED' && <p className="muted">Previous plan: {subscription.planName ?? 'Premium'} · expired {date(subscription.premiumExpiresAt)}.</p>}
+          <p className="muted">Renew access or enter a verified activation code. No payment is processed by this page.</p>
+          <div className="subscription-renewal-actions">
+            <button type="button" onClick={() => {
+              setRenewalOpen(false);
+              document.getElementById('subscription')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}>View renewal options</button>
+            <button type="button" className="button-secondary" onClick={() => {
+              setRenewalOpen(false);
+              setRenewalDismissedKey(`${subscription.status}:${subscription.status === 'PREMIUM_EXPIRED' ? subscription.premiumExpiresAt : subscription.trialExpiresAt}`);
+            }}>Not now</button>
+          </div>
+        </section>
+      </div>
+    )}
+    <section id="subscription" className={`card stack subscription-panel${isLocked ? ' is-locked' : ''}`}>
     {isLocked ? <>
       <p className="mono">SUBSCRIPTION REQUIRED</p>
       <h2>{subscription === null ? 'Subscription required'
@@ -184,7 +274,13 @@ export function SubscriptionPanel({ paywall = false }: { paywall?: boolean }) {
     </div>
     <details className="subscription-history">
       <summary>Subscription history</summary>
-      {!history && <p className="muted">Loading history…</p>}
+      {historyLoading && <p className="muted" aria-busy="true">Loading history…</p>}
+      {!historyLoading && historyError && (
+        <p className="error" role="alert">
+          {historyError}{' '}
+          <button type="button" className="button-secondary" onClick={() => void loadHistory()}>Retry history</button>
+        </p>
+      )}
       {history?.transactions.map((entry) => <p key={entry.id}>
         <strong>{entry.plan_name ?? entry.transaction_type}</strong> · {entry.duration_days ?? '—'} days · {entry.payment_status.replaceAll('_', ' ')} · {date(entry.created_at)}
       </p>)}
@@ -193,5 +289,6 @@ export function SubscriptionPanel({ paywall = false }: { paywall?: boolean }) {
       </p>)}
       {history && history.transactions.length === 0 && history.events.length === 0 && <p className="muted">No subscription history yet.</p>}
     </details>
-  </section>;
+    </section>
+  </>;
 }

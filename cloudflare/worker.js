@@ -64,6 +64,9 @@ const CUSTOMER_DASHBOARD_ROUTES = new Set([
   '/dashboard',
   '/api/signals/dashboard',
 ]);
+const CUSTOMER_ENVIRONMENT_ROUTES = new Set([
+  '/api/environment',
+]);
 const CUSTOMER_REQUEST_HEADERS = [
   'accept', 'authorization', 'content-type', 'cookie', 'origin', 'referer',
   'user-agent', 'x-csrf-token',
@@ -102,7 +105,7 @@ function customerRequest(request) {
   return new Request(request.url, init);
 }
 
-export default {
+const worker = {
   async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
     const headers = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' };
@@ -131,6 +134,15 @@ export default {
     if (CUSTOMER_ROUTES.get(pathname)?.has(request.method)) {
       const customerDataRoute = CUSTOMER_AUTH_ROUTES.has(pathname) ||
         CUSTOMER_DASHBOARD_ROUTES.has(pathname);
+      if (CUSTOMER_ENVIRONMENT_ROUTES.has(pathname)) {
+        if (env.SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY === CUSTOMER_DATA_CAPABILITY) {
+          return next.fetch(customerRequest(request), env, ctx);
+        }
+        return Response.json(
+          { error: 'ENVIRONMENT_VERIFICATION_UNAVAILABLE', ready: false },
+          { status: 503, headers },
+        );
+      }
       const capability = customerDataRoute
         ? env.SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY
         : env.SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY;
@@ -159,6 +171,7 @@ export default {
     return new Response('Staging service unavailable during migration.', { status: 503, headers });
   }
 };
+export default worker;
 
 // Only reachable via an explicit service binding, never by public HTTP.
 export class ShadowScanner extends WorkerEntrypoint {

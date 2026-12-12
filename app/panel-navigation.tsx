@@ -167,37 +167,64 @@ export function PanelNavigation() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/environment', { cache: 'no-store' })
-      .then(async (res) => {
-        if (!res.ok) {
-          const body = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(body.error || 'Server environment validation failed');
-        }
-        return res.json() as Promise<{ ok: boolean; label?: string; status?: string; region?: string; projectRef?: string; error?: string }>;
-      })
-      .then((data) => {
+    const probe = async () => {
+      try {
+        const environmentResponse = await fetch('/api/environment', { cache: 'no-store' });
+        const environmentBody = await environmentResponse.json().catch(() => ({})) as {
+          ok?: boolean; label?: string; status?: string; region?: string;
+          projectRef?: string; error?: string;
+        };
         if (!active) return;
-        if (data.ok && data.label) {
-          setEnvLabel({
-            text: data.label,
-            title: `Verified Server Environment: ${data.status} · Region: ${data.region || 'default'} · Project: ${data.projectRef || 'connected'}`,
-          });
-        } else {
+        if (environmentResponse.status >= 500 && environmentBody.status === 'FAILED_CLOSED') {
           setEnvLabel({
             text: 'Config Inconsistent (Fail-Closed)',
-            title: data.error || 'Environment mismatch detected by server-side safety checks',
+            title: environmentBody.error || 'Environment mismatch detected by server-side safety checks',
             isError: true,
           });
+          return;
         }
-      })
-      .catch((err: unknown) => {
+        if (!environmentResponse.ok || !environmentBody.ok) {
+          setEnvLabel({
+            text: 'Environment Verification Unavailable',
+            title: 'The verified Staging identity could not be loaded. Access remains fail-closed.',
+            isError: true,
+          });
+          return;
+        }
+
+        let health: {
+          database?: boolean; authDatabase?: boolean; customerDatabase?: boolean;
+          mongo?: boolean; supabaseAuth?: boolean | number | string; aiHub?: boolean | number | string;
+        } = {};
+        try {
+          health = await fetch('/api/health', { cache: 'no-store' }).then(async (response) =>
+            await response.json().catch(() => ({})) as typeof health,
+          );
+        } catch {
+          health = {};
+        }
+        if (!active) return;
+        const degraded = health.database !== true ||
+          health.authDatabase !== true ||
+          health.customerDatabase !== true ||
+          health.mongo !== true ||
+          health.supabaseAuth !== 200 ||
+          health.aiHub !== 200;
+        setEnvLabel({
+          text: degraded ? 'Cloudflare Staging — Degraded' : 'Cloudflare Staging — Healthy',
+          title: `${environmentBody.status || 'STAGING'} · Region: ${environmentBody.region || 'default'} · Project: ${environmentBody.projectRef || 'connected'} · Runtime dependencies: ${degraded ? 'degraded' : 'healthy'}`,
+          isError: degraded,
+        });
+      } catch (err: unknown) {
         if (!active) return;
         setEnvLabel({
-          text: 'Config Inconsistent (Fail-Closed)',
+          text: 'Environment Verification Unavailable',
           title: err instanceof Error ? err.message : 'Environment probe rejected',
           isError: true,
         });
-      });
+      }
+    };
+    void probe();
     return () => {
       active = false;
     };

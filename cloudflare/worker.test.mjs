@@ -40,7 +40,7 @@ function createWorker(runtime = ready) {
   };
   const executable = source
     .replace(/^import .* from .*;\r?\n/gm, '')
-    .replace('export default {', 'globalThis.worker = {')
+    .replace('export default worker;', 'globalThis.worker = worker;')
     .replace('export class ShadowScanner', 'class ShadowScanner');
   vm.runInNewContext(`${executable}\nglobalThis.shadowScanner = ShadowScanner;`, context);
   return { worker: context.worker, calls };
@@ -286,6 +286,26 @@ test('selected panel routes require verified customer readiness and reject write
     );
   }
 });
+test('environment verification remains independent of Mongo and AI health', async () => {
+  const env = {
+    SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability
+  };
+  const { worker, calls } = createWorker({
+    database: true,
+    authDatabase: true,
+    customerDatabase: true,
+    mongo: false,
+    supabaseAuth: 402,
+    aiHub: true,
+  });
+
+  assert.equal((await worker.fetch(request('/api/environment'), env, {})).status, 200);
+  assert.equal(calls.health, 0);
+
+  assert.equal((await worker.fetch(request('/api/environment'), {}, {})).status, 503);
+  assert.equal(calls.forwarded.length, 1);
+});
+
 test('subscription recovery stays read-only', async () => {
   const env = {
     SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability
