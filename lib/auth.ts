@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { cookies } from 'next/headers';
-import { query } from './db';
+import { authQuery } from './db';
 
 const SESSION_COOKIE = 'ethcryptohub_session';
 const SESSION_MAX_AGE = 60 * 60 * 24 * 14;
@@ -22,7 +22,7 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 
 export async function createSession(userId: number) {
   const token = randomBytes(32).toString('base64url');
-  await query(
+  await authQuery(
     `INSERT INTO public.auth_sessions (user_id, token_hash, expires_at)
      VALUES ($1, $2, NOW() + ($3 * INTERVAL '1 second'))`,
     [userId, sha256(token), SESSION_MAX_AGE],
@@ -40,7 +40,7 @@ export async function createSession(userId: number) {
 export async function destroySession() {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
-  if (token) await query('DELETE FROM public.auth_sessions WHERE token_hash = $1', [sha256(token)]);
+  if (token) await authQuery('DELETE FROM public.auth_sessions WHERE token_hash = $1', [sha256(token)]);
   jar.delete(SESSION_COOKIE);
 }
 
@@ -67,11 +67,11 @@ export async function currentUser(): Promise<User | null> {
     const params = [sha256(token)];
     let result;
     try {
-      result = await query<User>(sql, params);
+      result = await authQuery<User>(sql, params);
     } catch (error) {
       if (!isTransientCheckoutOrConnectionError(error)) throw error;
       await new Promise((resolve) => setTimeout(resolve, 150));
-      result = await query<User>(sql, params);
+      result = await authQuery<User>(sql, params);
     }
     return result.rows[0] ?? null;
   } catch (error) {

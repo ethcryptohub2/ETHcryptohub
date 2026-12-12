@@ -34,7 +34,10 @@ sahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPAmRGun
 UHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57demyPxgc
 Yxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 -----END CERTIFICATE-----`;
-const globalForPg = globalThis as typeof globalThis & { ethcryptohubPool?: Pool | NeonPool };
+const globalForPg = globalThis as typeof globalThis & {
+  ethcryptohubPool?: Pool | NeonPool;
+  ethcryptohubAuthPool?: Pool | NeonPool;
+};
 
 function assertDatabaseAccessEnabled() {
   assertDatabaseAccessAllowed(process.env);
@@ -149,6 +152,25 @@ export function normalizeDatabaseConnectionString(
   return { connectionString: url.toString(), hostname: url.hostname };
 }
 
+export function resolveAuthDatabaseConnection(authConnection: string, primaryConnection: string) {
+  if (isPlaceholderSecret(authConnection) || isPlaceholderSecret(primaryConnection)) {
+    throw new Error('Authentication database connections must be configured.');
+  }
+  const authUrl = new URL(authConnection);
+  const primaryUrl = new URL(primaryConnection);
+  const normalizeHost = (hostname: string) => hostname.toLowerCase().replace(/-pooler(?=\.)/, '');
+  if (
+    decodeURIComponent(authUrl.username) !== 'smartexit_cf_customer_staging' ||
+    authUrl.pathname !== '/smartexit_clean_staging' ||
+    !/\.neon\.tech$/i.test(authUrl.hostname) ||
+    normalizeHost(authUrl.hostname) !== normalizeHost(primaryUrl.hostname) ||
+    authUrl.pathname !== primaryUrl.pathname
+  ) {
+    throw new Error('Authentication database connection does not match the pinned Staging database.');
+  }
+  return normalizeDatabaseConnectionString(authConnection);
+}
+
 export function isDatabaseConfigured() {
   if (getUiPreviewFlagStatus(process.env) !== 'disabled') return false;
   const connectionString = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
@@ -250,6 +272,30 @@ export function pool(): Pool {
   return globalForPg.ethcryptohubPool as Pool;
 }
 
+export function authPool(): Pool {
+  const authConnection = process.env.AUTH_DATABASE_URL;
+  if (!authConnection) return pool();
+
+  assertDatabaseAccessEnabled();
+  assertDatabaseTargetIsolation(process.env);
+  const primaryConnection = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
+  if (!primaryConnection) {
+    throw new Error('DATABASE_URL must pin the Staging database before authentication access is enabled.');
+  }
+  const normalized = resolveAuthDatabaseConnection(authConnection, primaryConnection);
+  if (!globalForPg.ethcryptohubAuthPool) {
+    const created = new NeonPool({
+      connectionString: normalized.connectionString,
+      max: 2,
+    });
+    created.on('error', (error: Error) => {
+      console.error('Authentication database pool client error:', error.message);
+    });
+    globalForPg.ethcryptohubAuthPool = created;
+  }
+  return globalForPg.ethcryptohubAuthPool as Pool;
+}
+
 export function shouldDiscardDatabaseClient(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const code = 'code' in error ? String(error.code) : '';
@@ -268,7 +314,18 @@ export function shouldDiscardDatabaseClient(error: unknown): boolean {
 }
 
 export async function query<Row extends QueryResultRow>(sql: string, values: readonly unknown[] = []) {
-  const active = pool();
+  return queryFromPool<Row>(pool(), sql, values);
+}
+
+export async function authQuery<Row extends QueryResultRow>(sql: string, values: readonly unknown[] = []) {
+  return queryFromPool<Row>(authPool(), sql, values);
+}
+
+async function queryFromPool<Row extends QueryResultRow>(
+  active: Pool,
+  sql: string,
+  values: readonly unknown[],
+) {
   if (typeof active.connect !== 'function') {
     return active.query<Row>(sql, [...values]);
   }
@@ -285,7 +342,17 @@ export async function query<Row extends QueryResultRow>(sql: string, values: rea
 }
 
 export async function withClient<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  const active = pool();
+  return withClientFromPool(pool(), fn);
+}
+
+export async function withAuthClient<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  return withClientFromPool(authPool(), fn);
+}
+
+async function withClientFromPool<T>(
+  active: Pool,
+  fn: (client: PoolClient) => Promise<T>,
+): Promise<T> {
   const client: PoolClient = await active.connect();
   let discard = false;
   try {
@@ -311,6 +378,27 @@ export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>)
       } catch (rollbackError) {
         console.error(
           'Database transaction rollback failed:',
+          rollbackError instanceof Error ? rollbackError.message : 'Unknown database rollback error.',
+        );
+      }
+      throw error;
+    }
+  });
+}
+
+export async function withAuthTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  return withAuthClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        console.error(
+          'Authentication database transaction rollback failed:',
           rollbackError instanceof Error ? rollbackError.message : 'Unknown database rollback error.',
         );
       }

@@ -14,6 +14,19 @@ export function isStagingMongoUri(uri, expectedHost) {
     parsed.hostname.toLowerCase() === expectedHost.trim().toLowerCase();
 }
 
+export function isStagingAuthDatabaseUri(uri) {
+  if (typeof uri !== 'string' || !uri) return false;
+  try {
+    const parsed = new URL(uri);
+    return ['postgres:', 'postgresql:'].includes(parsed.protocol) &&
+      /^ep-twilight-rain-biwkxoyf(-pooler)?\.c-5\.ap-southeast-1\.aws\.neon\.tech$/.test(parsed.hostname) &&
+      parsed.pathname === '/smartexit_clean_staging' &&
+      decodeURIComponent(parsed.username) === 'smartexit_cf_customer_staging';
+  } catch {
+    return false;
+  }
+}
+
 export function classifyHealthError(err) {
   const topologyError = err?.reason?.servers?.values?.().next?.()?.value?.error;
   const related = [err, err?.cause, topologyError, topologyError?.cause].filter(Boolean);
@@ -40,7 +53,9 @@ async function inspect(env) {
   async function probe(name, check) {
     try {
       const result = await check();
-      checks[name] = typeof result === 'number' ? result : result ? 'ok' : 'configuration';
+      checks[name] = typeof result === 'number' || typeof result === 'string'
+        ? result
+        : result ? 'ok' : 'configuration';
       return result === true || result === 200;
     } catch (err) {
       checks[name] = classifyHealthError(err);
@@ -56,7 +71,7 @@ async function inspect(env) {
       return response.status;
     } finally { clearTimeout(timer); }
   };
-  const [database, mongo, supabaseAuth, aiHub] = await Promise.all([
+  const [database, authDatabase, mongo, supabaseAuth, aiHub] = await Promise.all([
     probe('database', async () => {
       if (!env.DATABASE_URL) return false;
       const url = new URL(env.DATABASE_URL);
@@ -68,6 +83,30 @@ async function inspect(env) {
       if (row.db !== 'smartexit_clean_staging' || row.role !== 'smartexit_cf_stage_reader') return false;
       checks.eligible = row.eligible;
       return row.eligible > 0;
+    }),
+    probe('authDatabase', async () => {
+      if (!isStagingAuthDatabaseUri(env.AUTH_DATABASE_URL)) return false;
+      const sql = neon(env.AUTH_DATABASE_URL);
+      const [row] = await sql`
+        SELECT current_database() AS db, current_user AS role,
+          has_column_privilege(current_user, 'public.users', 'id', 'SELECT') AS read_user_id,
+          has_column_privilege(current_user, 'public.users', 'email', 'SELECT') AS read_user_email,
+          has_column_privilege(current_user, 'public.users', 'password_hash', 'SELECT') AS read_password_hash,
+          has_column_privilege(current_user, 'public.users', 'last_login', 'UPDATE') AS update_last_login,
+          has_column_privilege(current_user, 'public.auth_sessions', 'user_id', 'INSERT') AS insert_session,
+          has_column_privilege(current_user, 'public.auth_sessions', 'token_hash', 'SELECT') AS read_session_token,
+          has_table_privilege(current_user, 'public.auth_sessions', 'DELETE') AS delete_session,
+          has_sequence_privilege(current_user, 'public.auth_sessions_id_seq', 'USAGE') AS session_sequence,
+          has_column_privilege(current_user, 'public.auth_rate_limits', 'rate_key', 'INSERT') AS insert_rate_limit,
+          has_column_privilege(current_user, 'public.auth_rate_limits', 'request_count', 'UPDATE') AS update_rate_limit
+      `;
+      const ready = row?.db === 'smartexit_clean_staging' &&
+        row?.role === 'smartexit_cf_customer_staging' &&
+        row?.read_user_id && row?.read_user_email && row?.read_password_hash &&
+        row?.update_last_login && row?.insert_session && row?.read_session_token &&
+        row?.delete_session && row?.session_sequence && row?.insert_rate_limit &&
+        row?.update_rate_limit;
+      return ready ? true : 'permissions';
     }),
     probe('mongo', async () => {
       if (!isStagingMongoUri(env.MONGODB_URI, env.SMARTEXIT_STAGING_MONGODB_HOST)) return false;
@@ -86,7 +125,7 @@ async function inspect(env) {
     probe('aiHub', () => env.AI_GATEWAY_URL?.replace(/\/$/, '') === hub && env.AI_GATEWAY_API_KEY &&
       get(hub + '/api/v1/health', {})),
   ]);
-  return { database, mongo, supabaseAuth, aiHub, checks, checkedAt: new Date().toISOString() };
+  return { database, authDatabase, mongo, supabaseAuth, aiHub, checks, checkedAt: new Date().toISOString() };
 }
 
 // Cache only resolved booleans, never sockets or promises owned by another request.

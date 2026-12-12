@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyHealthError, isStagingMongoUri } from './health.js';
+import { classifyHealthError, isStagingAuthDatabaseUri, isStagingMongoUri } from './health.js';
 
 test('Mongo health requires the exact pinned staging host and database', () => {
   const uri = 'mongodb+srv://cluster0.example.mongodb.net/smartexit_staging';
@@ -9,6 +9,16 @@ test('Mongo health requires the exact pinned staging host and database', () => {
   assert.equal(isStagingMongoUri(uri, undefined), false);
   assert.equal(isStagingMongoUri('mongodb+srv://cluster0.example.mongodb.net/neondb', 'cluster0.example.mongodb.net'), false);
   assert.equal(isStagingMongoUri('https://cluster0.example.mongodb.net/smartexit_staging', 'cluster0.example.mongodb.net'), false);
+});
+
+test('authentication health requires the exact Staging database and restricted login role', () => {
+  const uri = 'postgresql://smartexit_cf_customer_staging:secret@ep-twilight-rain-biwkxoyf-pooler.c-5.ap-southeast-1.aws.neon.tech/smartexit_clean_staging?sslmode=require';
+  assert.equal(isStagingAuthDatabaseUri(uri), true);
+  assert.equal(isStagingAuthDatabaseUri(uri.replace('smartexit_cf_customer_staging', 'staging_owner')), false);
+  assert.equal(isStagingAuthDatabaseUri(uri.replace('smartexit_clean_staging', 'neondb')), false);
+  assert.equal(isStagingAuthDatabaseUri(uri.replace('ep-twilight-rain-biwkxoyf', 'production-endpoint')), false);
+  assert.equal(isStagingAuthDatabaseUri('not a database URL'), false);
+  assert.equal(isStagingAuthDatabaseUri(undefined), false);
 });
 
 test('health error diagnostics return sanitized provider categories', () => {

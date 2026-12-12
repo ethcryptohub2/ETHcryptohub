@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { NextResponse, type NextRequest } from 'next/server';
 import { ZodError, z } from 'zod';
 import { createSession, currentUser, safeEqual } from './auth';
-import { query } from './db';
+import { authPool, authQuery } from './db';
 import { EmailDeliveryError, sendPasswordResetCode, sendVerificationCode } from './email';
 import { guardedPost, jsonError, resolveClientIp } from './http';
 import { assertPasswordRecoveryReady, PasswordRecoveryUnavailableError } from './auth-recovery-readiness';
@@ -49,7 +49,7 @@ async function consumeRateLimit(bucket: string, limit: number, windowSeconds: nu
   const rateKey = createHash('sha256')
     .update(`${requiredAuthSecret()}:${bucket}`)
     .digest('hex');
-  const result = await query<{ allowed: boolean }>(
+  const result = await authQuery<{ allowed: boolean }>(
     `INSERT INTO public.auth_rate_limits (rate_key, request_count, window_ends_at)
      VALUES ($1, 1, NOW() + ($3 * INTERVAL '1 second'))
      ON CONFLICT (rate_key) DO UPDATE SET
@@ -67,7 +67,7 @@ async function consumeRateLimit(bucket: string, limit: number, windowSeconds: nu
 async function issueCode(userId: number, email: string) {
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
   const codeHash = otpHash(userId, code);
-  await query(
+  await authQuery(
     `INSERT INTO public.email_verification_codes (user_id, code_hash, expires_at, attempts, locked_until)
      VALUES ($1, $2, EXTRACT(EPOCH FROM NOW() + INTERVAL '10 minutes')::bigint, 0, NULL)
      ON CONFLICT (user_id) DO UPDATE SET code_hash = EXCLUDED.code_hash,
@@ -80,7 +80,7 @@ async function issueCode(userId: number, email: string) {
     // A failed delivery must not leave a valid undelivered code. Match the hash
     // so a concurrent resend's newer code cannot be deleted by this cleanup.
     try {
-      await query('DELETE FROM public.email_verification_codes WHERE user_id = $1 AND code_hash = $2', [userId, codeHash]);
+      await authQuery('DELETE FROM public.email_verification_codes WHERE user_id = $1 AND code_hash = $2', [userId, codeHash]);
     } catch (cleanupError) {
       console.error('Verification code cleanup failed:', cleanupError instanceof Error ? cleanupError.name : 'UnknownError');
     }
@@ -91,7 +91,7 @@ async function issueCode(userId: number, email: string) {
 async function issuePasswordResetCode(userId: number, email: string) {
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
   const codeHash = otpHash(userId, code);
-  await query(
+  await authQuery(
     `INSERT INTO public.auth_password_reset_codes (user_id, code_hash, expires_at, attempts, locked_until)
      VALUES ($1, $2, EXTRACT(EPOCH FROM NOW() + INTERVAL '10 minutes')::bigint, 0, NULL)
      ON CONFLICT (user_id) DO UPDATE SET code_hash = EXCLUDED.code_hash,
@@ -102,7 +102,7 @@ async function issuePasswordResetCode(userId: number, email: string) {
     await sendPasswordResetCode(email, code);
   } catch (error) {
     try {
-      await query(
+      await authQuery(
         'DELETE FROM public.auth_password_reset_codes WHERE user_id = $1 AND code_hash = $2',
         [userId, codeHash],
       );
@@ -129,7 +129,7 @@ export async function authRoute(action: string, request: NextRequest) {
       const email = body.email.toLowerCase();
       let userId: number;
       try {
-        const inserted = await query<{ id: number }>(
+        const inserted = await authQuery<{ id: number }>(
           `INSERT INTO public.users (email, password_hash, full_name, country_code, phone_number)
            VALUES ($1, $2, NULLIF($3, ''), $4, NULLIF($5, ''))
            RETURNING id`,
@@ -139,7 +139,7 @@ export async function authRoute(action: string, request: NextRequest) {
       } catch (error) {
         const pgCode = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
         if (pgCode !== '23505') throw error;
-        const existing = await query<{ id: number; password_hash: string; is_email_verified: number; is_active: number }>(
+        const existing = await authQuery<{ id: number; password_hash: string; is_email_verified: number; is_active: number }>(
           `SELECT id, password_hash, is_email_verified, is_active
              FROM public.users WHERE email = $1 LIMIT 1`,
           [email],
@@ -179,7 +179,7 @@ export async function authRoute(action: string, request: NextRequest) {
       ) {
         return jsonError('Too many sign-in attempts. Try again later.', 429);
       }
-      const result = await query<{ id: number; password_hash: string; is_email_verified: number; is_active: number }>(
+      const result = await authQuery<{ id: number; password_hash: string; is_email_verified: number; is_active: number }>(
         'SELECT id, password_hash, is_email_verified, is_active FROM public.users WHERE email = $1 LIMIT 1',
         [body.email.toLowerCase()],
       );
@@ -194,7 +194,7 @@ export async function authRoute(action: string, request: NextRequest) {
         );
       }
       if (Number(user.is_active) !== 1) return jsonError('This account is currently unavailable.', 403);
-      await query('UPDATE public.users SET last_login = NOW() WHERE id = $1', [user.id]);
+      await authQuery('UPDATE public.users SET last_login = NOW() WHERE id = $1', [user.id]);
       await createSession(user.id);
       return NextResponse.json({ data: { signedIn: true } });
     }
@@ -203,14 +203,14 @@ export async function authRoute(action: string, request: NextRequest) {
       const blocked = guardedPost(request);
       if (blocked) return blocked;
       const body = z.object({ email: emailSchema, code: z.string().regex(/^[0-9]{6}$/) }).parse(await request.json());
-      const result = await query<{ id: number; is_email_verified: number }>(
+      const result = await authQuery<{ id: number; is_email_verified: number }>(
         'SELECT id, is_email_verified FROM public.users WHERE email = $1 LIMIT 1',
         [body.email.toLowerCase()],
       );
       const user = result.rows[0];
       if (!user) return jsonError('The code is invalid, expired, or temporarily locked.', 400);
       if (Number(user.is_email_verified) === 1) return NextResponse.json({ data: { verified: true } });
-      const codeRow = await query<{ code_hash: string; attempts: number; expires_at: number; locked_until: number | null }>(
+      const codeRow = await authQuery<{ code_hash: string; attempts: number; expires_at: number; locked_until: number | null }>(
         'SELECT code_hash, attempts, expires_at, locked_until FROM public.email_verification_codes WHERE user_id = $1 LIMIT 1',
         [user.id],
       );
@@ -223,7 +223,7 @@ export async function authRoute(action: string, request: NextRequest) {
         ? await bcrypt.compare(body.code, row.code_hash)
         : safeEqual(row.code_hash, otpHash(user.id, body.code));
       if (!codeMatches) {
-        await query(
+        await authQuery(
           `UPDATE public.email_verification_codes
               SET attempts = attempts + 1,
                   locked_until = CASE WHEN attempts + 1 >= 5 THEN $2 ELSE locked_until END
@@ -234,8 +234,8 @@ export async function authRoute(action: string, request: NextRequest) {
         );
         return jsonError('The code is invalid, expired, or temporarily locked.', 400);
       }
-      const { withTransaction } = await import('./db');
-      const consumed = await withTransaction(async (client) => {
+      const { withAuthTransaction } = await import('./db');
+      const consumed = await withAuthTransaction(async (client) => {
         const deleted = await client.query<{ user_id: number }>(
           `DELETE FROM public.email_verification_codes
             WHERE user_id = $1
@@ -276,7 +276,7 @@ export async function authRoute(action: string, request: NextRequest) {
           { status: 429, headers: { 'Cache-Control': 'no-store', 'Retry-After': '600' } },
         );
       }
-      const lookup = await query<{ id: number; is_email_verified: number; is_active: number }>(
+      const lookup = await authQuery<{ id: number; is_email_verified: number; is_active: number }>(
         'SELECT id, is_email_verified, is_active FROM public.users WHERE email = $1 LIMIT 1',
         [body.email.toLowerCase()],
       );
@@ -302,8 +302,8 @@ export async function authRoute(action: string, request: NextRequest) {
       }
       // Preserve rate limits, then check availability before account lookup so
       // missing schema cannot distinguish known and unknown addresses.
-      await assertPasswordRecoveryReady((sql) => query<{ ready: boolean }>(sql));
-      const lookup = await query<{ id: number; is_email_verified: number; is_active: number }>(
+      await assertPasswordRecoveryReady((sql) => authQuery<{ ready: boolean }>(sql));
+      const lookup = await authQuery<{ id: number; is_email_verified: number; is_active: number }>(
         'SELECT id, is_email_verified, is_active FROM public.users WHERE email = $1 LIMIT 1',
         [email],
       );
@@ -336,8 +336,8 @@ export async function authRoute(action: string, request: NextRequest) {
           { status: 429, headers: { 'Cache-Control': 'no-store', 'Retry-After': '900' } },
         );
       }
-      await assertPasswordRecoveryReady((sql) => query<{ ready: boolean }>(sql));
-      const lookup = await query<{ id: number; is_email_verified: number; is_active: number }>(
+      await assertPasswordRecoveryReady((sql) => authQuery<{ ready: boolean }>(sql));
+      const lookup = await authQuery<{ id: number; is_email_verified: number; is_active: number }>(
         'SELECT id, is_email_verified, is_active FROM public.users WHERE email = $1 LIMIT 1',
         [email],
       );
@@ -346,8 +346,7 @@ export async function authRoute(action: string, request: NextRequest) {
         return jsonError('The reset code is invalid, expired, or temporarily locked.', 400);
       }
       const passwordHash = await bcrypt.hash(body.password, 12);
-      const { pool } = await import('./db');
-      const client = await pool().connect();
+      const client = await authPool().connect();
       try {
         await client.query('BEGIN');
         const codeResult = await client.query<{
