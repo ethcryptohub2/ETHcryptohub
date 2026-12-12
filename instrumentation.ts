@@ -1,4 +1,5 @@
 export async function register() {
+  if (process.env.SMARTEXIT_WORKERS_BUILD === '1') return;
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     if (process.env.VERCEL !== '1' && process.env.DISABLE_SQUARE_WORKER !== 'true' && !process.env.NODE_TEST_CONTEXT) {
       try {

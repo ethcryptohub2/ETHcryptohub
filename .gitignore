@@ -35,3 +35,8 @@ backups/
 tmp/
 
 .neon
+
+.open-next/
+.wrangler/
+.dev.vars*
+/cloudflare/revision.js

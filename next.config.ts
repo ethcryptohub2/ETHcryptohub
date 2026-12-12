@@ -1,6 +1,7 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  env: { SMARTEXIT_WORKERS_BUILD: process.env.SMARTEXIT_WORKERS_BUILD || '0' },
   turbopack: {
     resolveAlias: {
       '../../../../../lib/binance-rate-limit.js': './lib/binance-rate-limit.ts',
