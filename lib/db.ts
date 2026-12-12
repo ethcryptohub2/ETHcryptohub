@@ -325,6 +325,17 @@ export function shouldDiscardDatabaseClient(error: unknown): boolean {
 }
 
 export async function query<Row extends QueryResultRow>(sql: string, values: readonly unknown[] = []) {
+  if (isCloudflareRequestRuntime()) {
+    assertDatabaseAccessEnabled();
+    assertDatabaseTargetIsolation(process.env);
+    const connection = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
+    if (!connection || !/\.neon\.tech$/i.test(new URL(connection).hostname)) {
+      throw new Error('Verified Staging Neon connection required.');
+    }
+    const httpSql = neon(connection, { fullResults: true });
+    const result = await httpSql.query(sql, [...values]);
+    return result as unknown as import("pg").QueryResult<Row>;
+  }
   return queryFromPool<Row>(pool(), sql, values);
 }
 
@@ -340,7 +351,7 @@ export async function authQuery<Row extends QueryResultRow>(sql: string, values:
     resolveAuthDatabaseConnection(authConnection, primaryConnection);
     const httpSql = neon(authConnection, { fullResults: true });
     const result = await httpSql.query(sql, [...values]);
-    return result as unknown as Awaited<ReturnType<Pool['query']>> & { rows: Row[] };
+    return result as unknown as import("pg").QueryResult<Row>;
   }
   return queryFromPool<Row>(authPool(), sql, values);
 }

@@ -236,3 +236,53 @@ test('health and version responses keep automation and readiness disabled', asyn
   assert.equal(healthResponse.headers.get('cache-control'), 'no-store');
   assert.equal(healthResponse.headers.get('x-robots-tag'), 'noindex');
 });
+
+test('selected panel routes require verified customer readiness and reject writes', async () => {
+  const env = {
+    SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability
+  };
+  const available = createWorker(dashboardReady);
+  const unavailable = createWorker(authReady);
+
+  const paths = [
+    '/admin',
+    '/admin/support',
+    '/admin/social-automation',
+    '/admin/trade-performance',
+    '/scanner',
+    '/positions',
+    '/trades',
+    '/profile',
+    '/settings',
+    '/notifications',
+    '/api/settings'
+  ];
+
+  for (const path of paths) {
+    assert.equal(
+      (await available.worker.fetch(request(path), env, {})).status,
+      200
+    );
+    assert.equal(
+      (await unavailable.worker.fetch(request(path), env, {})).status,
+      503
+    );
+    assert.equal(
+      (await available.worker.fetch(request(path, 'POST'), env, {})).status,
+      503
+    );
+  }
+
+  for (const path of [
+    '/admin/setup',
+    '/api/admin/setup',
+    '/api/admin/users',
+    '/api/cron/signal-scan',
+    '/api/trading/execute'
+  ]) {
+    assert.equal(
+      (await available.worker.fetch(request(path), env, {})).status,
+      503
+    );
+  }
+});
