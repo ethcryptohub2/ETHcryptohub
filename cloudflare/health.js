@@ -14,13 +14,19 @@ async function inspect(env) {
       checks[name] = typeof result === 'number' ? result : result ? 'ok' : 'configuration';
       return result === true || result === 200;
     } catch (err) {
-      const message = String(err?.message);
+      const cause = err?.cause ?? err?.reason?.servers?.values?.().next().value?.error;
+      const message = [err?.message, cause?.message, cause?.cause?.message].join(' ');
       checks[name] = /not implemented|unsupported|not yet|not available/i.test(message) ? 'unsupported'
         : /dns|srv|getaddrinfo/i.test(message) ? 'dns'
         : /timed? ?out|timeout/i.test(message) ? 'timeout'
         : /authenticat|permission denied/i.test(message) ? 'authentication'
         : /context|request scope/i.test(message) ? 'request context'
         : /ssl|tls|certificate/i.test(message) ? 'tls'
+        : /ECONNRESET|closed|socket hang up/i.test(message) ? 'socket closed'
+        : /ECONNREFUSED/i.test(message) ? 'refused'
+        : /server selection|IP whitelist|access list/i.test(message) ? 'server selection'
+        : /invalid.*(url|scheme)|parse/i.test(message) ? 'uri'
+        : /not a function/i.test(message) ? 'runtime API'
         : 'connection';
       return false;
     }
@@ -40,16 +46,22 @@ async function inspect(env) {
       const url = new URL(env.DATABASE_URL);
       if (!/^ep-twilight-rain-biwkxoyf(-pooler)?\.c-5\.ap-southeast-1\.aws\.neon\.tech$/.test(url.hostname)
           || url.pathname !== '/smartexit_clean_staging') return false;
-      const sql = neon(env.DATABASE_URL, { fetchOptions: { signal: AbortSignal.timeout(4000) } });
-      const [row] = await sql`SELECT current_database() AS db, current_user AS role`;
-      return row.db === 'smartexit_clean_staging' && row.role === 'smartexit_cf_stage_reader';
+      if (url.username !== 'smartexit_cf_stage_reader') return false;
+      const sql = neon(env.DATABASE_URL);
+      const [row] = await sql`SELECT current_database() AS db, current_user AS role, count(symbol)::int AS eligible FROM public.scanner_coin_configs`;
+      if (row.db !== 'smartexit_clean_staging' || row.role !== 'smartexit_cf_stage_reader') return false;
+      checks.eligible = row.eligible;
+      return row.eligible > 0;
     }),
     probe('mongo', async () => {
       if (!env.MONGODB_URI || new URL(env.MONGODB_URI).pathname !== '/smartexit_staging') return false;
       const client = new MongoClient(env.MONGODB_URI, {
-        serverSelectionTimeoutMS: 3500, connectTimeoutMS: 2500, maxPoolSize: 1, retryReads: false,
+        serverMonitoringMode: 'poll', serverSelectionTimeoutMS: 5000, connectTimeoutMS: 4000, maxPoolSize: 1, retryReads: false,
       });
-      try { return (await client.db('smartexit_staging').command({ ping: 1 })).ok === 1; }
+      try {
+        await client.connect();
+        return (await client.db('smartexit_staging').command({ ping: 1 })).ok === 1;
+      }
       finally { await client.close(); }
     }),
     probe('supabaseAuth', () => env.NEXT_PUBLIC_SUPABASE_URL === auth && env.NEXT_PUBLIC_SUPABASE_ANON_KEY &&
