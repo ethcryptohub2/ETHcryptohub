@@ -40,6 +40,28 @@ type HubCandlesResult = {
 
 const inFlightHubCandleRequests = new Map<string, Promise<HubCandlesResult>>();
 
+async function withRequestTimeout<T>(
+  timeoutMs: number,
+  request: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('Market-data request timed out.'));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => request(controller.signal)),
+      timeout,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function resolveMarketDataHubConfig(env: NodeJS.ProcessEnv = process.env): MarketDataHubClientConfig | null {
   const primary =
     env.SMARTEXIT_MARKET_DATA_HUB_URL?.trim() ||
@@ -88,7 +110,7 @@ export async function fetchHubCandlesWithBackup(
   }
 
   if (!config) return null;
-  const requestKey = `${symbol.toUpperCase()}|${timeframe}|${limit}|${config.primaryBaseUrl}|${config.backupBaseUrl ?? ''}`;
+  const requestKey = `${symbol.toUpperCase()}|${timeframe}|${limit}|${config.primaryBaseUrl}|${config.backupBaseUrl ?? ''}|${options.timeoutMs ?? config.timeoutMs ?? 8000}`;
   const existing = inFlightHubCandleRequests.get(requestKey);
   if (existing) return existing;
 
@@ -113,22 +135,21 @@ export async function fetchHubCandlesWithBackup(
       const requestTimeoutMs = remainingBudgetMs === null
         ? endpointTimeoutMs
         : Math.min(endpointTimeoutMs, Math.max(1, Math.ceil(remainingBudgetMs / (endpoints.length - endpointIndex))));
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
       try {
-        options.onEndpointAttempt?.(endpoint.source);
         const target = `${endpoint.url}/api/v1/market-data/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&limit=${limit}&crossValidate=true`;
-        const res = await fetchFn(target, {
-          headers: {
-            Authorization: `Bearer ${config.apiKey}`,
-            Accept: 'application/json',
-          },
-          signal: controller.signal,
-          cache: 'no-store',
+        const body = await withRequestTimeout(requestTimeoutMs, async (signal) => {
+          options.onEndpointAttempt?.(endpoint.source);
+          const res = await fetchFn(target, {
+            headers: {
+              Authorization: `Bearer ${config.apiKey}`,
+              Accept: 'application/json',
+            },
+            signal,
+            cache: 'no-store',
+          });
+          return res.ok ? await res.json() as HubCandleResponse : null;
         });
-        if (!res.ok) continue;
-        const body = (await res.json()) as HubCandleResponse;
-        if (!body.ok || !Array.isArray(body.candles) || body.candles.length === 0) continue;
+        if (!body?.ok || !Array.isArray(body.candles) || body.candles.length === 0) continue;
 
         if (cbStatus.state === 'OPEN' && body.provider === 'BINANCE_FUTURES') {
           continue;
@@ -155,8 +176,6 @@ export async function fetchHubCandlesWithBackup(
         };
       } catch {
         // Try backup gateway.
-      } finally {
-        clearTimeout(timer);
       }
     }
 
@@ -223,34 +242,29 @@ export async function fetchAlternativePublicCandles(
   try {
     const remainingBudgetMs = totalDeadline - Date.now();
     if (remainingBudgetMs <= 0) return null;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.max(1, Math.ceil(remainingBudgetMs / providerCount)));
-    try {
+    const requestTimeoutMs = Math.max(1, Math.ceil(remainingBudgetMs / providerCount));
+    const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(canonical)}&interval=${bybitIntervalMap[timeframe]}&limit=${boundedLimit}`;
+    const json = await withRequestTimeout(requestTimeoutMs, async (signal) => {
       onProviderAttempt?.('BYBIT_PUBLIC');
-      const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(canonical)}&interval=${bybitIntervalMap[timeframe]}&limit=${boundedLimit}`;
-      const res = await fetchImpl(url, { signal: controller.signal, cache: 'no-store' });
-      if (res.ok) {
-        const json = (await res.json()) as { result?: { list?: unknown[] } };
-        const list = json?.result?.list ?? [];
-        const candles: CachedCandle[] = [];
-        for (const row of list) {
-          if (!Array.isArray(row) || row.length < 6) continue;
-          const openTime = Number(row[0]);
-          const high = Number(row[2]);
-          const low = Number(row[3]);
-          const close = Number(row[4]);
-          const volume = Number(row[5]);
-          const closeTime = openTime + intervalMs - 1;
-          if (![openTime, high, low, close, volume, closeTime].every(Number.isFinite) || close <= 0 || high < low) continue;
-          candles.push({ openTime, closeTime, high, low, close, volume });
-        }
-        candles.sort((a, b) => a.openTime - b.openTime);
-        const cached = cacheClosedCandles(candles, 'BYBIT_PUBLIC');
-        if (cached) return cached;
-      }
-    } finally {
-      clearTimeout(timer);
+      const res = await fetchImpl(url, { signal, cache: 'no-store' });
+      return res.ok ? await res.json() as { result?: { list?: unknown[] } } : null;
+    });
+    const list = json?.result?.list ?? [];
+    const candles: CachedCandle[] = [];
+    for (const row of list) {
+      if (!Array.isArray(row) || row.length < 6) continue;
+      const openTime = Number(row[0]);
+      const high = Number(row[2]);
+      const low = Number(row[3]);
+      const close = Number(row[4]);
+      const volume = Number(row[5]);
+      const closeTime = openTime + intervalMs - 1;
+      if (![openTime, high, low, close, volume, closeTime].every(Number.isFinite) || close <= 0 || high < low) continue;
+      candles.push({ openTime, closeTime, high, low, close, volume });
     }
+    candles.sort((a, b) => a.openTime - b.openTime);
+    const cached = cacheClosedCandles(candles, 'BYBIT_PUBLIC');
+    if (cached) return cached;
   } catch {
     // Fall through to OKX
   }
@@ -264,34 +278,29 @@ export async function fetchAlternativePublicCandles(
   try {
     const remainingBudgetMs = totalDeadline - Date.now();
     if (remainingBudgetMs <= 0) return null;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.max(1, Math.ceil(remainingBudgetMs / (providerCount - 1))));
-    try {
+    const requestTimeoutMs = Math.max(1, Math.ceil(remainingBudgetMs / (providerCount - 1)));
+    const url = `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(okxInst)}&bar=${okxBarMap[timeframe]}&limit=${boundedLimit}`;
+    const json = await withRequestTimeout(requestTimeoutMs, async (signal) => {
       onProviderAttempt?.('OKX_PUBLIC');
-      const url = `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(okxInst)}&bar=${okxBarMap[timeframe]}&limit=${boundedLimit}`;
-      const res = await fetchImpl(url, { signal: controller.signal, cache: 'no-store' });
-      if (res.ok) {
-        const json = (await res.json()) as { data?: unknown[] };
-        const list = json?.data ?? [];
-        const candles: CachedCandle[] = [];
-        for (const row of list) {
-          if (!Array.isArray(row) || row.length < 6) continue;
-          const openTime = Number(row[0]);
-          const high = Number(row[2]);
-          const low = Number(row[3]);
-          const close = Number(row[4]);
-          const volume = Number(row[5]);
-          const closeTime = openTime + intervalMs - 1;
-          if (![openTime, high, low, close, volume, closeTime].every(Number.isFinite) || close <= 0 || high < low) continue;
-          candles.push({ openTime, closeTime, high, low, close, volume });
-        }
-        candles.sort((a, b) => a.openTime - b.openTime);
-        const cached = cacheClosedCandles(candles, 'OKX_PUBLIC');
-        if (cached) return cached;
-      }
-    } finally {
-      clearTimeout(timer);
+      const res = await fetchImpl(url, { signal, cache: 'no-store' });
+      return res.ok ? await res.json() as { data?: unknown[] } : null;
+    });
+    const list = json?.data ?? [];
+    const candles: CachedCandle[] = [];
+    for (const row of list) {
+      if (!Array.isArray(row) || row.length < 6) continue;
+      const openTime = Number(row[0]);
+      const high = Number(row[2]);
+      const low = Number(row[3]);
+      const close = Number(row[4]);
+      const volume = Number(row[5]);
+      const closeTime = openTime + intervalMs - 1;
+      if (![openTime, high, low, close, volume, closeTime].every(Number.isFinite) || close <= 0 || high < low) continue;
+      candles.push({ openTime, closeTime, high, low, close, volume });
     }
+    candles.sort((a, b) => a.openTime - b.openTime);
+    const cached = cacheClosedCandles(candles, 'OKX_PUBLIC');
+    if (cached) return cached;
   } catch {
     // Unavailable
   }
@@ -302,34 +311,28 @@ export async function fetchAlternativePublicCandles(
     try {
       const remainingBudgetMs = totalDeadline - Date.now();
       if (remainingBudgetMs <= 0) return null;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), Math.max(1, remainingBudgetMs));
-      try {
+      const url = `https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=${encodeURIComponent(gateContract)}&interval=${timeframe}&limit=${boundedLimit}`;
+      const list = await withRequestTimeout(Math.max(1, remainingBudgetMs), async (signal) => {
         onProviderAttempt?.('GATEIO_PUBLIC');
-        const url = `https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=${encodeURIComponent(gateContract)}&interval=${timeframe}&limit=${boundedLimit}`;
-        const res = await fetchImpl(url, { signal: controller.signal, cache: 'no-store' });
-        if (res.ok) {
-          const list = (await res.json()) as Array<{ t?: unknown; h?: unknown; l?: unknown; c?: unknown; v?: unknown }>;
-          const candles: CachedCandle[] = [];
-          if (Array.isArray(list)) {
-            for (const row of list) {
-              const openTime = Number(row?.t) * 1000;
-              const high = Number(row?.h);
-              const low = Number(row?.l);
-              const close = Number(row?.c);
-              const volume = Number(row?.v ?? 0);
-              const closeTime = openTime + intervalMs - 1;
-              if (![openTime, high, low, close, volume, closeTime].every(Number.isFinite) || close <= 0 || high < low) continue;
-              candles.push({ openTime, closeTime, high, low, close, volume });
-            }
-          }
-          candles.sort((a, b) => a.openTime - b.openTime);
-          const cached = cacheClosedCandles(candles, 'GATEIO_PUBLIC');
-          if (cached) return cached;
+        const res = await fetchImpl(url, { signal, cache: 'no-store' });
+        return res.ok ? await res.json() as Array<{ t?: unknown; h?: unknown; l?: unknown; c?: unknown; v?: unknown }> : null;
+      });
+      const candles: CachedCandle[] = [];
+      if (Array.isArray(list)) {
+        for (const row of list) {
+          const openTime = Number(row?.t) * 1000;
+          const high = Number(row?.h);
+          const low = Number(row?.l);
+          const close = Number(row?.c);
+          const volume = Number(row?.v ?? 0);
+          const closeTime = openTime + intervalMs - 1;
+          if (![openTime, high, low, close, volume, closeTime].every(Number.isFinite) || close <= 0 || high < low) continue;
+          candles.push({ openTime, closeTime, high, low, close, volume });
         }
-      } finally {
-        clearTimeout(timer);
       }
+      candles.sort((a, b) => a.openTime - b.openTime);
+      const cached = cacheClosedCandles(candles, 'GATEIO_PUBLIC');
+      if (cached) return cached;
     } catch {
       // Unavailable
     }
