@@ -7,9 +7,9 @@ const source = await fs.readFile(new URL('./worker.js', import.meta.url), 'utf8'
 const runtimeCapability = 'neon-auth-privileges-verified-v1';
 const dataCapability = 'neon-customer-data-verified-v1';
 const ready = { database: true, mongo: true, supabaseAuth: true, aiHub: true };
-const authReady = { database: true, authDatabase: true, mongo: false, supabaseAuth: false, aiHub: false };
+const authReady = { database: false, authDatabase: true, mongo: false, supabaseAuth: false, aiHub: false };
 const dashboardReady = {
-  database: true,
+  database: false,
   authDatabase: true,
   customerDatabase: true,
   mongo: false,
@@ -125,7 +125,7 @@ test('customer forwarding strips method-override and server-action headers while
   assert.equal(headers.has('next-action'), false);
 });
 
-test('login page, CSRF, login, me and logout need only database and auth-database readiness', async () => {
+test('login page, CSRF, login, me and logout need only auth-database readiness', async () => {
   const env = { SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability };
   const { worker, calls } = createWorker(authReady);
   const loginPage = await worker.fetch(request('/login'), env, {});
@@ -146,7 +146,7 @@ test('login page, CSRF, login, me and logout need only database and auth-databas
   assert.equal(calls.forwarded.length, 5);
 });
 
-test('login, me and logout fail closed when database or auth-database readiness is missing', async () => {
+test('login page and auth routes fail closed when auth-database readiness is missing', async () => {
   const excluded = [
     ['/login', 'GET'],
     ['/api/csrf', 'GET'],
@@ -154,7 +154,7 @@ test('login, me and logout fail closed when database or auth-database readiness 
     ['/api/auth/me', 'GET'],
     ['/api/auth/logout', 'POST'],
   ];
-  for (const missing of ['database', 'authDatabase']) {
+  for (const missing of ['authDatabase']) {
     const runtime = { ...authReady, [missing]: false };
     const { worker } = createWorker(runtime);
     const env = { SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability };
@@ -164,13 +164,13 @@ test('login, me and logout fail closed when database or auth-database readiness 
   }
 });
 
-test('dashboard needs database, auth-database and customer-database readiness only', async () => {
+test('dashboard needs auth-database and customer-database readiness only', async () => {
   const env = { SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability };
   const available = createWorker(dashboardReady);
   assert.equal((await available.worker.fetch(request('/dashboard'), env, {})).status, 200);
   assert.equal((await available.worker.fetch(request('/api/signals/dashboard'), env, {})).status, 200);
 
-  for (const missing of ['database', 'authDatabase', 'customerDatabase']) {
+  for (const missing of ['authDatabase', 'customerDatabase']) {
     const runtime = { ...dashboardReady, [missing]: false };
     const { worker } = createWorker(runtime);
     assert.equal(

@@ -44,12 +44,11 @@ function isCustomerRuntimeReady(runtime) {
 }
 
 function isCustomerAuthReady(runtime) {
-  return runtime?.database === true && runtime?.authDatabase === true;
+  return runtime?.authDatabase === true;
 }
 
 function isCustomerDashboardReady(runtime) {
-  return runtime?.database === true && runtime?.authDatabase === true &&
-    runtime?.customerDatabase === true;
+  return runtime?.authDatabase === true && runtime?.customerDatabase === true;
 }
 
 function customerRequest(request) {
