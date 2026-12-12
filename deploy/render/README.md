@@ -51,7 +51,7 @@ If creating services individually in Render:
 #### 1. Next.js Web Service
 - **Name:** `smartexit-web`
 - **Runtime:** `Node`
-- **Region:** `Singapore` (closest to Supabase `ap-southeast-2`)
+- **Region:** `Singapore` (current Render Staging web service and Neon Staging database region)
 - **Branch:** `functional-staging`
 - **Build Command:** `npm install && npm run build`
 - **Start Command:** `npx next start -H 0.0.0.0 -p $PORT`

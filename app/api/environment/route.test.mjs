@@ -39,6 +39,7 @@ test('environment route confirms STAGING when preview and matching staging ref',
   const originalEnv = { ...process.env };
   try {
     process.env.VERCEL_ENV = 'preview';
+    delete process.env.RENDER;
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://ghecpkpaxbrvehquhzkr.supabase.co';
     process.env.SUPABASE_DB_USER = 'postgres.ghecpkpaxbrvehquhzkr';
     const res = await GET();
@@ -46,8 +47,8 @@ test('environment route confirms STAGING when preview and matching staging ref',
     const body = await res.json();
     assert.equal(body.ok, true);
     assert.equal(body.status, 'STAGING');
-    assert.equal(body.label, 'Staging · Sydney');
-    assert.equal(body.region, 'ap-southeast-2');
+    assert.equal(body.label, 'Staging · Preview');
+    assert.equal(body.region, 'provider-managed');
   } finally {
     process.env = originalEnv;
   }
@@ -117,6 +118,8 @@ test('environment route accepts Render staging only when service, environment, b
     const body = await res.json();
     assert.equal(body.ok, true);
     assert.equal(body.status, 'STAGING');
+    assert.equal(body.label, 'Staging · Singapore');
+    assert.equal(body.region, 'ap-southeast-1');
     assert.equal(body.projectRef, 'neon');
     assert.equal(body.hosting, 'Render');
   } finally {

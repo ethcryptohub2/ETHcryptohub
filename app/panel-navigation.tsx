@@ -51,8 +51,8 @@ function defaultEnvironmentLabel(): { text: string; title: string; isError?: boo
     };
   }
   return {
-    text: 'Staging · Sydney',
-    title: 'Staging Preview: Sydney (ap-southeast-2) · Connected to Supabase ghecpkpaxbrvehquhzkr',
+    text: 'Staging · Preview',
+    title: 'Staging Preview · Region is reported by the authenticated environment endpoint',
   };
 }
 

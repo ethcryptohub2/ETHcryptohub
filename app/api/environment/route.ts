@@ -123,15 +123,16 @@ export async function GET() {
       );
     }
 
+    const renderStaging = env.RENDER === 'true';
     return Response.json({
       ok: true,
       status: 'STAGING',
-      label: 'Staging · Sydney',
+      label: renderStaging ? 'Staging · Singapore' : 'Staging · Preview',
       projectRef: dbRef === 'neon' ? 'neon' : activeRef || stagingExpectedRef,
       relationalDatabase: dbRef === 'neon' ? 'neon' : 'supabase',
       authProjectRef: publicRef || stagingExpectedRef,
-      region: 'ap-southeast-2',
-      hosting: env.RENDER ? 'Render' : (vercelEnv ? 'Vercel Preview' : 'Staging'),
+      region: renderStaging ? 'ap-southeast-1' : 'provider-managed',
+      hosting: renderStaging ? 'Render' : (vercelEnv ? 'Vercel Preview' : 'Staging'),
       liveTradingEnabled: false,
     });
   }

@@ -89,11 +89,11 @@ export default async function DashboardPage() {
         <article className="card">
           <p className="mono">INFRASTRUCTURE REGION</p>
           <h2 style={{ margin: '8px 0', fontSize: 20 }}>
-            {isStagingDemoTarget() ? 'Staging · Sydney (ap-southeast-2)' : 'Primary Cloud Region'}
+            {isStagingDemoTarget() ? 'Staging · Singapore (ap-southeast-1)' : 'Primary Cloud Region'}
           </h2>
           <p className="muted" style={{ margin: 0, fontSize: 13 }}>
             {isStagingDemoTarget()
-              ? 'Render web frontend integrated with persistent Northflank London market scanner & Demo engine, backed by isolated Staging Supabase.'
+              ? 'Render web frontend and isolated Neon Staging database run in Singapore. Supabase Auth is separate; no Northflank scanner worker is configured.'
               : 'Connected directly to isolated primary Supabase cluster and market-data engine.'}
           </p>
         </article>
