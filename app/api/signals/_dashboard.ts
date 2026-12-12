@@ -1,4 +1,4 @@
-import { query } from '../../../lib/db';
+import { authQuery as query } from '../../../lib/db';
 
 export type DashboardScannerFilter = 'ALL' | 'STANDARD' | 'HIGH_RISK';
 export type DashboardCycleFilter = 'ALL' | 'CURRENT' | 'PRIOR';

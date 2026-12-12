@@ -1,4 +1,4 @@
-import { pool, query } from './db';
+import { authQuery, pool, query } from './db';
 import { TABLE_PAGE_SIZE } from './pagination';
 import { AuthError, currentUser, type User } from './auth';
 import {
@@ -55,7 +55,7 @@ export async function getSubscriptionEntitlement(
   userId: number,
   { reconcile = true }: { reconcile?: boolean } = {},
 ): Promise<SubscriptionEntitlement> {
-  const found = await query<SubscriptionEntitlement & { stored_status: SubscriptionStatus }>(
+  const found = await authQuery<SubscriptionEntitlement & { stored_status: SubscriptionStatus }>(
     `SELECT s.id::text, s.subscription_status AS stored_status,
             s.trial_started_at AS "trialStartedAt",
             s.trial_expires_at AS "trialExpiresAt",

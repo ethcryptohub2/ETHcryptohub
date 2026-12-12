@@ -7,6 +7,7 @@ import { commit } from './revision.js';
 // Set only after verifying the Neon auth grants; the missing binding keeps routes closed.
 const CUSTOMER_RUNTIME_CAPABILITY = 'neon-auth-privileges-verified-v1';
 const CUSTOMER_ROUTES = new Map([
+  ['/login', new Set(['GET', 'HEAD'])],
   ['/api/auth/login', new Set(['POST'])],
   ['/api/auth/me', new Set(['GET', 'HEAD'])],
   ['/api/auth/logout', new Set(['POST'])],
@@ -20,9 +21,11 @@ const CUSTOMER_ROUTES = new Map([
   ['/api/subscription/history', new Set(['GET', 'HEAD'])],
 ]);
 const CUSTOMER_AUTH_ROUTES = new Set([
+  '/login',
   '/api/auth/login',
   '/api/auth/me',
   '/api/auth/logout',
+  '/api/csrf',
 ]);
 const CUSTOMER_DASHBOARD_ROUTES = new Set([
   '/api/signals/dashboard',

@@ -115,9 +115,11 @@ test('customer forwarding strips method-override and server-action headers while
   assert.equal(headers.has('next-action'), false);
 });
 
-test('login, me and logout need only database and auth-database readiness', async () => {
+test('login page, CSRF, login, me and logout need only database and auth-database readiness', async () => {
   const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
   const { worker, calls } = createWorker(authReady);
+  const loginPage = await worker.fetch(request('/login'), env, {});
+  const csrf = await worker.fetch(request('/api/csrf'), env, {});
   const login = await worker.fetch(request('/api/auth/login', 'POST', {
     'content-type': 'application/json',
     origin: 'https://staging.example',
@@ -125,15 +127,19 @@ test('login, me and logout need only database and auth-database readiness', asyn
   const me = await worker.fetch(request('/api/auth/me'), env, {});
   const logout = await worker.fetch(request('/api/auth/logout', 'POST'), env, {});
 
+  assert.equal(loginPage.status, 200);
+  assert.equal(csrf.status, 200);
   assert.equal(login.status, 200);
-  assert.equal(await calls.forwarded[0].request.text(), '{"email":"customer@example.test","password":"fixture"}');
+  assert.equal(await calls.forwarded[2].request.text(), '{"email":"customer@example.test","password":"fixture"}');
   assert.equal(me.status, 200);
   assert.equal(logout.status, 200);
-  assert.equal(calls.forwarded.length, 3);
+  assert.equal(calls.forwarded.length, 5);
 });
 
 test('login, me and logout fail closed when database or auth-database readiness is missing', async () => {
   const excluded = [
+    ['/login', 'GET'],
+    ['/api/csrf', 'GET'],
     ['/api/auth/login', 'POST'],
     ['/api/auth/me', 'GET'],
     ['/api/auth/logout', 'POST'],
@@ -172,6 +178,8 @@ test('signup, verification, privileged routes and unsafe customer methods remain
   const { worker, calls } = createWorker(authReady);
   const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
   const excluded = [
+    ['/login', 'POST'],
+    ['/api/csrf', 'POST'],
     ['/api/auth/signup', 'POST'],
     ['/api/auth/verify', 'POST'],
     ['/api/admin/users', 'GET'],

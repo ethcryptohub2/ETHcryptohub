@@ -71,7 +71,7 @@ async function inspect(env) {
       return response.status;
     } finally { clearTimeout(timer); }
   };
-  const [database, authDatabase, mongo, supabaseAuth, aiHub] = await Promise.all([
+  const [database, authDatabase, customerDatabase, mongo, supabaseAuth, aiHub] = await Promise.all([
     probe('database', async () => {
       if (!env.DATABASE_URL) return false;
       const url = new URL(env.DATABASE_URL);
@@ -108,6 +108,71 @@ async function inspect(env) {
         row?.update_rate_limit;
       return ready ? true : 'permissions';
     }),
+    probe('customerDatabase', async () => {
+      if (!isStagingAuthDatabaseUri(env.AUTH_DATABASE_URL)) return false;
+      const sql = neon(env.AUTH_DATABASE_URL);
+      const [row] = await sql`
+        SELECT current_database() AS db, current_user AS role,
+          COALESCE((
+            SELECT bool_and(has_column_privilege(current_user, relation_name, column_name, 'SELECT'))
+              FROM (VALUES
+                ('public.subscriptions','id'),('public.subscriptions','user_id'),
+                ('public.subscriptions','subscription_status'),('public.subscriptions','trial_started_at'),
+                ('public.subscriptions','trial_expires_at'),('public.subscriptions','premium_started_at'),
+                ('public.subscriptions','premium_expires_at'),('public.subscriptions','activated_by_code_id'),
+                ('public.subscriptions','plan_id'),
+                ('public.subscription_plans','id'),('public.subscription_plans','plan_name'),
+                ('public.subscription_plans','plan_key'),
+                ('public.market_signals','id'),('public.market_signals','signal_key'),
+                ('public.market_signals','scanner_type'),('public.market_signals','symbol'),
+                ('public.market_signals','timeframe'),('public.market_signals','side'),
+                ('public.market_signals','strategy_name'),('public.market_signals','setup_score'),
+                ('public.market_signals','entry_price'),('public.market_signals','entry_zone_low'),
+                ('public.market_signals','entry_zone_high'),('public.market_signals','initial_stop'),
+                ('public.market_signals','tp1'),('public.market_signals','tp2'),('public.market_signals','tp3'),
+                ('public.market_signals','latest_price'),('public.market_signals','generated_at'),
+                ('public.market_signals','expires_at'),('public.market_signals','status'),
+                ('public.market_signals','archived_cycle_id'),('public.market_signals','cycle_id'),
+                ('public.market_signals','realized_pnl'),('public.market_signals','simulated_pnl'),
+                ('public.market_signals','closed_at'),
+                ('public.signal_quality_decisions','id'),('public.signal_quality_decisions','signal_id'),
+                ('public.signal_quality_decisions','signal_key'),('public.signal_quality_decisions','scanner_type'),
+                ('public.signal_quality_decisions','symbol'),('public.signal_quality_decisions','timeframe'),
+                ('public.signal_quality_decisions','side'),('public.signal_quality_decisions','quality_score'),
+                ('public.signal_quality_decisions','risk_reward'),('public.signal_quality_decisions','deterministic_approved'),
+                ('public.signal_quality_decisions','ai_advisory'),('public.signal_quality_decisions','decision_status'),
+                ('public.signal_quality_decisions','reasons'),('public.signal_quality_decisions','created_at'),
+                ('public.signal_quality_decisions','archived_cycle_id'),
+                ('public.trading_cycles','id'),('public.trading_cycles','cycle_key'),
+                ('public.trading_cycles','label'),('public.trading_cycles','status'),
+                ('public.trading_cycles','environment'),('public.trading_cycles','cycle_number'),
+                ('public.signal_events','id'),('public.signal_events','signal_id'),
+                ('public.signal_events','event_type'),('public.signal_events','event_timestamp'),
+                ('public.trade_executions','id'),('public.trade_executions','signal_id'),
+                ('public.trade_executions','user_id'),('public.trade_executions','exchange'),
+                ('public.trade_executions','strategy'),('public.trade_executions','environment'),
+                ('public.trade_executions','closed_at'),('public.trade_executions','symbol'),
+                ('public.trade_executions','side'),('public.trade_executions','execution_status'),
+                ('public.trade_executions','protection_status'),('public.trade_executions','entry_price'),
+                ('public.trade_executions','actual_fill_price'),('public.trade_executions','quantity'),
+                ('public.trade_executions','leverage'),('public.trade_executions','stop_loss'),
+                ('public.trade_executions','take_profit'),('public.trade_executions','tp1_price'),
+                ('public.trade_executions','tp2_price'),('public.trade_executions','tp3_price'),
+                ('public.trade_executions','tp1_reached_at'),('public.trade_executions','tp2_reached_at'),
+                ('public.trade_executions','tp3_reached_at'),('public.trade_executions','sl_order_id'),
+                ('public.trade_executions','tp_order_id'),('public.trade_executions','trailing_order_id'),
+                ('public.trade_executions','binance_order_id'),('public.trade_executions','realized_pnl'),
+                ('public.trade_executions','net_realized_pnl'),('public.trade_executions','created_at'),
+                ('public.users','id'),('public.users','email')
+              ) AS required(relation_name, column_name)
+          ), false) AS customer_columns,
+          has_function_privilege(current_user, 'public.signal_quality_allows(bigint)', 'EXECUTE') AS quality_function
+      `;
+      const ready = row?.db === 'smartexit_clean_staging' &&
+        row?.role === 'smartexit_cf_customer_staging' &&
+        row?.customer_columns && row?.quality_function;
+      return ready ? true : 'permissions';
+    }),
     probe('mongo', async () => {
       if (!isStagingMongoUri(env.MONGODB_URI, env.SMARTEXIT_STAGING_MONGODB_HOST)) return false;
       const client = new MongoClient(env.MONGODB_URI, {
@@ -125,7 +190,7 @@ async function inspect(env) {
     probe('aiHub', () => env.AI_GATEWAY_URL?.replace(/\/$/, '') === hub && env.AI_GATEWAY_API_KEY &&
       get(hub + '/api/v1/health', {})),
   ]);
-  return { database, authDatabase, mongo, supabaseAuth, aiHub, checks, checkedAt: new Date().toISOString() };
+  return { database, authDatabase, customerDatabase, mongo, supabaseAuth, aiHub, checks, checkedAt: new Date().toISOString() };
 }
 
 // Cache only resolved booleans, never sockets or promises owned by another request.
