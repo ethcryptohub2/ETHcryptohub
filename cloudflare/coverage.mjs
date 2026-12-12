@@ -3,6 +3,25 @@ import { sharedCandleCache } from '../lib/candle-cache.ts';
 
 // Shadow coverage only. Never generate signals or touch Binance, including via redirects.
 const origins = new Set(['https://api.bybit.com', 'https://www.okx.com', 'https://api.gateio.ws']);
+const maxUniverseSize = 521;
+const sliceSize = 2;
+
+// Callers resume by carrying nextCursor forward with the same ordered universe.
+export function planCoverageSlice(symbols, cursor = 0) {
+  if (!Array.isArray(symbols) || symbols.length > maxUniverseSize ||
+      new Set(symbols).size !== symbols.length ||
+      symbols.some(s => typeof s !== 'string' || !/^[\p{L}\p{N}]{1,26}USDT$/u.test(s)) ||
+      !Number.isSafeInteger(cursor) || cursor < 0 || cursor > symbols.length) {
+    throw Error('Invalid coverage schedule');
+  }
+  const nextCursor = Math.min(cursor + sliceSize, symbols.length);
+  return {
+    symbols: symbols.slice(cursor, nextCursor),
+    nextCursor,
+    done: nextCursor === symbols.length,
+  };
+}
+
 export function limitedFetch(transport) {
   let remaining = 18;
   const blocked = new Set();
