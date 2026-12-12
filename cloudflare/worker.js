@@ -24,6 +24,7 @@ const CUSTOMER_ROUTES = new Map([
   ['/notifications', new Set(['GET', 'HEAD'])],
   ['/intelligence', new Set(['GET', 'HEAD'])],
   ['/api/settings', new Set(['GET', 'HEAD'])],
+  ['/api/subscription', new Set(['GET', 'HEAD'])],
   ['/api/auth/login', new Set(['POST'])],
   ['/api/auth/me', new Set(['GET', 'HEAD'])],
   ['/api/auth/logout', new Set(['POST'])],
@@ -58,6 +59,8 @@ const CUSTOMER_DASHBOARD_ROUTES = new Set([
   '/notifications',
   '/intelligence',
   '/api/settings',
+  '/api/subscription',
+  '/api/subscription/history',
   '/dashboard',
   '/api/signals/dashboard',
 ]);
@@ -118,6 +121,13 @@ export default {
         return next.fetch(new Request(new URL('/', request.url), { method: request.method }), env, ctx);
       }
     }
+    if (pathname === '/api/subscription' &&
+        new URL(request.url).searchParams.get('mode') !== 'read-only') {
+      return Response.json(
+        { error: 'READ_ONLY_REQUIRED' },
+        { status: 403, headers }
+      );
+    }
     if (CUSTOMER_ROUTES.get(pathname)?.has(request.method)) {
       const customerDataRoute = CUSTOMER_AUTH_ROUTES.has(pathname) ||
         CUSTOMER_DASHBOARD_ROUTES.has(pathname);
@@ -135,6 +145,16 @@ export default {
         else ready = isCustomerRuntimeReady(runtime);
         if (ready) return next.fetch(customerRequest(request), env, ctx);
       }
+    }
+    if (pathname.startsWith('/api/')) {
+      return Response.json(
+        {
+          error: 'STAGING_SERVICE_UNAVAILABLE',
+          message: 'This service is temporarily unavailable.',
+          ready: false
+        },
+        { status: 503, headers }
+      );
     }
     return new Response('Staging service unavailable during migration.', { status: 503, headers });
   }

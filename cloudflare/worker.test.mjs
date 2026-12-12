@@ -286,3 +286,32 @@ test('selected panel routes require verified customer readiness and reject write
     );
   }
 });
+test('subscription recovery stays read-only', async () => {
+  const env = {
+    SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability
+  };
+  const { worker } = createWorker(dashboardReady);
+
+  assert.equal((await worker.fetch(
+    request('/api/subscription?mode=read-only'), env, {}
+  )).status, 200);
+
+  assert.equal((await worker.fetch(
+    request('/api/subscription/history'), env, {}
+  )).status, 200);
+
+  assert.equal((await worker.fetch(
+    request('/api/subscription'), env, {}
+  )).status, 403);
+
+  assert.equal((await worker.fetch(
+    request('/api/subscription?mode=read-only', 'POST'), env, {}
+  )).status, 503);
+
+  const blocked = await worker.fetch(
+    request('/api/admin/users'), env, {}
+  );
+  assert.equal(blocked.status, 503);
+  assert.equal((await blocked.json()).error,
+    'STAGING_SERVICE_UNAVAILABLE');
+});
