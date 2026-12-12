@@ -96,6 +96,7 @@ export type MarketRank = 'TOP_VOLUME' | 'TOP_GAINER' | 'TOP_LOSER';
 
 export interface MarketScannerCandidate {
   symbol: string;
+  dataProvider?: string;
   scannedAt?: string;
   baseAsset: string;
   quoteAsset: string;

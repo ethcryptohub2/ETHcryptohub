@@ -11,6 +11,18 @@ export interface CircuitBreakerStatus {
   weightLimit1m: number;
 }
 
+export interface BinanceRequestPermit {
+  generation: number;
+  halfOpenProbe: boolean;
+  probeToken: string | null;
+}
+
+interface CircuitBreakerPersistence {
+  load: () => Promise<Partial<CircuitBreakerStatus> | null>;
+  save: (status: CircuitBreakerStatus, expectedProbeToken?: string) => Promise<void>;
+  claimHalfOpenProbe?: (now: number, leaseMs: number) => Promise<string | null>;
+}
+
 export class BinanceCooldownError extends Error {
   readonly statusCode: number;
   readonly cooldownUntil: number;
@@ -43,6 +55,7 @@ export function parseRetryAfterMs(headerValue: string | null, now = Date.now()):
 
 const BINANCE_FUTURES_1M_HARD_LIMIT = 2400;
 const BINANCE_FUTURES_1M_SAFE_BUDGET = 1200; // 50% safety margin
+const BINANCE_REST_MAX_TIMEOUT_MS = 30_000;
 
 interface WeightEntry {
   timestamp: number;
@@ -63,48 +76,69 @@ class BinanceRateLimitCoordinator {
 
   private inFlight = new Map<string, Promise<unknown>>();
   private cache = new Map<string, { expiresAt: number; value: unknown }>();
-  private persistence: {
-    load: () => Promise<Partial<CircuitBreakerStatus> | null>;
-    save: (status: CircuitBreakerStatus) => Promise<void>;
-  } | null = null;
+  private persistence: CircuitBreakerPersistence | null = null;
   private hydrated = false;
+  private hydrating: Promise<CircuitBreakerStatus> | null = null;
+  private generation = 0;
+  private halfOpenProbeActive = false;
+  private persistenceTail: Promise<void> = Promise.resolve();
 
-  registerPersistence(handlers: {
-    load: () => Promise<Partial<CircuitBreakerStatus> | null>;
-    save: (status: CircuitBreakerStatus) => Promise<void>;
-  }): void {
+  registerPersistence(handlers: CircuitBreakerPersistence): void {
     this.persistence = handlers;
     this.hydrated = false;
+    this.hydrating = null;
   }
 
   async hydrate(now = Date.now()): Promise<CircuitBreakerStatus> {
-    if (!this.hydrated && this.persistence) {
-      const stored = await this.persistence.load();
-      if (stored?.state === 'OPEN') {
-        const storedCooldownUntil = typeof stored.cooldownUntil === 'number' && Number.isFinite(stored.cooldownUntil)
-          ? stored.cooldownUntil
-          : null;
-        if (storedCooldownUntil === null || storedCooldownUntil > now) {
-          this.state = 'OPEN';
-          this.statusCode = stored.statusCode ?? 418;
-          this.cooldownUntil = storedCooldownUntil;
-          this.reason = stored.reason ?? (
-            storedCooldownUntil === null
-              ? 'Persisted Binance cooldown has no valid expiry; requests remain blocked.'
-              : `Binance API cooldown active until ${new Date(storedCooldownUntil).toISOString()}.`
-          );
-          this.trippedAt = stored.trippedAt ?? now;
-          this.consecutiveTrips = stored.consecutiveTrips ?? 1;
-        }
+    if (this.hydrated || !this.persistence) return this.getStatus(now);
+    if (this.hydrating) return this.hydrating;
+    const generation = this.generation;
+    this.hydrating = (async () => {
+      const stored = await this.persistence!.load();
+      if (generation !== this.generation) {
+        this.hydrated = true;
+        return this.getStatus(now);
       }
+      const storedCooldownUntil = typeof stored?.cooldownUntil === 'number' && Number.isFinite(stored.cooldownUntil)
+        ? stored.cooldownUntil
+        : null;
+      if (stored?.state === 'OPEN' || stored?.state === 'HALF_OPEN') {
+        this.statusCode = stored.statusCode ?? 418;
+        this.cooldownUntil = storedCooldownUntil;
+        this.reason = stored.reason ?? (
+          storedCooldownUntil === null
+            ? 'Persisted Binance cooldown has no valid expiry; requests remain blocked.'
+            : `Binance API cooldown active until ${new Date(storedCooldownUntil).toISOString()}.`
+        );
+        this.trippedAt = stored.trippedAt ?? now;
+        this.consecutiveTrips = stored.consecutiveTrips ?? 1;
+        this.state = storedCooldownUntil !== null && storedCooldownUntil <= now
+          ? 'HALF_OPEN'
+          : 'OPEN';
+        this.halfOpenProbeActive = false;
+      } else if (stored?.state === 'CLOSED') {
+        this.state = 'CLOSED';
+        this.statusCode = null;
+        this.reason = null;
+        this.trippedAt = null;
+        this.cooldownUntil = null;
+        this.consecutiveTrips = 0;
+      }
+      this.generation += 1;
       this.hydrated = true;
+      return this.getStatus(now);
+    })();
+    try {
+      return await this.hydrating;
+    } finally {
+      this.hydrating = null;
     }
-    return this.getStatus(now);
   }
 
   getStatus(now = Date.now()): CircuitBreakerStatus {
     if (this.state === 'OPEN' && this.cooldownUntil !== null && now >= this.cooldownUntil) {
       this.state = 'HALF_OPEN';
+      this.halfOpenProbeActive = false;
     }
     return {
       state: this.state,
@@ -148,6 +182,14 @@ class BinanceRateLimitCoordinator {
         now,
       );
     }
+    if (status.state === 'HALF_OPEN' && this.halfOpenProbeActive) {
+      throw new BinanceCooldownError(
+        'Binance cooldown recovery probe is already in progress.',
+        status.statusCode ?? 418,
+        now + 5_000,
+        now,
+      );
+    }
     const used = this.getCurrentUsedWeight(now);
     if (used + weight > BINANCE_FUTURES_1M_SAFE_BUDGET) {
       const oldest = this.weightWindow[0]?.timestamp ?? now;
@@ -180,6 +222,60 @@ class BinanceRateLimitCoordinator {
     this.weightWindow.push({ timestamp: now, weight });
   }
 
+  async acquireRequestPermit(
+    weight: number,
+    now = Date.now(),
+    probeLeaseMs = 20_000,
+  ): Promise<BinanceRequestPermit> {
+    this.assertCanRequest(weight, now);
+    const status = this.getStatus(now);
+    const generation = this.generation;
+    const halfOpenProbe = status.state === 'HALF_OPEN';
+    let probeToken: string | null = null;
+    if (halfOpenProbe) {
+      this.halfOpenProbeActive = true;
+      try {
+        const claimProbe = this.persistence?.claimHalfOpenProbe;
+        if (claimProbe) {
+          probeToken = await claimProbe(now, probeLeaseMs);
+        }
+        if (claimProbe && !probeToken) {
+          this.halfOpenProbeActive = false;
+          throw new BinanceCooldownError(
+            'Another scanner instance owns the Binance cooldown recovery probe.',
+            status.statusCode ?? 418,
+            now + 5_000,
+            now,
+          );
+        }
+      } catch (error) {
+        this.halfOpenProbeActive = false;
+        throw error;
+      }
+    }
+    if (generation !== this.generation || (halfOpenProbe && this.state !== 'HALF_OPEN')) {
+      this.halfOpenProbeActive = false;
+      throw new BinanceCooldownError(
+        'Binance cooldown state changed before the recovery probe could start.',
+        this.statusCode ?? 418,
+        this.cooldownUntil ?? now + 5_000,
+        now,
+      );
+    }
+    const used = this.getCurrentUsedWeight(now);
+    if (used + weight > BINANCE_FUTURES_1M_SAFE_BUDGET) {
+      this.halfOpenProbeActive = false;
+      throw new BinanceCooldownError(
+        `Binance API 1-minute weight safety budget reached (${used}/${BINANCE_FUTURES_1M_SAFE_BUDGET}).`,
+        429,
+        now + 10_000,
+        now,
+      );
+    }
+    this.recordWeight(weight, now);
+    return { generation: this.generation, halfOpenProbe, probeToken };
+  }
+
   recordResponseHeaders(headers: Headers | Record<string, string | undefined>, now = Date.now()): void {
     const getHeader = (name: string): string | null => {
       if (typeof (headers as Headers).get === 'function') {
@@ -198,19 +294,49 @@ class BinanceRateLimitCoordinator {
     }
   }
 
-  recordSuccess(now = Date.now()): void {
-    if (this.state !== 'CLOSED') {
+  recordSuccess(permit: BinanceRequestPermit, now = Date.now()): boolean {
+    if (permit.generation !== this.generation) return false;
+    if (permit.halfOpenProbe) this.halfOpenProbeActive = false;
+    if (this.state === 'HALF_OPEN' || this.state === 'OPEN') {
       this.state = 'CLOSED';
       this.statusCode = null;
       this.reason = null;
       this.trippedAt = null;
       this.cooldownUntil = null;
       this.consecutiveTrips = 0;
-      if (this.persistence) {
-        void this.persistence.save(this.getStatus(now)).catch(() => {});
-      }
+      this.generation += 1;
+      this.persistStatus(now, permit.probeToken ?? undefined);
     }
     this.remoteWeightUpdatedAt = Math.max(this.remoteWeightUpdatedAt, now - 59_000);
+    return true;
+  }
+
+  recordRequestFailure(
+    permit: BinanceRequestPermit,
+    statusCode: number | null,
+    now = Date.now(),
+  ): void {
+    if (!permit.halfOpenProbe || permit.generation !== this.generation || this.state !== 'HALF_OPEN') return;
+    this.halfOpenProbeActive = false;
+    this.state = 'OPEN';
+    this.statusCode = statusCode ?? this.statusCode ?? 418;
+    this.trippedAt = now;
+    this.cooldownUntil = now + 60_000;
+    this.reason = 'Binance cooldown recovery probe failed; requests remain blocked temporarily.';
+    this.generation += 1;
+    this.persistStatus(now, permit.probeToken ?? undefined);
+  }
+
+  private persistStatus(now: number, expectedProbeToken?: string): void {
+    if (!this.persistence) return;
+    const snapshot = this.getStatus(now);
+    this.persistenceTail = this.persistenceTail
+      .then(async () => this.persistence?.save(snapshot, expectedProbeToken))
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        const errorType = error instanceof Error ? error.name : 'UnknownError';
+        console.warn('[BinanceCooldown] persisted circuit update failed', { errorType });
+      });
   }
 
   trip(statusCode: number, retryAfterHeader: string | null, reason?: string, now = Date.now()): BinanceCooldownError {
@@ -233,22 +359,24 @@ class BinanceRateLimitCoordinator {
     const computedMs = Math.min(maxMs, baseMs * 2 ** exponent + jitter);
     const cooldownMs = retryAfterMs !== null ? Math.max(retryAfterMs, isBan ? 60_000 : 15_000) : computedMs;
 
+    this.generation += 1;
+    this.halfOpenProbeActive = false;
     this.state = 'OPEN';
     this.statusCode = statusCode;
     this.trippedAt = now;
     this.cooldownUntil = now + cooldownMs;
-    this.reason = reason ?? (isBan
+    const safeReason = reason?.replace(/https?:\/\/\S+/gi, '[provider]').slice(0, 180);
+    this.reason = safeReason ?? (isBan
       ? `Binance IP rate-limit ban (HTTP 418). Cooldown until ${new Date(this.cooldownUntil).toISOString()}.`
       : `Binance rate limit exceeded (HTTP 429). Cooldown until ${new Date(this.cooldownUntil).toISOString()}.`);
-
-    if (this.persistence) {
-      void this.persistence.save(this.getStatus(now)).catch(() => {});
-    }
+    this.persistStatus(now);
 
     return new BinanceCooldownError(this.reason, statusCode, this.cooldownUntil, now);
   }
 
   reset(): void {
+    this.generation += 1;
+    this.halfOpenProbeActive = false;
     this.state = 'CLOSED';
     this.statusCode = null;
     this.reason = null;
@@ -261,6 +389,7 @@ class BinanceRateLimitCoordinator {
     this.inFlight.clear();
     this.cache.clear();
     this.hydrated = false;
+    this.hydrating = null;
   }
 
   getCached<T>(key: string, now = Date.now()): T | null {
@@ -315,35 +444,50 @@ export async function fetchBinanceRest(
     await binanceRateLimiter.waitForBudget(options.weight);
   }
   const now = options.now ?? Date.now();
-  binanceRateLimiter.assertCanRequest(options.weight, now);
-  binanceRateLimiter.recordWeight(options.weight, now);
-
-  const response = await request(url, {
-    signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
-    cache: 'no-store',
+  const requestedTimeoutMs = options.timeoutMs ?? 10_000;
+  const timeoutMs = Number.isFinite(requestedTimeoutMs)
+    ? Math.max(1, Math.min(BINANCE_REST_MAX_TIMEOUT_MS, requestedTimeoutMs))
+    : 10_000;
+  const permit = await binanceRateLimiter.acquireRequestPermit(options.weight, now, timeoutMs + 5_000);
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      const error = new Error('Binance request timed out.');
+      error.name = 'TimeoutError';
+      reject(error);
+    }, timeoutMs);
   });
+  try {
+    const response = await Promise.race([
+      request(url, { signal: controller.signal, cache: 'no-store' }),
+      timedOut,
+    ]);
+    binanceRateLimiter.recordResponseHeaders(response.headers, Date.now());
 
-  binanceRateLimiter.recordResponseHeaders(response.headers, Date.now());
-
-  if (response.status === 418 || response.status === 429) {
-    const retryAfter = response.headers.get('retry-after');
-    let bodySnippet = '';
-    try {
-      bodySnippet = (await response.text()).slice(0, 200);
-    } catch {
-      // ignore
+    if (response.status === 418 || response.status === 429) {
+      throw binanceRateLimiter.trip(
+        response.status,
+        response.headers.get('retry-after'),
+        `Binance API ${response.status}`,
+        Date.now(),
+      );
     }
-    throw binanceRateLimiter.trip(
-      response.status,
-      retryAfter,
-      `Binance API ${response.status}${bodySnippet ? `: ${bodySnippet}` : ''}`,
-      Date.now(),
-    );
-  }
 
-  if (response.ok) {
-    binanceRateLimiter.recordSuccess(Date.now());
+    if (response.ok && !binanceRateLimiter.recordSuccess(permit, Date.now())) {
+      throw new Error('Late Binance response discarded after circuit state changed.');
+    }
+    if (!response.ok) {
+      binanceRateLimiter.recordRequestFailure(permit, response.status, Date.now());
+    }
+    return response;
+  } catch (error) {
+    if (!(error instanceof BinanceCooldownError)) {
+      binanceRateLimiter.recordRequestFailure(permit, null, Date.now());
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-
-  return response;
 }

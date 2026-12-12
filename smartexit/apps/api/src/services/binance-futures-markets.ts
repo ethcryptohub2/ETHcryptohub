@@ -1,10 +1,20 @@
 import { z } from 'zod';
-import { binanceRateLimiter, fetchBinanceRest } from '../../../../../lib/binance-rate-limit.js';
+import { fetchBinanceRest } from '../../../../../lib/binance-rate-limit.js';
 
 const BINANCE_FUTURES_BASE_URL = 'https://fapi.binance.com';
 const BYBIT_BASE_URL = 'https://api.bybit.com';
 const CACHE_DURATION_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
+
+export class PublicMarketProviderError extends Error {
+  constructor(
+    readonly provider: 'BYBIT',
+    readonly statusCode: number,
+  ) {
+    super(`${provider} public market request failed with HTTP ${statusCode}.`);
+    this.name = 'PublicMarketProviderError';
+  }
+}
 
 export async function fetchWithBackoff(
   request: typeof fetch,
@@ -33,7 +43,7 @@ export async function fetchWithBackoff(
     if (response.ok) return response;
     lastError = new Error(`HTTP ${response.status}`);
     if (response.status === 418 || response.status === 429) {
-      throw binanceRateLimiter.trip(response.status, response.headers.get('retry-after'), `Exchange API ${response.status}`);
+      throw new PublicMarketProviderError('BYBIT', response.status);
     }
     if (response.status !== 408 && response.status < 500) break;
     if (attempt < 2) {
@@ -101,6 +111,7 @@ export interface BinanceFuturesSymbol {
   priceChangePercent24h: number | null;
   quoteVolume24h: number;
   tradeCount24h: number;
+  dataProvider?: string;
 }
 
 export interface BinanceContractMetadata {

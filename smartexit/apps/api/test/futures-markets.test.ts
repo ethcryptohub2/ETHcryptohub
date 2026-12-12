@@ -3,13 +3,27 @@ import {
   BinanceFuturesMarketsService,
   BinanceMarketDataError,
   BybitLinearFuturesMarketsService,
+  fetchWithBackoff,
+  PublicMarketProviderError,
   PublicFuturesMarketsService,
   parseBinanceUsdtPerpetuals,
   type FuturesMarketSnapshot,
   type FuturesMarketsProvider,
 } from '../src/services/binance-futures-markets.js';
+import { binanceRateLimiter } from '../../../../lib/binance-rate-limit.js';
 
 describe('public futures market providers', () => {
+  it('keeps Bybit rate limits separate from the Binance cooldown circuit', async () => {
+    binanceRateLimiter.reset();
+    const request = vi.fn(async () => new Response('rate limited', { status: 429 }));
+
+    await expect(fetchWithBackoff(request, 'https://api.bybit.com/v5/market/tickers'))
+      .rejects.toBeInstanceOf(PublicMarketProviderError);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(binanceRateLimiter.getStatus().state).toBe('CLOSED');
+    binanceRateLimiter.reset();
+  });
+
   it('uses the Binance Futures exchange catalog and imports only eligible USDT perpetuals', async () => {
     const contracts = [
       { symbol: 'BTCUSDT', status: 'TRADING', contractType: 'PERPETUAL', baseAsset: 'BTC', quoteAsset: 'USDT', onboardDate: 1 },

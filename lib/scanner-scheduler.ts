@@ -5,7 +5,11 @@ import { tradingExecutionGate } from './binance-futures';
 import { binanceRateLimiter, BinanceCooldownError } from './binance-rate-limit';
 import { ensureBinanceCooldownHydrated } from './binance-rate-limit-db';
 import { sharedCandleCache, type CachedCandle } from './candle-cache';
-import { fetchAlternativePublicCandles, fetchHubCandlesWithBackup } from './market-data-hub-client';
+import {
+  fetchAlternativePublicCandles,
+  fetchHubCandlesWithBackup,
+  type MarketDataProviderDiagnostic,
+} from './market-data-hub-client';
 import {
   analyzeHighRiskScalpingSetup,
   getHighRiskScalpingSettings,
@@ -56,7 +60,18 @@ export function resolveScannerConcurrency(value: string | undefined): number {
 export const DEFAULT_V2_CONCURRENCY = resolveScannerConcurrency(
   process.env.SMARTEXIT_SCANNER_CONCURRENCY,
 );
-const SCANNER_FAILOVER_REQUEST_TIMEOUT_MS = 2500;
+export function resolveScannerFailoverPolicy(scannerConcurrency: number): {
+  totalTimeoutMs: number;
+  prefetchConcurrency: number;
+} {
+  const concurrency = Number.isFinite(scannerConcurrency)
+    ? Math.max(1, Math.floor(scannerConcurrency))
+    : DEFAULT_V2_CONCURRENCY;
+  return {
+    totalTimeoutMs: Math.max(4_000, Math.min(12_000, Math.floor(24_000 / concurrency))),
+    prefetchConcurrency: Math.max(1, Math.floor(4 / concurrency)),
+  };
+}
 
 export function isBackgroundScannerEnabled(): boolean {
   return process.env.VERCEL !== '1' && process.env.DISABLE_BACKGROUND_SCANNER !== 'true';
@@ -67,34 +82,50 @@ async function fetchScannerFailoverCandles(
   timeframe: ScannerConfiguration['timeframe'],
   limit = 210,
   reportStage?: (stage: string) => void,
-): Promise<CachedCandle[] | null> {
+  timeoutMs = 8_000,
+  onProviderDiagnostic?: (diagnostic: MarketDataProviderDiagnostic) => void,
+): Promise<{ candles: CachedCandle[]; provider: string } | null> {
   reportStage?.('cache-check');
   const now = Date.now();
-  const cached = sharedCandleCache.assess('BINANCE', symbol, timeframe, now, false);
-  const latestCached = cached.candles.at(-1);
   const maxAgeMs = recommendedMaxAgeSeconds(timeframe) * 1000;
-  if (
-    (cached.status === 'FRESH_LIVE' || cached.status === 'VALID_CACHED') &&
-    cached.candles.length >= 50 &&
-    !cached.hasGaps &&
-    latestCached &&
-    latestCached.closeTime < now &&
-    now - latestCached.closeTime <= maxAgeMs
-  ) {
-    return cached.candles.slice(-limit);
+  const circuitState = binanceRateLimiter.getStatus(now).state;
+  const cachedProviders = circuitState === 'OPEN'
+    ? ['BYBIT_PUBLIC', 'OKX_PUBLIC', 'GATEIO_PUBLIC', 'COINAPI']
+    : ['BINANCE', 'BYBIT_PUBLIC', 'OKX_PUBLIC', 'GATEIO_PUBLIC', 'COINAPI'];
+  for (const provider of cachedProviders) {
+    const cached = sharedCandleCache.assess(provider, symbol, timeframe, now, false);
+    const latestCached = cached.candles.at(-1);
+    if (
+      (cached.status === 'FRESH_LIVE' || cached.status === 'VALID_CACHED') &&
+      cached.candles.length >= Math.min(210, limit) &&
+      !cached.hasGaps &&
+      latestCached &&
+      latestCached.closeTime < now &&
+      now - latestCached.closeTime <= maxAgeMs
+    ) {
+      return { candles: cached.candles.slice(-limit), provider };
+    }
   }
 
+  const deadline = Date.now() + timeoutMs;
+  const alternativeBudget = Math.max(1, Math.floor(timeoutMs * 0.75));
   reportStage?.('alternative-public-provider');
   const alternative = await fetchAlternativePublicCandles(
     symbol,
     timeframe,
     limit,
     fetch,
-    SCANNER_FAILOVER_REQUEST_TIMEOUT_MS,
-    (provider) => reportStage?.(`alternative-${provider}`),
+    alternativeBudget,
+    (provider) => reportStage?.(`alternative-${provider}:instrument-discovery-or-candles`),
+    onProviderDiagnostic,
   );
-  if (alternative?.candles.length) return alternative.candles;
+  if (alternative?.candles.length) return { candles: alternative.candles, provider: alternative.provider };
 
+  const hubBudget = deadline - Date.now();
+  if (hubBudget <= 0) {
+    onProviderDiagnostic?.({ provider: 'MARKET_DATA_HUB', outcome: 'timeout' });
+    return null;
+  }
   reportStage?.('market-data-hub');
   const hub = await fetchHubCandlesWithBackup(
     symbol,
@@ -103,11 +134,12 @@ async function fetchScannerFailoverCandles(
     undefined,
     {
       forceRefresh: true,
-      timeoutMs: SCANNER_FAILOVER_REQUEST_TIMEOUT_MS,
+      timeoutMs: hubBudget,
       onEndpointAttempt: (source) => reportStage?.(`hub-${source}`),
+      onProviderDiagnostic,
     },
   );
-  return hub?.candles ?? null;
+  return hub?.candles?.length ? { candles: hub.candles, provider: hub.provider } : null;
 }
 const SCANNER_V2_STATE_KEY = 'scanner_v2_state';
 const SCANNER_V2_LOCK_KEY = 'scanner_v2_lock';
@@ -461,10 +493,16 @@ async function executeCoordinatedV2Cycle(options: {
         symbols: [],
       };
       if (hasAlternativeShadowProvider) {
-        const btcCandles = await fetchScannerFailoverCandles('BTCUSDT', timeframe, 120);
-        if (btcCandles?.length) {
-          const latestBtc = btcCandles.at(-1)!;
-          const bars24h = btcCandles.slice(-96);
+        const btcCandles = await fetchScannerFailoverCandles(
+          'BTCUSDT',
+          timeframe,
+          120,
+          undefined,
+          resolveScannerFailoverPolicy(options.concurrency ?? DEFAULT_V2_CONCURRENCY).totalTimeoutMs,
+        );
+        if (btcCandles?.candles.length) {
+          const latestBtc = btcCandles.candles.at(-1)!;
+          const bars24h = btcCandles.candles.slice(-96);
           const first24h = bars24h[0];
           const pct = first24h && first24h.close > 0 ? ((latestBtc.close - first24h.close) / first24h.close) * 100 : 0;
           const quoteVol = bars24h.reduce((sum, c) => sum + c.volume * c.close, 0);
@@ -504,17 +542,19 @@ async function executeCoordinatedV2Cycle(options: {
 
     const maxAgeSeconds = recommendedMaxAgeSeconds(timeframe);
 
+    const scannerConcurrency = options.concurrency ?? DEFAULT_V2_CONCURRENCY;
+    const failoverPolicy = resolveScannerFailoverPolicy(scannerConcurrency);
     const runningState: ScannerV2PersistedState = {
       ...existing,
       version: 'Hybrid Parallel V2',
       state: 'SCANNING',
       cycleId,
       timeframe,
-      concurrency: options.concurrency ?? DEFAULT_V2_CONCURRENCY,
+      concurrency: scannerConcurrency,
       totalEligible: enabledSymbols.length,
       totalBatches: Math.ceil(enabledSymbols.length / (options.batchSize ?? DEFAULT_V2_BATCH_SIZE)),
       completedBatches: 0,
-      activeWorkers: options.concurrency ?? DEFAULT_V2_CONCURRENCY,
+      activeWorkers: scannerConcurrency,
       successfulCount: 0,
       failedCount: 0,
       skippedCount: 0,
@@ -536,13 +576,14 @@ async function executeCoordinatedV2Cycle(options: {
       cycleId,
       symbols: orderedSymbols,
       batchSize: options.batchSize ?? DEFAULT_V2_BATCH_SIZE,
-      concurrency: options.concurrency ?? DEFAULT_V2_CONCURRENCY,
+      concurrency: scannerConcurrency,
       allowFailoverMode: useFailoverMode,
       signal: options.signal,
       processBatch: async (batchSymbols, batchIndex, _totalBatches, _signal, setBatchStage) => {
         setBatchStage(useFailoverMode ? 'failover-prefetch' : 'technical-analysis');
         let activeBatchSymbols = batchSymbols;
         let preSkipped = 0;
+        const providerBySymbol = new Map<string, string>();
         if (useFailoverMode) {
           const remainingBudget = Math.max(0, maxSymbolsThisCycle - failoverUsedCount);
           if (remainingBudget === 0 || (!hasAlternativeShadowProvider && !coinapiTracker.isEligible())) {
@@ -559,12 +600,13 @@ async function executeCoordinatedV2Cycle(options: {
           preSkipped = batchSymbols.length - activeBatchSymbols.length;
           failoverUsedCount += activeBatchSymbols.length;
 
-          const prefetchConcurrency = 4;
+          const prefetchConcurrency = failoverPolicy.prefetchConcurrency;
           const prefetchChunkCount = Math.ceil(activeBatchSymbols.length / prefetchConcurrency);
           for (let offset = 0; offset < activeBatchSymbols.length; offset += prefetchConcurrency) {
             const prefetchChunkIndex = Math.floor(offset / prefetchConcurrency) + 1;
             const symbols = activeBatchSymbols.slice(offset, offset + prefetchConcurrency);
             const pendingStages = new Map<string, string>();
+            const failedPrefetches = new Map<string, MarketDataProviderDiagnostic[]>();
             const updatePrefetchStage = () => {
               const pending = Array.from(pendingStages, ([symbol, stage]) => `${symbol}:${stage}`).join(',');
               setBatchStage(`failover-prefetch ${prefetchChunkIndex}/${prefetchChunkCount} ${pending}`);
@@ -572,30 +614,47 @@ async function executeCoordinatedV2Cycle(options: {
             const results = await Promise.all(symbols.map(async (sym) => {
               pendingStages.set(sym, 'starting');
               updatePrefetchStage();
+              const diagnostics: MarketDataProviderDiagnostic[] = [];
               try {
-                const candles = hasAlternativeShadowProvider
+                const data = hasAlternativeShadowProvider
                   ? await fetchScannerFailoverCandles(sym, timeframe, 210, (stage) => {
                       pendingStages.set(sym, stage);
                       updatePrefetchStage();
-                    })
-                  : (await fetchCandlesWithFailover({
+                    }, failoverPolicy.totalTimeoutMs, (diagnostic) => diagnostics.push(diagnostic))
+                  : await fetchCandlesWithFailover({
                       symbol: sym,
                       timeframe,
                       limit: 250,
                       config: failoverConfig,
-                    }))?.candles ?? null;
-                return { sym, candles };
-              } catch {
-                return { sym, candles: null };
+                    }).then((response) => response
+                      ? { candles: response.candles as CachedCandle[], provider: response.provider }
+                      : null);
+                if (!data) {
+                  failedPrefetches.set(sym, diagnostics.length
+                    ? diagnostics
+                    : [{ provider: 'all', outcome: 'invalid_candles' }]);
+                } else {
+                  providerBySymbol.set(sym, data.provider);
+                }
+                return { sym, data };
+              } catch (error) {
+                failedPrefetches.set(sym, diagnostics.length
+                  ? diagnostics
+                  : [{
+                      provider: error instanceof BinanceCooldownError ? 'BINANCE' : 'scanner',
+                      outcome: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'invalid_response',
+                    }]);
+                return { sym, data: null };
               } finally {
                 pendingStages.delete(sym);
                 updatePrefetchStage();
               }
             }));
-            for (const { sym, candles } of results) {
-              const latest = candles?.at(-1);
+            for (const { sym, data } of results) {
+              if (!data) continue;
+              const latest = data.candles.at(-1);
               if (!latest) continue;
-              const bars24h = candles?.slice(-96) ?? [];
+              const bars24h = data.candles.slice(-96);
               const first24h = bars24h[0];
               const quoteVol = bars24h.reduce((sum, c) => sum + c.volume * c.close, 0);
               const pct = first24h && first24h.close > 0
@@ -611,8 +670,23 @@ async function executeCoordinatedV2Cycle(options: {
                   priceChangePercent24h: pct,
                   quoteVolume24h: quoteVol,
                   tradeCount24h: bars24h.length,
+                  dataProvider: data.provider,
                 });
               }
+            }
+            if (failedPrefetches.size > 0) {
+              console.warn('[ScannerScheduler] alternative candle providers unavailable', {
+                cycleId,
+                batchIndex,
+                symbols: Array.from(failedPrefetches, ([failedSymbol, diagnostics]) => ({
+                  symbol: failedSymbol,
+                  attempts: diagnostics.map(({ provider, outcome, statusCode }) => ({
+                    provider,
+                    outcome,
+                    ...(statusCode ? { statusCode } : {}),
+                  })),
+                })),
+              });
             }
           }
         }
@@ -628,8 +702,17 @@ async function executeCoordinatedV2Cycle(options: {
           researchProvider,
           useFailoverMode
             ? async (sym, tf) => {
-                const candles = await fetchScannerFailoverCandles(sym, tf, 210);
-                if (candles?.length) return candles;
+                const data = await fetchScannerFailoverCandles(
+                  sym,
+                  tf,
+                  210,
+                  undefined,
+                  failoverPolicy.totalTimeoutMs,
+                );
+                if (data?.candles.length) {
+                  providerBySymbol.set(sym, data.provider);
+                  return data.candles;
+                }
                 throw new Error('Market candle unavailable from failover provider.');
               }
             : undefined,
@@ -646,6 +729,11 @@ async function executeCoordinatedV2Cycle(options: {
           maxAgeSeconds,
           minimumScore: settings.minimumSetupScore,
         });
+        for (const candidate of result.candidates) {
+          candidate.dataProvider = providerBySymbol.get(candidate.symbol) ??
+            marketSnapshot.symbols.find((market) => market.symbol === candidate.symbol)?.dataProvider ??
+            (useFailoverMode ? 'UNAVAILABLE' : 'BINANCE');
+        }
 
         setBatchStage('candidate-persistence');
         await saveScannerCandidates(result.candidates);

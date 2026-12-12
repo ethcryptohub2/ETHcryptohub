@@ -50,6 +50,12 @@ export function isSupportedPushEndpoint(endpoint: string) {
   }
 }
 
+export function assertBinanceExecutionProvider(dataProvider?: string): void {
+  if (dataProvider !== undefined && dataProvider.trim().toUpperCase() !== 'BINANCE') {
+    throw new Error('Cannot create a Binance signal from non-Binance market data.');
+  }
+}
+
 export interface NotificationSystemSettings {
   enabled: boolean;
   validityMinutes: Record<ScannerConfiguration['timeframe'], number>;
@@ -294,6 +300,7 @@ async function insertSignalWithOutcome(
   settings: NotificationSystemSettings,
   aiAdvisory?: AiHubSignalAdvisory,
 ): Promise<{ id: string; approvedEvent: FinalApprovedSignalEvent } | null> {
+  assertBinanceExecutionProvider(candidate.dataProvider);
   if (
     candidate.status !== 'READY' ||
     (candidate.side !== 'LONG' && candidate.side !== 'SHORT') ||
@@ -511,6 +518,23 @@ export async function persistSignalScan(
   approvedSignals: FinalApprovedSignalEvent[];
   signals: Record<string, { id: string; generatedAt: string; expiresAt: string; status: SignalStatus }>;
 }> {
+  const nonBinanceCandidates = candidates.filter(
+    (candidate) => candidate.dataProvider !== undefined &&
+      candidate.dataProvider.trim().toUpperCase() !== 'BINANCE',
+  );
+  if (nonBinanceCandidates.length > 0) {
+    console.warn('[SignalScan] shadow-only candidates excluded from Binance execution signals.', {
+      count: nonBinanceCandidates.length,
+    });
+    candidates = candidates.filter(
+      (candidate) => candidate.dataProvider === undefined ||
+        candidate.dataProvider.trim().toUpperCase() === 'BINANCE',
+    );
+  }
+  if (candidates.length === 0) {
+    return { created: 0, createdSignalIds: [], approvedSignals: [], signals: {} };
+  }
+
   let aiAdvisories: Map<string, AiHubSignalAdvisory> | null = null;
   if (isAiHubSignalSupervisorRequested()) {
     let btcRegime: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE' = 'UNAVAILABLE';

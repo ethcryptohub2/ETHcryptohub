@@ -57,7 +57,7 @@ test('expired persisted cooldown recovers automatically without a circuit reset'
   });
 
   const recovered = await binanceRateLimiter.hydrate(now);
-  assert.equal(recovered.state, 'CLOSED');
+  assert.equal(recovered.state, 'HALF_OPEN');
 
   const response = await fetchBinanceRest(
     async () => {
@@ -69,6 +69,122 @@ test('expired persisted cooldown recovers automatically without a circuit reset'
   );
   assert.equal(response.status, 200);
   assert.equal(fetchCalls, 1);
+  assert.equal(binanceRateLimiter.getStatus().state, 'CLOSED');
+  binanceRateLimiter.reset();
+});
+
+test('only one request may probe an expired persisted cooldown at a time', async () => {
+  binanceRateLimiter.reset();
+  const now = Date.now();
+  let probeClaimed = false;
+  let savedProbeToken = null;
+  binanceRateLimiter.registerPersistence({
+    load: async () => ({
+      state: 'OPEN',
+      statusCode: 418,
+      cooldownUntil: now - 1,
+      consecutiveTrips: 1,
+    }),
+    save: async (_status, expectedProbeToken) => {
+      savedProbeToken = expectedProbeToken ?? null;
+    },
+    claimHalfOpenProbe: async () => {
+      if (probeClaimed) return null;
+      probeClaimed = true;
+      return 'probe-owner';
+    },
+  });
+
+  let finishRequest;
+  const first = fetchBinanceRest(
+    () => new Promise((resolve) => {
+      finishRequest = () => resolve(new Response('[]', { status: 200 }));
+    }),
+    'https://fapi.binance.com/fapi/v1/klines',
+    { weight: 1, timeoutMs: 1_000 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  await assert.rejects(
+    () => fetchBinanceRest(async () => new Response('[]', { status: 200 }), 'https://fapi.binance.com/fapi/v1/klines', { weight: 1 }),
+    (err) => err instanceof Error && err.name === 'BinanceCooldownError',
+  );
+
+  finishRequest();
+  assert.equal((await first).status, 200);
+  assert.equal(binanceRateLimiter.getStatus().state, 'CLOSED');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(savedProbeToken, 'probe-owner');
+  binanceRateLimiter.reset();
+});
+
+test('a timed-out cooldown recovery probe stays blocked and reopens the circuit', async () => {
+  binanceRateLimiter.reset();
+  const now = Date.now();
+  binanceRateLimiter.registerPersistence({
+    load: async () => ({
+      state: 'OPEN',
+      statusCode: 418,
+      cooldownUntil: now - 1,
+      consecutiveTrips: 1,
+    }),
+    save: async () => {},
+    claimHalfOpenProbe: async () => 'timeout-probe',
+  });
+
+  const startedAt = Date.now();
+  await assert.rejects(
+    () => fetchBinanceRest(() => new Promise(() => {}), 'https://fapi.binance.com/fapi/v1/klines', {
+      weight: 1,
+      timeoutMs: 20,
+    }),
+    (err) => err instanceof Error && err.name === 'TimeoutError',
+  );
+  assert.ok(Date.now() - startedAt < 500);
+  assert.equal(binanceRateLimiter.getStatus().state, 'OPEN');
+  assert.ok(binanceRateLimiter.getStatus().cooldownUntil > Date.now());
+  binanceRateLimiter.reset();
+});
+
+test('late successful responses cannot clear a newer Binance ban', async () => {
+  binanceRateLimiter.reset();
+  binanceRateLimiter.registerPersistence({
+    load: async () => ({ state: 'CLOSED' }),
+    save: async () => {},
+  });
+  let finishRequest;
+  const pending = fetchBinanceRest(
+    () => new Promise((resolve) => {
+      finishRequest = () => resolve(new Response('[]', { status: 200 }));
+    }),
+    'https://fapi.binance.com/fapi/v1/klines',
+    { weight: 1, timeoutMs: 1_000 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  binanceRateLimiter.trip(418, '60', 'provider cooldown');
+  finishRequest();
+
+  await assert.rejects(pending, /Late Binance response discarded/);
+  assert.equal(binanceRateLimiter.getStatus().state, 'OPEN');
+  binanceRateLimiter.reset();
+});
+
+test('stale hydration cannot overwrite a cooldown tripped while reading persistence', async () => {
+  binanceRateLimiter.reset();
+  let resolveLoad;
+  binanceRateLimiter.registerPersistence({
+    load: () => new Promise((resolve) => {
+      resolveLoad = resolve;
+    }),
+    save: async () => {},
+  });
+
+  const hydration = binanceRateLimiter.hydrate();
+  binanceRateLimiter.trip(418, '60', 'provider cooldown');
+  resolveLoad({ state: 'CLOSED' });
+
+  assert.equal((await hydration).state, 'OPEN');
+  assert.equal(binanceRateLimiter.getStatus().state, 'OPEN');
   binanceRateLimiter.reset();
 });
 
