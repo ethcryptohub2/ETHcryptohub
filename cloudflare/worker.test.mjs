@@ -6,6 +6,7 @@ import vm from 'node:vm';
 const source = await fs.readFile(new URL('./worker.js', import.meta.url), 'utf8');
 const capability = 'neon-auth-privileges-verified-v1';
 const ready = { database: true, mongo: true, supabaseAuth: true, aiHub: true };
+const authReady = { database: true, authDatabase: true, mongo: false, supabaseAuth: false, aiHub: false };
 
 function createWorker(runtime = ready) {
   const calls = { health: 0, forwarded: [] };
@@ -50,6 +51,15 @@ test('customer routes stay closed by default and until every runtime check passe
   assert.equal(defaultResponse.status, 503);
   assert.equal(closed.calls.health, 0);
   assert.equal(closed.calls.forwarded.length, 0);
+
+  const authWithoutCapability = createWorker(authReady);
+  const loginResponse = await authWithoutCapability.worker.fetch(
+    request('/api/auth/login', 'POST'),
+    {},
+    {},
+  );
+  assert.equal(loginResponse.status, 503);
+  assert.equal(authWithoutCapability.calls.health, 0);
 
   const unhealthy = createWorker({ ...ready, database: false });
   const blockedResponse = await unhealthy.worker.fetch(
@@ -97,18 +107,45 @@ test('customer forwarding strips method-override and server-action headers while
   assert.equal(headers.has('next-action'), false);
 });
 
-test('only the customer login POST is forwarded with its body; excluded routes and methods remain closed', async () => {
-  const { worker, calls } = createWorker();
+test('login, me and logout need only database and auth-database readiness', async () => {
   const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+  const { worker, calls } = createWorker(authReady);
   const login = await worker.fetch(request('/api/auth/login', 'POST', {
     'content-type': 'application/json',
     origin: 'https://staging.example',
   }, '{"email":"customer@example.test","password":"fixture"}'), env, {});
+  const me = await worker.fetch(request('/api/auth/me'), env, {});
+  const logout = await worker.fetch(request('/api/auth/logout', 'POST'), env, {});
 
   assert.equal(login.status, 200);
   assert.equal(await calls.forwarded[0].request.text(), '{"email":"customer@example.test","password":"fixture"}');
+  assert.equal(me.status, 200);
+  assert.equal(logout.status, 200);
+  assert.equal(calls.forwarded.length, 3);
+});
 
+test('login, me and logout fail closed when database or auth-database readiness is missing', async () => {
   const excluded = [
+    ['/api/auth/login', 'POST'],
+    ['/api/auth/me', 'GET'],
+    ['/api/auth/logout', 'POST'],
+  ];
+  for (const missing of ['database', 'authDatabase']) {
+    const runtime = { ...authReady, [missing]: false };
+    const { worker } = createWorker(runtime);
+    const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+    for (const [path, method] of excluded) {
+      assert.equal((await worker.fetch(request(path, method), env, {})).status, 503, `${missing}: ${method} ${path}`);
+    }
+  }
+});
+
+test('signup, verification, privileged routes and unsafe customer methods remain closed', async () => {
+  const { worker, calls } = createWorker(authReady);
+  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+  const excluded = [
+    ['/api/auth/signup', 'POST'],
+    ['/api/auth/verify', 'POST'],
     ['/api/admin/users', 'GET'],
     ['/api/cron/signal-scan', 'GET'],
     ['/api/trading/execute', 'POST'],
@@ -121,7 +158,7 @@ test('only the customer login POST is forwarded with its body; excluded routes a
   for (const [path, method] of excluded) {
     assert.equal((await worker.fetch(request(path, method), env, {})).status, 503, `${method} ${path}`);
   }
-  assert.equal(calls.forwarded.length, 1);
+  assert.equal(calls.forwarded.length, 0);
 });
 
 test('health and version responses keep automation and readiness disabled', async () => {

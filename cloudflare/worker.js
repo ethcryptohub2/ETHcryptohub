@@ -9,6 +9,7 @@ const CUSTOMER_RUNTIME_CAPABILITY = 'neon-auth-privileges-verified-v1';
 const CUSTOMER_ROUTES = new Map([
   ['/api/auth/login', new Set(['POST'])],
   ['/api/auth/me', new Set(['GET', 'HEAD'])],
+  ['/api/auth/logout', new Set(['POST'])],
   ['/api/csrf', new Set(['GET', 'HEAD'])],
   ['/api/environment', new Set(['GET', 'HEAD'])],
   ['/api/intelligence/market', new Set(['GET', 'HEAD'])],
@@ -18,14 +19,23 @@ const CUSTOMER_ROUTES = new Map([
   ['/api/signals/dashboard', new Set(['GET', 'HEAD'])],
   ['/api/subscription/history', new Set(['GET', 'HEAD'])],
 ]);
+const CUSTOMER_AUTH_ROUTES = new Set([
+  '/api/auth/login',
+  '/api/auth/me',
+  '/api/auth/logout',
+]);
 const CUSTOMER_REQUEST_HEADERS = [
   'accept', 'authorization', 'content-type', 'cookie', 'origin', 'referer',
   'user-agent', 'x-csrf-token',
 ];
 
-function isRuntimeReady(runtime) {
+function isCustomerRuntimeReady(runtime) {
   return runtime?.database === true && runtime?.mongo === true &&
     runtime?.supabaseAuth === true && runtime?.aiHub === true;
+}
+
+function isCustomerAuthReady(runtime) {
+  return runtime?.database === true && runtime?.authDatabase === true;
 }
 
 function customerRequest(request) {
@@ -64,7 +74,10 @@ export default {
     if (CUSTOMER_ROUTES.get(pathname)?.has(request.method) &&
         env.SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY === CUSTOMER_RUNTIME_CAPABILITY) {
       const runtime = await health(env);
-      if (isRuntimeReady(runtime)) {
+      const ready = CUSTOMER_AUTH_ROUTES.has(pathname)
+        ? isCustomerAuthReady(runtime)
+        : isCustomerRuntimeReady(runtime);
+      if (ready) {
         return next.fetch(customerRequest(request), env, ctx);
       }
     }
