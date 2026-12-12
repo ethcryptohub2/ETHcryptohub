@@ -71,7 +71,7 @@ export async function fetchHubCandlesWithBackup(
   timeframe: CandleTimeframe,
   limit = 210,
   config: MarketDataHubClientConfig | null = resolveMarketDataHubConfig(),
-  options: { forceRefresh?: boolean } = {},
+  options: { forceRefresh?: boolean; timeoutMs?: number } = {},
 ): Promise<HubCandlesResult> {
   const cached = sharedCandleCache.assess('BINANCE', symbol, timeframe);
   if (!options.forceRefresh && cached.candles.length >= Math.min(limit, 50) && (cached.status === 'FRESH_LIVE' || cached.status === 'VALID_CACHED')) {
@@ -90,7 +90,7 @@ export async function fetchHubCandlesWithBackup(
 
   const request = (async (): Promise<HubCandlesResult> => {
     const fetchFn = config.fetchImpl ?? fetch;
-    const timeoutMs = config.timeoutMs ?? 8000;
+    const timeoutMs = options.timeoutMs ?? config.timeoutMs ?? 8000;
     const endpoints: Array<{ url: string; source: 'HUB_PRIMARY' | 'HUB_BACKUP' }> = [
       { url: config.primaryBaseUrl, source: 'HUB_PRIMARY' },
       ...(config.backupBaseUrl ? [{ url: config.backupBaseUrl, source: 'HUB_BACKUP' as const }] : []),
@@ -118,14 +118,18 @@ export async function fetchHubCandlesWithBackup(
           continue;
         }
 
-        const normalized: CachedCandle[] = body.candles.map((c) => ({
+        const now = Date.now();
+        const normalized: CachedCandle[] = body.candles
+          .filter((c) => c.closeTime < now)
+          .map((c) => ({
           openTime: c.openTime,
           closeTime: c.closeTime,
           high: c.high,
           low: c.low,
           close: c.close,
           volume: c.volume,
-        }));
+          }));
+        if (normalized.length === 0) continue;
         sharedCandleCache.setHistory('BINANCE', symbol, timeframe, normalized);
         return {
           candles: normalized,
@@ -183,6 +187,15 @@ export async function fetchAlternativePublicCandles(
   const boundedLimit = Math.max(1, Math.min(300, Math.floor(limit)));
   const intervalMs = tfMs(timeframe);
   const now = Date.now();
+  const cacheClosedCandles = (
+    candles: CachedCandle[],
+    provider: 'BYBIT_PUBLIC' | 'OKX_PUBLIC' | 'GATEIO_PUBLIC',
+  ) => {
+    const closedCandles = candles.filter((candle) => candle.closeTime < now);
+    if (closedCandles.length === 0) return null;
+    sharedCandleCache.setHistory('BINANCE', canonical, timeframe, closedCandles, now);
+    return { candles: closedCandles, provider, sourceTimestamp: now };
+  };
 
   // 1. Try Bybit Linear Perpetuals
   const bybitIntervalMap: Record<CandleTimeframe, string> = {
@@ -210,10 +223,8 @@ export async function fetchAlternativePublicCandles(
           candles.push({ openTime, closeTime, high, low, close, volume });
         }
         candles.sort((a, b) => a.openTime - b.openTime);
-        if (candles.length > 0) {
-          sharedCandleCache.setHistory('BINANCE', canonical, timeframe, candles, now);
-          return { candles, provider: 'BYBIT_PUBLIC', sourceTimestamp: now };
-        }
+        const cached = cacheClosedCandles(candles, 'BYBIT_PUBLIC');
+        if (cached) return cached;
       }
     } finally {
       clearTimeout(timer);
@@ -250,10 +261,8 @@ export async function fetchAlternativePublicCandles(
           candles.push({ openTime, closeTime, high, low, close, volume });
         }
         candles.sort((a, b) => a.openTime - b.openTime);
-        if (candles.length > 0) {
-          sharedCandleCache.setHistory('BINANCE', canonical, timeframe, candles, now);
-          return { candles, provider: 'OKX_PUBLIC', sourceTimestamp: now };
-        }
+        const cached = cacheClosedCandles(candles, 'OKX_PUBLIC');
+        if (cached) return cached;
       }
     } finally {
       clearTimeout(timer);
@@ -287,10 +296,8 @@ export async function fetchAlternativePublicCandles(
             }
           }
           candles.sort((a, b) => a.openTime - b.openTime);
-          if (candles.length > 0) {
-            sharedCandleCache.setHistory('BINANCE', canonical, timeframe, candles, now);
-            return { candles, provider: 'GATEIO_PUBLIC', sourceTimestamp: now };
-          }
+          const cached = cacheClosedCandles(candles, 'GATEIO_PUBLIC');
+          if (cached) return cached;
         }
       } finally {
         clearTimeout(timer);

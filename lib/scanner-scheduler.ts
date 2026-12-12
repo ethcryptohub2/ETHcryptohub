@@ -4,7 +4,7 @@ import type { QueryResultRow } from 'pg';
 import { tradingExecutionGate } from './binance-futures';
 import { binanceRateLimiter, BinanceCooldownError } from './binance-rate-limit';
 import { ensureBinanceCooldownHydrated } from './binance-rate-limit-db';
-import { sharedCandleCache, type CandleTimeframe } from './candle-cache';
+import { sharedCandleCache, type CachedCandle } from './candle-cache';
 import { fetchAlternativePublicCandles, fetchHubCandlesWithBackup } from './market-data-hub-client';
 import {
   analyzeHighRiskScalpingSetup,
@@ -37,7 +37,11 @@ import {
 } from './scanner-coins';
 import { binanceWsKlineEngine } from './ws-kline-engine';
 import { BinanceFuturesMarketsService, BinanceMarketDataError } from '../smartexit/apps/api/src/services/binance-futures-markets';
-import { BinanceMarketScannerService, recommendedMaxAgeSeconds } from '../smartexit/apps/api/src/services/market-scanner';
+import {
+  BinanceMarketScannerService,
+  recommendedMaxAgeSeconds,
+  type ScannerConfiguration,
+} from '../smartexit/apps/api/src/services/market-scanner';
 import { summarizeScannerError } from './scanner-error-summary';
 
 export const FULL_SCAN_INTERVAL_MS = 300_000; // 5 minutes
@@ -52,9 +56,49 @@ export function resolveScannerConcurrency(value: string | undefined): number {
 export const DEFAULT_V2_CONCURRENCY = resolveScannerConcurrency(
   process.env.SMARTEXIT_SCANNER_CONCURRENCY,
 );
+const SCANNER_FAILOVER_REQUEST_TIMEOUT_MS = 2500;
 
 export function isBackgroundScannerEnabled(): boolean {
   return process.env.VERCEL !== '1' && process.env.DISABLE_BACKGROUND_SCANNER !== 'true';
+}
+
+async function fetchScannerFailoverCandles(
+  symbol: string,
+  timeframe: ScannerConfiguration['timeframe'],
+  limit = 210,
+): Promise<CachedCandle[] | null> {
+  const now = Date.now();
+  const cached = sharedCandleCache.assess('BINANCE', symbol, timeframe, now, false);
+  const latestCached = cached.candles.at(-1);
+  const maxAgeMs = recommendedMaxAgeSeconds(timeframe) * 1000;
+  if (
+    (cached.status === 'FRESH_LIVE' || cached.status === 'VALID_CACHED') &&
+    cached.candles.length >= 50 &&
+    !cached.hasGaps &&
+    latestCached &&
+    latestCached.closeTime < now &&
+    now - latestCached.closeTime <= maxAgeMs
+  ) {
+    return cached.candles.slice(-limit);
+  }
+
+  const alternative = await fetchAlternativePublicCandles(
+    symbol,
+    timeframe,
+    limit,
+    fetch,
+    SCANNER_FAILOVER_REQUEST_TIMEOUT_MS,
+  );
+  if (alternative?.candles.length) return alternative.candles;
+
+  const hub = await fetchHubCandlesWithBackup(
+    symbol,
+    timeframe,
+    limit,
+    undefined,
+    { forceRefresh: true, timeoutMs: SCANNER_FAILOVER_REQUEST_TIMEOUT_MS },
+  );
+  return hub?.candles ?? null;
 }
 const SCANNER_V2_STATE_KEY = 'scanner_v2_state';
 const SCANNER_V2_LOCK_KEY = 'scanner_v2_lock';
@@ -403,16 +447,15 @@ async function executeCoordinatedV2Cycle(options: {
       marketSnapshot = {
         exchange: 'BINANCE',
         market: 'USDⓈ-M FUTURES',
-        source: hasAlternativeShadowProvider ? 'ALT_SHADOW_BYBIT_OKX' : 'COINAPI_BINANCEFTS_FAILOVER',
+        source: hasAlternativeShadowProvider ? 'ALT_SHADOW_PUBLIC_CEX' : 'COINAPI_BINANCEFTS_FAILOVER',
         updatedAt: new Date().toISOString(),
         symbols: [],
       };
       if (hasAlternativeShadowProvider) {
-        const btcCandles = (await fetchHubCandlesWithBackup('BTCUSDT', timeframe, 120))
-          ?? (await fetchAlternativePublicCandles('BTCUSDT', timeframe, 120));
-        if (btcCandles?.candles.length) {
-          const latestBtc = btcCandles.candles.at(-1)!;
-          const bars24h = btcCandles.candles.slice(-96);
+        const btcCandles = await fetchScannerFailoverCandles('BTCUSDT', timeframe, 120);
+        if (btcCandles?.length) {
+          const latestBtc = btcCandles.at(-1)!;
+          const bars24h = btcCandles.slice(-96);
           const first24h = bars24h[0];
           const pct = first24h && first24h.close > 0 ? ((latestBtc.close - first24h.close) / first24h.close) * 100 : 0;
           const quoteVol = bars24h.reduce((sum, c) => sum + c.volume * c.close, 0);
@@ -506,43 +549,45 @@ async function executeCoordinatedV2Cycle(options: {
           preSkipped = batchSymbols.length - activeBatchSymbols.length;
           failoverUsedCount += activeBatchSymbols.length;
 
-          for (const sym of activeBatchSymbols) {
-            try {
-              const res = hasAlternativeShadowProvider
-                ? ((await fetchHubCandlesWithBackup(sym, timeframe, 210))
-                  ?? (await fetchAlternativePublicCandles(sym, timeframe, 210)))
-                : await fetchCandlesWithFailover({
-                    symbol: sym,
-                    timeframe,
-                    limit: 250,
-                    config: failoverConfig,
-                  });
-              if (res) {
-                const latest = res.candles.at(-1);
-                if (latest) {
-                  const bars24h = res.candles.slice(-96);
-                  const first24h = bars24h[0];
-                  const quoteVol = bars24h.reduce((sum, c) => sum + c.volume * c.close, 0);
-                  const pct = first24h && first24h.close > 0 ? ((latest.close - first24h.close) / first24h.close) * 100 : 0;
-                  if (!marketSnapshot.symbols.some((m) => m.symbol === sym)) {
-                    marketSnapshot.symbols.push({
+          const prefetchConcurrency = 4;
+          for (let offset = 0; offset < activeBatchSymbols.length; offset += prefetchConcurrency) {
+            const symbols = activeBatchSymbols.slice(offset, offset + prefetchConcurrency);
+            const results = await Promise.all(symbols.map(async (sym) => {
+              try {
+                const candles = hasAlternativeShadowProvider
+                  ? await fetchScannerFailoverCandles(sym, timeframe, 210)
+                  : (await fetchCandlesWithFailover({
                       symbol: sym,
-                      contractType: 'PERPETUAL',
-                      baseAsset: sym.replace(/USDT$/, ''),
-                      quoteAsset: 'USDT',
-                      lastPrice: latest.close,
-                      priceChangePercent24h: pct,
-                      quoteVolume24h: quoteVol,
-                      tradeCount24h: bars24h.length,
-                    });
-                  }
-                }
+                      timeframe,
+                      limit: 250,
+                      config: failoverConfig,
+                    }))?.candles ?? null;
+                return { sym, candles };
+              } catch {
+                return { sym, candles: null };
               }
-              if (hasAlternativeShadowProvider) {
-                await new Promise((r) => setTimeout(r, 80));
+            }));
+            for (const { sym, candles } of results) {
+              const latest = candles?.at(-1);
+              if (!latest) continue;
+              const bars24h = candles?.slice(-96) ?? [];
+              const first24h = bars24h[0];
+              const quoteVol = bars24h.reduce((sum, c) => sum + c.volume * c.close, 0);
+              const pct = first24h && first24h.close > 0
+                ? ((latest.close - first24h.close) / first24h.close) * 100
+                : 0;
+              if (!marketSnapshot.symbols.some((m) => m.symbol === sym)) {
+                marketSnapshot.symbols.push({
+                  symbol: sym,
+                  contractType: 'PERPETUAL',
+                  baseAsset: sym.replace(/USDT$/, ''),
+                  quoteAsset: 'USDT',
+                  lastPrice: latest.close,
+                  priceChangePercent24h: pct,
+                  quoteVolume24h: quoteVol,
+                  tradeCount24h: bars24h.length,
+                });
               }
-            } catch {
-              // Individual symbol error handled by scannerService as DATA_UNAVAILABLE
             }
           }
         }
@@ -557,12 +602,8 @@ async function executeCoordinatedV2Cycle(options: {
           researchProvider,
           useFailoverMode
             ? async (sym, tf) => {
-                const assessed = sharedCandleCache.assess('BINANCE', sym, tf, Date.now(), false);
-                if (assessed.candles.length > 0) return assessed.candles;
-                const hub = await fetchHubCandlesWithBackup(sym, tf as CandleTimeframe, 210);
-                if (hub?.candles.length) return hub.candles;
-                const alt = await fetchAlternativePublicCandles(sym, tf as CandleTimeframe, 210);
-                if (alt?.candles.length) return alt.candles;
+                const candles = await fetchScannerFailoverCandles(sym, tf, 210);
+                if (candles?.length) return candles;
                 throw new Error('Market candle unavailable from failover provider.');
               }
             : undefined,
