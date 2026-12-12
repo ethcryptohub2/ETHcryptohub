@@ -7,6 +7,14 @@ const source = await fs.readFile(new URL('./worker.js', import.meta.url), 'utf8'
 const capability = 'neon-auth-privileges-verified-v1';
 const ready = { database: true, mongo: true, supabaseAuth: true, aiHub: true };
 const authReady = { database: true, authDatabase: true, mongo: false, supabaseAuth: false, aiHub: false };
+const dashboardReady = {
+  database: true,
+  authDatabase: true,
+  customerDatabase: true,
+  mongo: false,
+  supabaseAuth: false,
+  aiHub: false,
+};
 
 function createWorker(runtime = ready) {
   const calls = { health: 0, forwarded: [] };
@@ -138,6 +146,26 @@ test('login, me and logout fail closed when database or auth-database readiness 
       assert.equal((await worker.fetch(request(path, method), env, {})).status, 503, `${missing}: ${method} ${path}`);
     }
   }
+});
+
+test('dashboard needs database, auth-database and customer-database readiness only', async () => {
+  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+  const available = createWorker(dashboardReady);
+  assert.equal((await available.worker.fetch(request('/api/signals/dashboard'), env, {})).status, 200);
+
+  for (const missing of ['database', 'authDatabase', 'customerDatabase']) {
+    const runtime = { ...dashboardReady, [missing]: false };
+    const { worker } = createWorker(runtime);
+    assert.equal(
+      (await worker.fetch(request('/api/signals/dashboard'), env, {})).status,
+      503,
+      `missing ${missing}`,
+    );
+  }
+
+  const noCapability = createWorker(dashboardReady);
+  assert.equal((await noCapability.worker.fetch(request('/api/signals/dashboard'), {}, {})).status, 503);
+  assert.equal(noCapability.calls.health, 0);
 });
 
 test('signup, verification, privileged routes and unsafe customer methods remain closed', async () => {

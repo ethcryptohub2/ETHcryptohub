@@ -24,6 +24,9 @@ const CUSTOMER_AUTH_ROUTES = new Set([
   '/api/auth/me',
   '/api/auth/logout',
 ]);
+const CUSTOMER_DASHBOARD_ROUTES = new Set([
+  '/api/signals/dashboard',
+]);
 const CUSTOMER_REQUEST_HEADERS = [
   'accept', 'authorization', 'content-type', 'cookie', 'origin', 'referer',
   'user-agent', 'x-csrf-token',
@@ -36,6 +39,11 @@ function isCustomerRuntimeReady(runtime) {
 
 function isCustomerAuthReady(runtime) {
   return runtime?.database === true && runtime?.authDatabase === true;
+}
+
+function isCustomerDashboardReady(runtime) {
+  return runtime?.database === true && runtime?.authDatabase === true &&
+    runtime?.customerDatabase === true;
 }
 
 function customerRequest(request) {
@@ -74,9 +82,10 @@ export default {
     if (CUSTOMER_ROUTES.get(pathname)?.has(request.method) &&
         env.SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY === CUSTOMER_RUNTIME_CAPABILITY) {
       const runtime = await health(env);
-      const ready = CUSTOMER_AUTH_ROUTES.has(pathname)
-        ? isCustomerAuthReady(runtime)
-        : isCustomerRuntimeReady(runtime);
+      let ready;
+      if (CUSTOMER_AUTH_ROUTES.has(pathname)) ready = isCustomerAuthReady(runtime);
+      else if (CUSTOMER_DASHBOARD_ROUTES.has(pathname)) ready = isCustomerDashboardReady(runtime);
+      else ready = isCustomerRuntimeReady(runtime);
       if (ready) {
         return next.fetch(customerRequest(request), env, ctx);
       }
