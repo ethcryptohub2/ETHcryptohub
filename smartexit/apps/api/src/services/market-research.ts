@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fetchBinanceRest } from '../../../../../lib/binance-rate-limit.js';
 import type { FuturesMarketSnapshot } from './binance-futures-markets.js';
 import type { ScannerConfiguration } from './market-scanner.js';
 
@@ -235,8 +236,8 @@ export class ConfiguredMarketResearchProvider implements MarketResearchProvider 
     interestUrl.searchParams.set('period', period);
     interestUrl.searchParams.set('limit', '2');
     const [fundingBody, interestBody] = await Promise.all([
-      this.request(fundingUrl, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), cache: 'no-store' }),
-      this.request(interestUrl, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), cache: 'no-store' }),
+      fetchBinanceRest(this.request, fundingUrl, { weight: 1, timeoutMs: REQUEST_TIMEOUT_MS }),
+      fetchBinanceRest(this.request, interestUrl, { weight: 1, timeoutMs: REQUEST_TIMEOUT_MS }),
     ]);
     if (!fundingBody.ok || !interestBody.ok) throw new Error(`HTTP ${!fundingBody.ok ? fundingBody.status : interestBody.status}`);
     const [fundingJson, interestJson] = await Promise.all([fundingBody.json(), interestBody.json()]);

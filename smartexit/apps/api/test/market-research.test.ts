@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { binanceRateLimiter } from '../../../../lib/binance-rate-limit.js';
 import {
   ConfiguredMarketResearchProvider,
   emptyMarketResearch,
@@ -106,5 +107,35 @@ describe('market research provider', () => {
     expect(result.derivatives.status).toBe('UNAVAILABLE');
     expect(result.derivatives.source).toBeNull();
     expect(result.derivatives.data).toBeNull();
+  });
+
+  it('does not request Binance derivatives while the shared circuit is open', async () => {
+    binanceRateLimiter.reset();
+    binanceRateLimiter.trip(418, '600', 'test cooldown');
+    const requestedUrls: string[] = [];
+    const provider = new ConfiguredMarketResearchProvider({
+      glassnode: null,
+      cryptopanic: null,
+      coinglass: null,
+    }, async (input) => {
+      requestedUrls.push(String(input));
+      return Response.json([]);
+    });
+
+    try {
+      const result = await provider.getResearch({
+        symbol: 'BTCUSDT',
+        baseAsset: 'BTC',
+        exchange: 'BINANCE',
+        timeframe: '15m',
+        price: 100,
+      });
+
+      expect(result.derivatives.status).toBe('UNAVAILABLE');
+      expect(result.derivatives.reason).toContain('cooldown');
+      expect(requestedUrls).toEqual([]);
+    } finally {
+      binanceRateLimiter.reset();
+    }
   });
 });
