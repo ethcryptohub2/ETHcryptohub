@@ -52,6 +52,10 @@ try {
               missing_candle_timestamps: 0,
               invalid_candle_timestamps: 0,
               stale_candles: 1,
+              missing_snapshot_symbols: [],
+              missing_candle_timestamp_symbols: ['ETHUSDT'],
+              invalid_candle_timestamp_symbols: [],
+              stale_candle_symbols: ['BTCUSDT'],
               latest_snapshot_at: '2026-12-11T00:00:00Z',
               latest_candle_close_at: '2026-12-10T23:45:00Z',
             }],
@@ -193,6 +197,8 @@ test('approved Staging diagnostics return exact deployment and freshness without
   assert.equal(body.data.database.identityApproved, true);
   assert.equal(body.data.scannerFreshness.status, 'warning');
   assert.equal(body.data.scannerFreshness.eligibleSymbols, 2);
+  assert.deepEqual(body.data.scannerFreshness.missingCandleTimestampSymbols, ['ETHUSDT']);
+  assert.deepEqual(body.data.scannerFreshness.staleCandleSymbols, ['BTCUSDT']);
   assert.equal(body.data.worker.status, 'ONLINE');
   assert.equal(body.data.worker.executionStatus, 'DISABLED');
   assert.equal('workerId' in body.data.worker, false);

@@ -44,6 +44,10 @@ type ScannerFreshness = {
   missingCandleTimestamps: number;
   invalidCandleTimestamps: number;
   staleCandles: number;
+  missingSnapshotSymbols: string[];
+  missingCandleTimestampSymbols: string[];
+  invalidCandleTimestampSymbols: string[];
+  staleCandleSymbols: string[];
   latestSnapshotAt: string | null;
   latestCandleCloseAt: string | null;
 };
@@ -59,6 +63,10 @@ type ScannerFreshnessRow = {
   missing_candle_timestamps: number | null;
   invalid_candle_timestamps: number | null;
   stale_candles: number | null;
+  missing_snapshot_symbols: string[] | null;
+  missing_candle_timestamp_symbols: string[] | null;
+  invalid_candle_timestamp_symbols: string[] | null;
+  stale_candle_symbols: string[] | null;
   latest_snapshot_at: string | null;
   latest_candle_close_at: string | null;
 };
@@ -126,6 +134,10 @@ function emptyScannerFreshness(
     missingCandleTimestamps: 0,
     invalidCandleTimestamps: 0,
     staleCandles: 0,
+    missingSnapshotSymbols: [],
+    missingCandleTimestampSymbols: [],
+    invalidCandleTimestampSymbols: [],
+    staleCandleSymbols: [],
     latestSnapshotAt: null,
     latestCandleCloseAt: null,
   };
@@ -134,7 +146,7 @@ function emptyScannerFreshness(
 async function readScannerFreshness(): Promise<ScannerFreshness> {
   const result = await query<ScannerFreshnessRow>(
     `WITH eligible AS (
-       SELECT snapshot.scanned_at, snapshot.candidate_json
+      SELECT coin.symbol, snapshot.scanned_at, snapshot.candidate_json
          FROM public.scanner_coin_configs coin
          LEFT JOIN public.scanner_candidate_snapshots snapshot
            ON snapshot.exchange = coin.exchange
@@ -145,7 +157,7 @@ async function readScannerFreshness(): Promise<ScannerFreshness> {
           AND coin.is_enabled AND coin.symbol = coin.base_asset || 'USDT'
           AND LENGTH(coin.base_asset) BETWEEN 1 AND 20
      ), observations AS (
-       SELECT scanned_at, candidate_json,
+       SELECT symbol, scanned_at, candidate_json,
               CASE WHEN pg_input_is_valid(candidate_json->>'lastCandleCloseAt', 'timestamptz')
                    THEN (candidate_json->>'lastCandleCloseAt')::timestamptz END AS candle_at
          FROM eligible
@@ -180,6 +192,18 @@ async function readScannerFreshness(): Promise<ScannerFreshness> {
            OR candle_at > scanned_at
          )
        )::int AS stale_candles,
+       COALESCE(ARRAY_AGG(DISTINCT symbol ORDER BY symbol) FILTER (WHERE scanned_at IS NULL), ARRAY[]::TEXT[]) AS missing_snapshot_symbols,
+       COALESCE(ARRAY_AGG(DISTINCT symbol ORDER BY symbol) FILTER (WHERE candidate_json->>'lastCandleCloseAt' IS NULL), ARRAY[]::TEXT[]) AS missing_candle_timestamp_symbols,
+       COALESCE(ARRAY_AGG(DISTINCT symbol ORDER BY symbol) FILTER (
+         WHERE candidate_json->>'lastCandleCloseAt' IS NOT NULL AND candle_at IS NULL
+       ), ARRAY[]::TEXT[]) AS invalid_candle_timestamp_symbols,
+       COALESCE(ARRAY_AGG(DISTINCT symbol ORDER BY symbol) FILTER (
+         WHERE candle_at IS NOT NULL AND (
+           candle_at < statement_timestamp() - $2 * INTERVAL '1 second'
+           OR candle_at > statement_timestamp()
+           OR candle_at > scanned_at
+         )
+       ), ARRAY[]::TEXT[]) AS stale_candle_symbols,
        MAX(scanned_at)::text AS latest_snapshot_at,
        MAX(candle_at)::text AS latest_candle_close_at
        FROM observations`,
@@ -197,6 +221,14 @@ async function readScannerFreshness(): Promise<ScannerFreshness> {
   const missingCandleTimestamps = Number(row.missing_candle_timestamps ?? 0);
   const invalidCandleTimestamps = Number(row.invalid_candle_timestamps ?? 0);
   const staleCandles = Number(row.stale_candles ?? 0);
+  const missingSnapshotSymbols = Array.isArray(row.missing_snapshot_symbols) ? row.missing_snapshot_symbols : [];
+  const missingCandleTimestampSymbols = Array.isArray(row.missing_candle_timestamp_symbols)
+    ? row.missing_candle_timestamp_symbols
+    : [];
+  const invalidCandleTimestampSymbols = Array.isArray(row.invalid_candle_timestamp_symbols)
+    ? row.invalid_candle_timestamp_symbols
+    : [];
+  const staleCandleSymbols = Array.isArray(row.stale_candle_symbols) ? row.stale_candle_symbols : [];
   const status: ScannerFreshness['status'] = eligibleSymbols === 0
     ? 'unavailable'
     : missingSnapshots > 0 ||
@@ -221,6 +253,10 @@ async function readScannerFreshness(): Promise<ScannerFreshness> {
     missingCandleTimestamps,
     invalidCandleTimestamps,
     staleCandles,
+    missingSnapshotSymbols,
+    missingCandleTimestampSymbols,
+    invalidCandleTimestampSymbols,
+    staleCandleSymbols,
     latestSnapshotAt: row.latest_snapshot_at,
     latestCandleCloseAt: row.latest_candle_close_at,
   };
