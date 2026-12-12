@@ -57,6 +57,12 @@ function customerRequest(request) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
+  const requestUrl = new URL(request.url);
+  if (requestUrl.origin === 'https://smartexit-cloudflare-staging.ethcryptohub2.workers.dev') {
+    headers.set('host', requestUrl.host);
+    headers.set('x-forwarded-host', requestUrl.host);
+    headers.set('x-forwarded-proto', 'https');
+  }
   const init = { method: request.method, headers, redirect: 'manual' };
   if (request.method === 'POST') {
     init.body = request.body;
