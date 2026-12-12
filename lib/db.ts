@@ -1,6 +1,6 @@
 import { X509Certificate } from 'node:crypto';
 import { Pool, type PoolClient, type PoolConfig, type QueryResultRow } from 'pg';
-import { Pool as NeonPool } from '@neondatabase/serverless';
+import { Pool as NeonPool, neon } from '@neondatabase/serverless';
 import { assertDatabaseAccessAllowed, getUiPreviewFlagStatus } from './ui-preview-mode.mjs';
 
 const DEFAULT_PRODUCTION_SUPABASE_REF = 'kafsdnzzjawikoavkhvm';
@@ -272,6 +272,11 @@ export function pool(): Pool {
   return globalForPg.ethcryptohubPool as Pool;
 }
 
+function isCloudflareRequestRuntime() {
+  return process.env.SMARTEXIT_DEPLOYMENT_ENV === 'staging' &&
+    typeof navigator !== 'undefined' &&
+    navigator.userAgent === 'Cloudflare-Workers';
+}
 export function authPool(): Pool {
   const authConnection = process.env.AUTH_DATABASE_URL;
   if (!authConnection) return pool();
@@ -283,6 +288,12 @@ export function authPool(): Pool {
     throw new Error('DATABASE_URL must pin the Staging database before authentication access is enabled.');
   }
   const normalized = resolveAuthDatabaseConnection(authConnection, primaryConnection);
+  if (isCloudflareRequestRuntime()) {
+    return new NeonPool({
+      connectionString: authConnection,
+      max: 1,
+    }) as unknown as Pool;
+  }
   if (!globalForPg.ethcryptohubAuthPool) {
     const created = new NeonPool({
       connectionString: normalized.connectionString,
@@ -318,6 +329,19 @@ export async function query<Row extends QueryResultRow>(sql: string, values: rea
 }
 
 export async function authQuery<Row extends QueryResultRow>(sql: string, values: readonly unknown[] = []) {
+  if (isCloudflareRequestRuntime()) {
+    assertDatabaseAccessEnabled();
+    assertDatabaseTargetIsolation(process.env);
+    const authConnection = process.env.AUTH_DATABASE_URL;
+    const primaryConnection = process.env.DATABASE_URL;
+    if (!authConnection || !primaryConnection) {
+      throw new Error('Staging authentication database is not configured.');
+    }
+    resolveAuthDatabaseConnection(authConnection, primaryConnection);
+    const httpSql = neon(authConnection, { fullResults: true });
+    const result = await httpSql.query(sql, [...values]);
+    return result as unknown as Awaited<ReturnType<Pool['query']>> & { rows: Row[] };
+  }
   return queryFromPool<Row>(authPool(), sql, values);
 }
 

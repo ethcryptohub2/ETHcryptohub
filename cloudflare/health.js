@@ -196,7 +196,7 @@ async function inspect(env) {
 // Cache only resolved booleans, never sockets or promises owned by another request.
 export async function health(env) {
   if (Date.now() < expires) return last ?? { pending: true };
-  expires = Date.now() + 60000;
   last = await inspect(env);
+  expires = Date.now() + 60000;
   return last;
 }
