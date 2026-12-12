@@ -27,6 +27,6 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         }
       `}</Script>
     </head>
-    <body><div className="app-frame"><PanelNavigation />{children}<CustomerSupportWidget /><AdminSupportAlarm /></div></body>
+    <body><div className="app-frame"><PanelNavigation />{children}{process.env.SMARTEXIT_WORKERS_BUILD !== '1' && <><CustomerSupportWidget /><AdminSupportAlarm /></>}</div></body>
   </html>;
 }
