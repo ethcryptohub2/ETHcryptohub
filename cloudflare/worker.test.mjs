@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs/promises';
+import vm from 'node:vm';
+
+const source = await fs.readFile(new URL('./worker.js', import.meta.url), 'utf8');
+const capability = 'neon-auth-privileges-verified-v1';
+const ready = { database: true, mongo: true, supabaseAuth: true, aiHub: true };
+
+function createWorker(runtime = ready) {
+  const calls = { health: 0, forwarded: [] };
+  const context = {
+    URL,
+    Request,
+    Response,
+    Headers,
+    WorkerEntrypoint: class {},
+    commit: 'test-commit',
+    coverageSlice: async () => [],
+    health: async () => {
+      calls.health++;
+      return runtime;
+    },
+    next: {
+      fetch: async (request, env, ctx) => {
+        calls.forwarded.push({ request, env, ctx });
+        return new Response('forwarded', { status: 200 });
+      },
+    },
+  };
+  const executable = source
+    .replace(/^import .* from .*;\r?\n/gm, '')
+    .replace('export default {', 'globalThis.worker = {')
+    .replace('export class ShadowScanner', 'class ShadowScanner');
+  vm.runInNewContext(`${executable}\nglobalThis.shadowScanner = ShadowScanner;`, context);
+  return { worker: context.worker, calls };
+}
+
+function request(path, method = 'GET', headers = {}, body) {
+  return new Request(`https://staging.example${path}`, {
+    method,
+    headers,
+    ...(body === undefined ? {} : { body }),
+  });
+}
+
+test('customer routes stay closed by default and until every runtime check passes', async () => {
+  const closed = createWorker();
+  const defaultResponse = await closed.worker.fetch(request('/api/news'), {}, {});
+  assert.equal(defaultResponse.status, 503);
+  assert.equal(closed.calls.health, 0);
+  assert.equal(closed.calls.forwarded.length, 0);
+
+  const unhealthy = createWorker({ ...ready, database: false });
+  const blockedResponse = await unhealthy.worker.fetch(
+    request('/api/news'),
+    { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability },
+    {},
+  );
+  assert.equal(blockedResponse.status, 503);
+  assert.equal(unhealthy.calls.health, 1);
+  assert.equal(unhealthy.calls.forwarded.length, 0);
+});
+
+test('an explicitly verified runtime opens only the exact customer route and method pairs', async () => {
+  const { worker, calls } = createWorker();
+  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+  const ctx = {};
+  const response = await worker.fetch(request('/api/news?page=2'), env, ctx);
+
+  assert.equal(response.status, 200);
+  assert.equal(calls.forwarded.length, 1);
+  assert.equal(calls.forwarded[0].request.url, 'https://staging.example/api/news?page=2');
+  assert.equal(calls.forwarded[0].request.method, 'GET');
+  assert.equal(calls.forwarded[0].ctx, ctx);
+});
+
+test('customer forwarding strips method-override and server-action headers while retaining auth context', async () => {
+  const { worker, calls } = createWorker();
+  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+  const response = await worker.fetch(request('/api/news', 'GET', {
+    cookie: 'session=fixture',
+    authorization: 'Bearer fixture',
+    origin: 'https://staging.example',
+    'x-http-method-override': 'DELETE',
+    'x-forwarded-host': 'attacker.example',
+    'next-action': 'fixture-action',
+  }), env, {});
+
+  assert.equal(response.status, 200);
+  const headers = calls.forwarded[0].request.headers;
+  assert.equal(headers.get('cookie'), 'session=fixture');
+  assert.equal(headers.get('authorization'), 'Bearer fixture');
+  assert.equal(headers.get('origin'), 'https://staging.example');
+  assert.equal(headers.has('x-http-method-override'), false);
+  assert.equal(headers.has('x-forwarded-host'), false);
+  assert.equal(headers.has('next-action'), false);
+});
+
+test('only the customer login POST is forwarded with its body; excluded routes and methods remain closed', async () => {
+  const { worker, calls } = createWorker();
+  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+  const login = await worker.fetch(request('/api/auth/login', 'POST', {
+    'content-type': 'application/json',
+    origin: 'https://staging.example',
+  }, '{"email":"customer@example.test","password":"fixture"}'), env, {});
+
+  assert.equal(login.status, 200);
+  assert.equal(await calls.forwarded[0].request.text(), '{"email":"customer@example.test","password":"fixture"}');
+
+  const excluded = [
+    ['/api/admin/users', 'GET'],
+    ['/api/cron/signal-scan', 'GET'],
+    ['/api/trading/execute', 'POST'],
+    ['/api/binance/futures/balance', 'GET'],
+    ['/api/internal/email-relay', 'POST'],
+    ['/api/square/publish', 'POST'],
+    ['/api/auth/login', 'GET'],
+    ['/api/news', 'PATCH'],
+  ];
+  for (const [path, method] of excluded) {
+    assert.equal((await worker.fetch(request(path, method), env, {})).status, 503, `${method} ${path}`);
+  }
+  assert.equal(calls.forwarded.length, 1);
+});
+
+test('health and version responses keep automation and readiness disabled', async () => {
+  const { worker } = createWorker({ ...ready, ready: true, automation: true });
+  const version = await worker.fetch(request('/_version'), {}, {});
+  assert.deepEqual(await version.json(), { commit: 'test-commit', ready: false, automation: false });
+
+  const healthResponse = await worker.fetch(request('/api/health'), {}, {});
+  assert.equal(healthResponse.status, 503);
+  const health = await healthResponse.json();
+  assert.equal(health.ready, false);
+  assert.equal(health.automation, false);
+  assert.equal(health.database, true);
+  assert.equal(healthResponse.headers.get('cache-control'), 'no-store');
+  assert.equal(healthResponse.headers.get('x-robots-tag'), 'noindex');
+});

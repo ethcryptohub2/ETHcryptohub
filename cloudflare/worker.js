@@ -4,6 +4,44 @@ import { coverageSlice } from './coverage.mjs';
 import next from '../.open-next/worker.js';
 import { commit } from './revision.js';
 
+// Set only after verifying the Neon auth grants; the missing binding keeps routes closed.
+const CUSTOMER_RUNTIME_CAPABILITY = 'neon-auth-privileges-verified-v1';
+const CUSTOMER_ROUTES = new Map([
+  ['/api/auth/login', new Set(['POST'])],
+  ['/api/auth/me', new Set(['GET', 'HEAD'])],
+  ['/api/csrf', new Set(['GET', 'HEAD'])],
+  ['/api/environment', new Set(['GET', 'HEAD'])],
+  ['/api/intelligence/market', new Set(['GET', 'HEAD'])],
+  ['/api/market-intelligence', new Set(['GET', 'HEAD'])],
+  ['/api/news', new Set(['GET', 'HEAD'])],
+  ['/api/scanner', new Set(['GET', 'HEAD'])],
+  ['/api/signals/dashboard', new Set(['GET', 'HEAD'])],
+  ['/api/subscription/history', new Set(['GET', 'HEAD'])],
+]);
+const CUSTOMER_REQUEST_HEADERS = [
+  'accept', 'authorization', 'content-type', 'cookie', 'origin', 'referer',
+  'user-agent', 'x-csrf-token',
+];
+
+function isRuntimeReady(runtime) {
+  return runtime?.database === true && runtime?.mongo === true &&
+    runtime?.supabaseAuth === true && runtime?.aiHub === true;
+}
+
+function customerRequest(request) {
+  const headers = new Headers();
+  for (const name of CUSTOMER_REQUEST_HEADERS) {
+    const value = request.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  const init = { method: request.method, headers, redirect: 'manual' };
+  if (request.method === 'POST') {
+    init.body = request.body;
+    init.duplex = 'half';
+  }
+  return new Request(request.url, init);
+}
+
 export default {
   async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
@@ -16,11 +54,18 @@ export default {
         return env.ASSETS.fetch(request);
       }
       if (pathname === '/api/health') {
-        return Response.json({ ready: false, automation: false, ...await health(env) }, { headers, status: 503 });
+        return Response.json({ ...await health(env), ready: false, automation: false }, { headers, status: 503 });
       }
       if (pathname === '/') {
         // No forwarded paths, method overrides, cookies or server action headers.
         return next.fetch(new Request(new URL('/', request.url), { method: request.method }), env, ctx);
+      }
+    }
+    if (CUSTOMER_ROUTES.get(pathname)?.has(request.method) &&
+        env.SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY === CUSTOMER_RUNTIME_CAPABILITY) {
+      const runtime = await health(env);
+      if (isRuntimeReady(runtime)) {
+        return next.fetch(customerRequest(request), env, ctx);
       }
     }
     return new Response('Staging service unavailable during migration.', { status: 503, headers });
