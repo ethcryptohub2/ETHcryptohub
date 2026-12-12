@@ -66,7 +66,9 @@ async function fetchScannerFailoverCandles(
   symbol: string,
   timeframe: ScannerConfiguration['timeframe'],
   limit = 210,
+  reportStage?: (stage: string) => void,
 ): Promise<CachedCandle[] | null> {
+  reportStage?.('cache-check');
   const now = Date.now();
   const cached = sharedCandleCache.assess('BINANCE', symbol, timeframe, now, false);
   const latestCached = cached.candles.at(-1);
@@ -82,21 +84,28 @@ async function fetchScannerFailoverCandles(
     return cached.candles.slice(-limit);
   }
 
+  reportStage?.('alternative-public-provider');
   const alternative = await fetchAlternativePublicCandles(
     symbol,
     timeframe,
     limit,
     fetch,
     SCANNER_FAILOVER_REQUEST_TIMEOUT_MS,
+    (provider) => reportStage?.(`alternative-${provider}`),
   );
   if (alternative?.candles.length) return alternative.candles;
 
+  reportStage?.('market-data-hub');
   const hub = await fetchHubCandlesWithBackup(
     symbol,
     timeframe,
     limit,
     undefined,
-    { forceRefresh: true, timeoutMs: SCANNER_FAILOVER_REQUEST_TIMEOUT_MS },
+    {
+      forceRefresh: true,
+      timeoutMs: SCANNER_FAILOVER_REQUEST_TIMEOUT_MS,
+      onEndpointAttempt: (source) => reportStage?.(`hub-${source}`),
+    },
   );
   return hub?.candles ?? null;
 }
@@ -551,12 +560,24 @@ async function executeCoordinatedV2Cycle(options: {
           failoverUsedCount += activeBatchSymbols.length;
 
           const prefetchConcurrency = 4;
+          const prefetchChunkCount = Math.ceil(activeBatchSymbols.length / prefetchConcurrency);
           for (let offset = 0; offset < activeBatchSymbols.length; offset += prefetchConcurrency) {
+            const prefetchChunkIndex = Math.floor(offset / prefetchConcurrency) + 1;
             const symbols = activeBatchSymbols.slice(offset, offset + prefetchConcurrency);
+            const pendingStages = new Map<string, string>();
+            const updatePrefetchStage = () => {
+              const pending = Array.from(pendingStages, ([symbol, stage]) => `${symbol}:${stage}`).join(',');
+              setBatchStage(`failover-prefetch ${prefetchChunkIndex}/${prefetchChunkCount} ${pending}`);
+            };
             const results = await Promise.all(symbols.map(async (sym) => {
+              pendingStages.set(sym, 'starting');
+              updatePrefetchStage();
               try {
                 const candles = hasAlternativeShadowProvider
-                  ? await fetchScannerFailoverCandles(sym, timeframe, 210)
+                  ? await fetchScannerFailoverCandles(sym, timeframe, 210, (stage) => {
+                      pendingStages.set(sym, stage);
+                      updatePrefetchStage();
+                    })
                   : (await fetchCandlesWithFailover({
                       symbol: sym,
                       timeframe,
@@ -566,6 +587,9 @@ async function executeCoordinatedV2Cycle(options: {
                 return { sym, candles };
               } catch {
                 return { sym, candles: null };
+              } finally {
+                pendingStages.delete(sym);
+                updatePrefetchStage();
               }
             }));
             for (const { sym, candles } of results) {

@@ -71,7 +71,11 @@ export async function fetchHubCandlesWithBackup(
   timeframe: CandleTimeframe,
   limit = 210,
   config: MarketDataHubClientConfig | null = resolveMarketDataHubConfig(),
-  options: { forceRefresh?: boolean; timeoutMs?: number } = {},
+  options: {
+    forceRefresh?: boolean;
+    timeoutMs?: number;
+    onEndpointAttempt?: (source: 'HUB_PRIMARY' | 'HUB_BACKUP') => void;
+  } = {},
 ): Promise<HubCandlesResult> {
   const cached = sharedCandleCache.assess('BINANCE', symbol, timeframe);
   if (!options.forceRefresh && cached.candles.length >= Math.min(limit, 50) && (cached.status === 'FRESH_LIVE' || cached.status === 'VALID_CACHED')) {
@@ -112,6 +116,7 @@ export async function fetchHubCandlesWithBackup(
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
       try {
+        options.onEndpointAttempt?.(endpoint.source);
         const target = `${endpoint.url}/api/v1/market-data/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&limit=${limit}&crossValidate=true`;
         const res = await fetchFn(target, {
           headers: {
@@ -189,6 +194,7 @@ export async function fetchAlternativePublicCandles(
   limit = 210,
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 8000,
+  onProviderAttempt?: (provider: 'BYBIT_PUBLIC' | 'OKX_PUBLIC' | 'GATEIO_PUBLIC') => void,
 ): Promise<{
   candles: CachedCandle[];
   provider: 'BYBIT_PUBLIC' | 'OKX_PUBLIC' | 'GATEIO_PUBLIC';
@@ -220,6 +226,7 @@ export async function fetchAlternativePublicCandles(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.max(1, Math.ceil(remainingBudgetMs / providerCount)));
     try {
+      onProviderAttempt?.('BYBIT_PUBLIC');
       const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(canonical)}&interval=${bybitIntervalMap[timeframe]}&limit=${boundedLimit}`;
       const res = await fetchImpl(url, { signal: controller.signal, cache: 'no-store' });
       if (res.ok) {
@@ -260,6 +267,7 @@ export async function fetchAlternativePublicCandles(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.max(1, Math.ceil(remainingBudgetMs / (providerCount - 1))));
     try {
+      onProviderAttempt?.('OKX_PUBLIC');
       const url = `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(okxInst)}&bar=${okxBarMap[timeframe]}&limit=${boundedLimit}`;
       const res = await fetchImpl(url, { signal: controller.signal, cache: 'no-store' });
       if (res.ok) {
@@ -297,6 +305,7 @@ export async function fetchAlternativePublicCandles(
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), Math.max(1, remainingBudgetMs));
       try {
+        onProviderAttempt?.('GATEIO_PUBLIC');
         const url = `https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=${encodeURIComponent(gateContract)}&interval=${timeframe}&limit=${boundedLimit}`;
         const res = await fetchImpl(url, { signal: controller.signal, cache: 'no-store' });
         if (res.ok) {
