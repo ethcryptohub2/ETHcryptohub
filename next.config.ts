@@ -13,7 +13,7 @@ const nextConfig: NextConfig = {
   },
   serverExternalPackages: ['pg', 'sharp'],
   outputFileTracingIncludes: {
-    '/*': ['./supabase/migrations/*.sql'],
+    '/*': ['./supabase/migrations/*.sql', './node_modules/pg-cloudflare/dist/index.js'],
   },
   agentRules: false,
 };

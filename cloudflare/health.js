@@ -6,6 +6,35 @@ const hub = 'https://smartexit-ai-hub.vercel.app';
 let last;
 let expires = 0;
 
+export function isStagingMongoUri(uri, expectedHost) {
+  if (typeof uri !== 'string' || typeof expectedHost !== 'string' || !expectedHost.trim()) return false;
+  const parsed = new URL(uri);
+  return ['mongodb:', 'mongodb+srv:'].includes(parsed.protocol) &&
+    parsed.pathname === '/smartexit_staging' &&
+    parsed.hostname.toLowerCase() === expectedHost.trim().toLowerCase();
+}
+
+export function classifyHealthError(err) {
+  const topologyError = err?.reason?.servers?.values?.().next?.()?.value?.error;
+  const related = [err, err?.cause, topologyError, topologyError?.cause].filter(Boolean);
+  const diagnostic = related.map(error =>
+    [error?.name, error?.code, error?.message].filter(Boolean).join(' '),
+  ).join(' ');
+  return /not implemented|unsupported|not yet|not available/i.test(diagnostic) ? 'unsupported'
+    : /EAI_AGAIN|ENOTFOUND|ESERVFAIL|dns|srv|getaddrinfo|querySrv/i.test(diagnostic) ? 'dns'
+    : /ETIMEDOUT|timed? ?out|timeout/i.test(diagnostic) ? 'timeout'
+    : /authenticat|permission denied/i.test(diagnostic) ? 'authentication'
+    : /context|request scope/i.test(diagnostic) ? 'request context'
+    : /ssl|tls|certificate/i.test(diagnostic) ? 'tls'
+    : /ECONNRESET|EPIPE|closed|socket hang up/i.test(diagnostic) ? 'socket closed'
+    : /ECONNREFUSED/i.test(diagnostic) ? 'refused'
+    : /EHOSTUNREACH|ENETUNREACH|MongoNetworkError/i.test(diagnostic) ? 'network'
+    : /server selection|IP whitelist|access list|MongoServerSelectionError/i.test(diagnostic) ? 'server selection'
+    : /MongoParseError|invalid.*(url|scheme)|parse/i.test(diagnostic) ? 'uri'
+    : /not a function|not a constructor/i.test(diagnostic) ? 'runtime API'
+    : 'connection';
+}
+
 async function inspect(env) {
   const checks = {};
   async function probe(name, check) {
@@ -14,20 +43,7 @@ async function inspect(env) {
       checks[name] = typeof result === 'number' ? result : result ? 'ok' : 'configuration';
       return result === true || result === 200;
     } catch (err) {
-      const cause = err?.cause ?? err?.reason?.servers?.values?.().next().value?.error;
-      const message = [err?.message, cause?.message, cause?.cause?.message].join(' ');
-      checks[name] = /not implemented|unsupported|not yet|not available/i.test(message) ? 'unsupported'
-        : /dns|srv|getaddrinfo/i.test(message) ? 'dns'
-        : /timed? ?out|timeout/i.test(message) ? 'timeout'
-        : /authenticat|permission denied/i.test(message) ? 'authentication'
-        : /context|request scope/i.test(message) ? 'request context'
-        : /ssl|tls|certificate/i.test(message) ? 'tls'
-        : /ECONNRESET|closed|socket hang up/i.test(message) ? 'socket closed'
-        : /ECONNREFUSED/i.test(message) ? 'refused'
-        : /server selection|IP whitelist|access list/i.test(message) ? 'server selection'
-        : /invalid.*(url|scheme)|parse/i.test(message) ? 'uri'
-        : /not a function/i.test(message) ? 'runtime API'
-        : 'connection';
+      checks[name] = classifyHealthError(err);
       return false;
     }
   }
@@ -54,13 +70,14 @@ async function inspect(env) {
       return row.eligible > 0;
     }),
     probe('mongo', async () => {
-      if (!env.MONGODB_URI || new URL(env.MONGODB_URI).pathname !== '/smartexit_staging') return false;
+      if (!isStagingMongoUri(env.MONGODB_URI, env.SMARTEXIT_STAGING_MONGODB_HOST)) return false;
       const client = new MongoClient(env.MONGODB_URI, {
-        serverMonitoringMode: 'poll', serverSelectionTimeoutMS: 5000, connectTimeoutMS: 4000, maxPoolSize: 1, retryReads: false,
+        serverMonitoringMode: 'poll', serverSelectionTimeoutMS: 5000, connectTimeoutMS: 4000,
+        socketTimeoutMS: 4000, waitQueueTimeoutMS: 4000, maxPoolSize: 1, retryReads: false,
       });
       try {
         await client.connect();
-        return (await client.db('smartexit_staging').command({ ping: 1 })).ok === 1;
+        return (await client.db('smartexit_staging').command({ ping: 1 }, { maxTimeMS: 3000 })).ok === 1;
       }
       finally { await client.close(); }
     }),
