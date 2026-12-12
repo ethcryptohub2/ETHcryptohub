@@ -44,6 +44,27 @@ export function didWatchdogRecoverySucceed(
   return Number.isFinite(startedAt) && successAt > startedAt;
 }
 
+export function isScannerStateFresh(
+  scanner: {
+    lastSuccessfulScanAt: string | null;
+    coveragePercent: number;
+    totalEligible: number;
+    cacheEntries: number;
+  },
+  now = Date.now(),
+): boolean {
+  const lastSuccess = scanner.lastSuccessfulScanAt ? Date.parse(scanner.lastSuccessfulScanAt) : 0;
+  return (
+    Number.isFinite(lastSuccess) &&
+    lastSuccess > 0 &&
+    lastSuccess <= now &&
+    now - lastSuccess <= WATCHDOG_STALE_SCANNER_MS &&
+    scanner.totalEligible > 0 &&
+    scanner.coveragePercent >= 95 &&
+    scanner.cacheEntries > 0
+  );
+}
+
 async function persistWatchdogState(state: WatchdogState, incidents: WatchdogIncident[]): Promise<void> {
   try {
     const { query } = await import('./db');
@@ -102,11 +123,7 @@ export async function runSystemWatchdogCheck(): Promise<WatchdogState> {
     getWorkerHealthStatus(),
   ]);
 
-  const lastSuccess = scanner.lastSuccessfulScanAt ? Date.parse(scanner.lastSuccessfulScanAt) : 0;
-  const scannerFresh =
-    Number.isFinite(lastSuccess) &&
-    lastSuccess > 0 &&
-    Date.now() - lastSuccess <= WATCHDOG_STALE_SCANNER_MS;
+  const scannerFresh = isScannerStateFresh(scanner);
 
   const incidents = await readIncidents();
   let recoveryAttempted = false;
