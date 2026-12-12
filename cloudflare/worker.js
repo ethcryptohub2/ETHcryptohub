@@ -4,10 +4,12 @@ import { coverageSlice } from './coverage.mjs';
 import next from '../.open-next/worker.js';
 import { commit } from './revision.js';
 
-// Set only after verifying the Neon auth grants; the missing binding keeps routes closed.
+// Capabilities are separate so customer reads can open without exposing other runtime routes.
 const CUSTOMER_RUNTIME_CAPABILITY = 'neon-auth-privileges-verified-v1';
+const CUSTOMER_DATA_CAPABILITY = 'neon-customer-data-verified-v1';
 const CUSTOMER_ROUTES = new Map([
   ['/login', new Set(['GET', 'HEAD'])],
+  ['/dashboard', new Set(['GET', 'HEAD'])],
   ['/api/auth/login', new Set(['POST'])],
   ['/api/auth/me', new Set(['GET', 'HEAD'])],
   ['/api/auth/logout', new Set(['POST'])],
@@ -28,6 +30,7 @@ const CUSTOMER_AUTH_ROUTES = new Set([
   '/api/csrf',
 ]);
 const CUSTOMER_DASHBOARD_ROUTES = new Set([
+  '/dashboard',
   '/api/signals/dashboard',
 ]);
 const CUSTOMER_REQUEST_HEADERS = [
@@ -82,15 +85,22 @@ export default {
         return next.fetch(new Request(new URL('/', request.url), { method: request.method }), env, ctx);
       }
     }
-    if (CUSTOMER_ROUTES.get(pathname)?.has(request.method) &&
-        env.SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY === CUSTOMER_RUNTIME_CAPABILITY) {
-      const runtime = await health(env);
-      let ready;
-      if (CUSTOMER_AUTH_ROUTES.has(pathname)) ready = isCustomerAuthReady(runtime);
-      else if (CUSTOMER_DASHBOARD_ROUTES.has(pathname)) ready = isCustomerDashboardReady(runtime);
-      else ready = isCustomerRuntimeReady(runtime);
-      if (ready) {
-        return next.fetch(customerRequest(request), env, ctx);
+    if (CUSTOMER_ROUTES.get(pathname)?.has(request.method)) {
+      const customerDataRoute = CUSTOMER_AUTH_ROUTES.has(pathname) ||
+        CUSTOMER_DASHBOARD_ROUTES.has(pathname);
+      const capability = customerDataRoute
+        ? env.SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY
+        : env.SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY;
+      const expectedCapability = customerDataRoute
+        ? CUSTOMER_DATA_CAPABILITY
+        : CUSTOMER_RUNTIME_CAPABILITY;
+      if (capability === expectedCapability) {
+        const runtime = await health(env);
+        let ready;
+        if (CUSTOMER_AUTH_ROUTES.has(pathname)) ready = isCustomerAuthReady(runtime);
+        else if (CUSTOMER_DASHBOARD_ROUTES.has(pathname)) ready = isCustomerDashboardReady(runtime);
+        else ready = isCustomerRuntimeReady(runtime);
+        if (ready) return next.fetch(customerRequest(request), env, ctx);
       }
     }
     return new Response('Staging service unavailable during migration.', { status: 503, headers });

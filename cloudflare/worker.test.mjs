@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import vm from 'node:vm';
 
 const source = await fs.readFile(new URL('./worker.js', import.meta.url), 'utf8');
-const capability = 'neon-auth-privileges-verified-v1';
+const runtimeCapability = 'neon-auth-privileges-verified-v1';
+const dataCapability = 'neon-customer-data-verified-v1';
 const ready = { database: true, mongo: true, supabaseAuth: true, aiHub: true };
 const authReady = { database: true, authDatabase: true, mongo: false, supabaseAuth: false, aiHub: false };
 const dashboardReady = {
@@ -72,17 +73,26 @@ test('customer routes stay closed by default and until every runtime check passe
   const unhealthy = createWorker({ ...ready, database: false });
   const blockedResponse = await unhealthy.worker.fetch(
     request('/api/news'),
-    { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability },
+    { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: runtimeCapability },
     {},
   );
   assert.equal(blockedResponse.status, 503);
   assert.equal(unhealthy.calls.health, 1);
   assert.equal(unhealthy.calls.forwarded.length, 0);
+
+  const dataOnly = createWorker(ready);
+  const dataOnlyResponse = await dataOnly.worker.fetch(
+    request('/api/news'),
+    { SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability },
+    {},
+  );
+  assert.equal(dataOnlyResponse.status, 503);
+  assert.equal(dataOnly.calls.forwarded.length, 0);
 });
 
 test('an explicitly verified runtime opens only the exact customer route and method pairs', async () => {
   const { worker, calls } = createWorker();
-  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: runtimeCapability };
   const ctx = {};
   const response = await worker.fetch(request('/api/news?page=2'), env, ctx);
 
@@ -95,7 +105,7 @@ test('an explicitly verified runtime opens only the exact customer route and met
 
 test('customer forwarding strips method-override and server-action headers while retaining auth context', async () => {
   const { worker, calls } = createWorker();
-  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: runtimeCapability };
   const response = await worker.fetch(request('/api/news', 'GET', {
     cookie: 'session=fixture',
     authorization: 'Bearer fixture',
@@ -116,7 +126,7 @@ test('customer forwarding strips method-override and server-action headers while
 });
 
 test('login page, CSRF, login, me and logout need only database and auth-database readiness', async () => {
-  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+  const env = { SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability };
   const { worker, calls } = createWorker(authReady);
   const loginPage = await worker.fetch(request('/login'), env, {});
   const csrf = await worker.fetch(request('/api/csrf'), env, {});
@@ -147,7 +157,7 @@ test('login, me and logout fail closed when database or auth-database readiness 
   for (const missing of ['database', 'authDatabase']) {
     const runtime = { ...authReady, [missing]: false };
     const { worker } = createWorker(runtime);
-    const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+    const env = { SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability };
     for (const [path, method] of excluded) {
       assert.equal((await worker.fetch(request(path, method), env, {})).status, 503, `${missing}: ${method} ${path}`);
     }
@@ -155,13 +165,19 @@ test('login, me and logout fail closed when database or auth-database readiness 
 });
 
 test('dashboard needs database, auth-database and customer-database readiness only', async () => {
-  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+  const env = { SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability };
   const available = createWorker(dashboardReady);
+  assert.equal((await available.worker.fetch(request('/dashboard'), env, {})).status, 200);
   assert.equal((await available.worker.fetch(request('/api/signals/dashboard'), env, {})).status, 200);
 
   for (const missing of ['database', 'authDatabase', 'customerDatabase']) {
     const runtime = { ...dashboardReady, [missing]: false };
     const { worker } = createWorker(runtime);
+    assert.equal(
+      (await worker.fetch(request('/dashboard'), env, {})).status,
+      503,
+      `missing ${missing}`,
+    );
     assert.equal(
       (await worker.fetch(request('/api/signals/dashboard'), env, {})).status,
       503,
@@ -169,14 +185,23 @@ test('dashboard needs database, auth-database and customer-database readiness on
     );
   }
 
-  const noCapability = createWorker(dashboardReady);
-  assert.equal((await noCapability.worker.fetch(request('/api/signals/dashboard'), {}, {})).status, 503);
-  assert.equal(noCapability.calls.health, 0);
+  for (const blockedEnv of [
+    {},
+    { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: runtimeCapability },
+  ]) {
+    const noCapability = createWorker(dashboardReady);
+    assert.equal((await noCapability.worker.fetch(request('/api/signals/dashboard'), blockedEnv, {})).status, 503);
+    assert.equal((await noCapability.worker.fetch(request('/login'), blockedEnv, {})).status, 503);
+    assert.equal(noCapability.calls.health, 0);
+  }
 });
 
 test('signup, verification, privileged routes and unsafe customer methods remain closed', async () => {
   const { worker, calls } = createWorker(authReady);
-  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: capability };
+  const env = {
+    SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability,
+    SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: runtimeCapability,
+  };
   const excluded = [
     ['/login', 'POST'],
     ['/api/csrf', 'POST'],
