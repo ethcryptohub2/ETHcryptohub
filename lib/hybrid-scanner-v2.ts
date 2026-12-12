@@ -68,7 +68,8 @@ export async function runHybridParallelWorkPool(options: {
     batchSymbols: string[],
     batchIndex: number,
     totalBatches: number,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    reportStage: (stage: string) => void,
   ) => Promise<Omit<HybridBatchResult, 'batchIndex' | 'symbols'>>;
   onProgress?: (progress: {
     completedBatches: number;
@@ -145,10 +146,29 @@ export async function runHybridParallelWorkPool(options: {
 
       const batchSymbols = batches[idx]!;
       const batchIndex = idx + 1;
+      const batchStartedAt = Date.now();
+      let batchStage = 'starting';
+      const slowBatchTimer = setTimeout(() => {
+        console.warn('[ScannerScheduler] V2 batch remains active', {
+          cycleId: options.cycleId,
+          batchIndex,
+          symbolCount: batchSymbols.length,
+          stage: batchStage,
+          elapsedMs: Date.now() - batchStartedAt,
+        });
+      }, 60_000);
       activeWorkers += 1;
 
       try {
-        const res = await options.processBatch(batchSymbols, batchIndex, totalBatches, options.signal);
+        const res = await options.processBatch(
+          batchSymbols,
+          batchIndex,
+          totalBatches,
+          options.signal,
+          (stage) => {
+            batchStage = stage;
+          },
+        );
         successfulCount += res.successfulCount;
         failedCount += res.failedCount;
         skippedCount += res.skippedCount;
@@ -168,19 +188,34 @@ export async function runHybridParallelWorkPool(options: {
           failedCount += batchSymbols.length;
         }
       } finally {
+        clearTimeout(slowBatchTimer);
         activeWorkers -= 1;
         completedBatches += 1;
         if (options.onProgress) {
-          await options.onProgress({
-            completedBatches,
-            totalBatches,
-            activeWorkers,
-            successfulCount,
-            failedCount,
-            skippedCount,
-            qualifiedCount,
-            newSignals,
-          });
+          const progressStartedAt = Date.now();
+          const slowProgressTimer = setTimeout(() => {
+            console.warn('[ScannerScheduler] V2 progress persistence remains active', {
+              cycleId: options.cycleId,
+              batchIndex,
+              completedBatches,
+              totalBatches,
+              elapsedMs: Date.now() - progressStartedAt,
+            });
+          }, 60_000);
+          try {
+            await options.onProgress({
+              completedBatches,
+              totalBatches,
+              activeWorkers,
+              successfulCount,
+              failedCount,
+              skippedCount,
+              qualifiedCount,
+              newSignals,
+            });
+          } finally {
+            clearTimeout(slowProgressTimer);
+          }
         }
       }
     }

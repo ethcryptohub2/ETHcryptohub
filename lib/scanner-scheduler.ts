@@ -530,7 +530,8 @@ async function executeCoordinatedV2Cycle(options: {
       concurrency: options.concurrency ?? DEFAULT_V2_CONCURRENCY,
       allowFailoverMode: useFailoverMode,
       signal: options.signal,
-      processBatch: async (batchSymbols) => {
+      processBatch: async (batchSymbols, batchIndex, _totalBatches, _signal, setBatchStage) => {
+        setBatchStage(useFailoverMode ? 'failover-prefetch' : 'technical-analysis');
         let activeBatchSymbols = batchSymbols;
         let preSkipped = 0;
         if (useFailoverMode) {
@@ -592,6 +593,7 @@ async function executeCoordinatedV2Cycle(options: {
           }
         }
 
+        setBatchStage('technical-analysis');
         const batchMarketsProvider: FuturesMarketsProvider = {
           list: async () => marketSnapshot,
         };
@@ -621,7 +623,9 @@ async function executeCoordinatedV2Cycle(options: {
           minimumScore: settings.minimumSetupScore,
         });
 
+        setBatchStage('candidate-persistence');
         await saveScannerCandidates(result.candidates);
+        setBatchStage('signal-persistence');
         const persisted = await persistSignalScan(result.candidates, settings, {
           dispatchNotifications: options.deliverNotifications ?? true,
         });
@@ -646,6 +650,7 @@ async function executeCoordinatedV2Cycle(options: {
           (timeframe === '5m' || timeframe === '15m') &&
           highRiskSettings.enabledTimeframes.includes(timeframe)
         ) {
+          setBatchStage('high-risk-persistence');
           const highRiskSetups = [];
           for (const sym of batchSymbols) {
             const mkt = marketSnapshot.symbols.find((m) => m.symbol === sym);
@@ -718,6 +723,7 @@ async function executeCoordinatedV2Cycle(options: {
         const successful = Math.max(0, result.candidates.length - failedFromCandidates - skipped);
         const qualified = result.candidates.filter((c) => c.status === 'READY' && c.setup).length;
 
+        setBatchStage('complete');
         return {
           successfulCount: successful,
           failedCount: failed,
