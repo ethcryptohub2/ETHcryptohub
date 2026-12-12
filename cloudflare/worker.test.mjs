@@ -103,6 +103,21 @@ test('an explicitly verified runtime opens only the exact customer route and met
   assert.equal(calls.forwarded[0].ctx, ctx);
 });
 
+test('Supabase Auth 402 no longer blocks Neon-backed customer runtime gating', async () => {
+  const runtime = {
+    database: true,
+    mongo: true,
+    supabaseAuth: 402,
+    aiHub: true,
+  };
+  const { worker, calls } = createWorker(runtime);
+  const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: runtimeCapability };
+  const response = await worker.fetch(request('/api/news'), env, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(calls.forwarded.length, 1);
+});
+
 test('customer forwarding strips method-override and server-action headers while retaining auth context', async () => {
   const { worker, calls } = createWorker();
   const env = { SMARTEXIT_CF_CUSTOMER_RUNTIME_CAPABILITY: runtimeCapability };
@@ -169,6 +184,7 @@ test('dashboard needs auth-database and customer-database readiness only', async
   const available = createWorker(dashboardReady);
   assert.equal((await available.worker.fetch(request('/dashboard'), env, {})).status, 200);
   assert.equal((await available.worker.fetch(request('/api/signals/dashboard'), env, {})).status, 200);
+  assert.equal((await available.worker.fetch(request('/api/scanner'), env, {})).status, 200);
 
   for (const missing of ['authDatabase', 'customerDatabase']) {
     const runtime = { ...dashboardReady, [missing]: false };
@@ -180,6 +196,11 @@ test('dashboard needs auth-database and customer-database readiness only', async
     );
     assert.equal(
       (await worker.fetch(request('/api/signals/dashboard'), env, {})).status,
+      503,
+      `missing ${missing}`,
+    );
+    assert.equal(
+      (await worker.fetch(request('/api/scanner'), env, {})).status,
       503,
       `missing ${missing}`,
     );

@@ -61,6 +61,7 @@ const CUSTOMER_DASHBOARD_ROUTES = new Set([
   '/api/settings',
   '/api/subscription',
   '/api/subscription/history',
+  '/api/scanner',
   '/dashboard',
   '/api/signals/dashboard',
 ]);
@@ -74,7 +75,7 @@ const CUSTOMER_REQUEST_HEADERS = [
 
 function isCustomerRuntimeReady(runtime) {
   return runtime?.database === true && runtime?.mongo === true &&
-    runtime?.supabaseAuth === true && runtime?.aiHub === true;
+    runtime?.aiHub === true;
 }
 
 function isCustomerAuthReady(runtime) {

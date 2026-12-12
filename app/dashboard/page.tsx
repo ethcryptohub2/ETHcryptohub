@@ -66,9 +66,9 @@ export default async function DashboardPage() {
 
         <article className="card">
           <p className="mono">MARKET SCANNER STATUS</p>
-          <h2 style={{ margin: '8px 0', fontSize: 20 }}>500+ Contracts Active</h2>
+          <h2 style={{ margin: '8px 0', fontSize: 20 }}>Verification Required</h2>
           <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-            Continuous algorithmic confluence scan across all 522 active Binance USDⓈ-M perpetual Futures.
+            Eligible-symbol coverage and cycle freshness are shown only after a verified runtime snapshot.
           </p>
         </article>
 
@@ -102,8 +102,8 @@ export default async function DashboardPage() {
       {/* Signals Quick Action Banner */}
       <section className="card" style={{ marginBottom: 20, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
         <div>
-          <span className="mono" style={{ color: 'var(--accent)' }}>● LIVE SIGNALS DETECTED</span>
-          <h3 style={{ margin: '6px 0 4px', fontSize: 18 }}>High-Conviction Technical Setups Ready</h3>
+          <span className="mono" style={{ color: 'var(--accent)' }}>● VERIFIED SIGNAL STATUS</span>
+          <h3 style={{ margin: '6px 0 4px', fontSize: 18 }}>No Live Signal Availability Claimed</h3>
           <p className="muted" style={{ margin: 0, fontSize: 13 }}>
             View qualified entry zones, invalidation stop losses, and multi-target profit levels on the scanner.
           </p>
