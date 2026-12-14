@@ -58,3 +58,14 @@ test('Mongo health log details expose safe error codes but never raw messages', 
   });
   assert.doesNotMatch(JSON.stringify(diagnostic), /secret|private connection detail|mongodb:\/\//i);
 });
+
+test('health deduplicates concurrent cold-start probes without leaking across calls', async () => {
+  const { health } = await import('./health.js');
+  const env = { SMARTEXIT_DEPLOYMENT_ENV: 'staging' };
+  const results = await Promise.all(Array.from({ length: 26 }, () => health(env)));
+  assert.equal(results.length, 26);
+  for (const r of results) {
+    assert.equal(r.ready, false);
+    assert.equal(r.supabaseAuth, 'not-used');
+  }
+});

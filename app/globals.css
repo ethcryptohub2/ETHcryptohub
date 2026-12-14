@@ -2088,11 +2088,13 @@ html[data-theme='dark'] .scanner-radar-svg {
     overflow-x: hidden;
   }
   .shell, main, header, section, .card, .panel,
-  .admin-diagnostics, .admin-diagnostics-heading,
-  .admin-diagnostic-list, .admin-diagnostic-item, .links {
-    min-width: 0;
-    max-width: 100%;
-    box-sizing: border-box;
+  .app-frame, .app-frame > *, .shell > *, .stack, .stack > *,
+  .card > *, .panel > *, .admin-diagnostics, .admin-diagnostics > *,
+  .admin-diagnostics-heading, .admin-diagnostic-list, .admin-diagnostic-list > *,
+  .admin-diagnostic-item, .admin-diagnostic-item > *, .links {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
   }
   .admin-diagnostic-list {
     display: grid;

@@ -282,10 +282,21 @@ async function inspect(env) {
   };
 }
 
+let inflight = null;
+
 // Cache only resolved booleans, never sockets or promises owned by another request.
 export async function health(env) {
-  if (Date.now() < expires) return last ?? { pending: true };
-  last = await inspect(env);
-  expires = Date.now() + 60000;
-  return last;
+  if (Date.now() < expires && last) return last;
+  if (!inflight) {
+    inflight = inspect(env)
+      .then((result) => {
+        last = result;
+        expires = Date.now() + 60000;
+        return result;
+      })
+      .finally(() => {
+        inflight = null;
+      });
+  }
+  return inflight;
 }
