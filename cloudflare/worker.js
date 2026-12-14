@@ -154,7 +154,14 @@ const worker = {
         return env.ASSETS.fetch(request);
       }
       if (pathname === '/api/health') {
-        return Response.json({ ...await health(env), ready: false, automation: false }, { headers, status: 503 });
+        const runtime = await health(env);
+        const ready = runtime.database === true &&
+          runtime.authDatabase === true &&
+          runtime.customerDatabase === true;
+        return Response.json(
+          { ...runtime, ready, automation: false },
+          { headers, status: ready ? 200 : 503 },
+        );
       }
       if (pathname === '/') {
         // No forwarded paths, method overrides, cookies or server action headers.

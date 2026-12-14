@@ -242,17 +242,27 @@ test('signup, verification, privileged routes and unsafe customer methods remain
   assert.equal(calls.forwarded.length, 0);
 });
 
-test('health and version responses keep automation and readiness disabled', async () => {
-  const { worker } = createWorker({ ...ready, ready: true, automation: true });
+test('health derives readiness from Neon core checks and keeps automation disabled', async () => {
+  const { worker } = createWorker({
+    ...ready,
+    database: true,
+    authDatabase: true,
+    customerDatabase: true,
+    mongo: false,
+    supabaseAuth: 'not-used',
+    aiHub: false,
+  });
   const version = await worker.fetch(request('/_version'), {}, {});
   assert.deepEqual(await version.json(), { commit: 'test-commit', ready: false, automation: false });
 
   const healthResponse = await worker.fetch(request('/api/health'), {}, {});
-  assert.equal(healthResponse.status, 503);
+  assert.equal(healthResponse.status, 200);
   const health = await healthResponse.json();
-  assert.equal(health.ready, false);
+  assert.equal(health.ready, true);
   assert.equal(health.automation, false);
   assert.equal(health.database, true);
+  assert.equal(health.mongo, false);
+  assert.equal(health.supabaseAuth, 'not-used');
   assert.equal(healthResponse.headers.get('cache-control'), 'no-store');
   assert.equal(healthResponse.headers.get('x-robots-tag'), 'noindex');
 });

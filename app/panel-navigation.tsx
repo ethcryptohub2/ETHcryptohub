@@ -206,10 +206,7 @@ export function PanelNavigation() {
         if (!active) return;
         const degraded = health.database !== true ||
           health.authDatabase !== true ||
-          health.customerDatabase !== true ||
-          health.mongo !== true ||
-          health.supabaseAuth !== 200 ||
-          health.aiHub !== 200;
+          health.customerDatabase !== true;
         setEnvLabel({
           text: degraded ? 'Cloudflare Staging — Degraded' : 'Cloudflare Staging — Healthy',
           title: `${environmentBody.status || 'STAGING'} · Region: ${environmentBody.region || 'default'} · Project: ${environmentBody.projectRef || 'connected'} · Runtime dependencies: ${degraded ? 'degraded' : 'healthy'}`,

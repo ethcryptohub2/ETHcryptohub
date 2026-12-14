@@ -49,6 +49,28 @@ test('environment route confirms STAGING when preview and matching staging ref',
     assert.equal(body.status, 'STAGING');
     assert.equal(body.label, 'Staging · Preview');
     assert.equal(body.region, 'provider-managed');
+    assert.equal(body.authProvider, 'supabase');
+    assert.equal(body.authProjectRef, 'ghecpkpaxbrvehquhzkr');
+  } finally {
+    process.env = originalEnv;
+  }
+});
+
+test('environment route identifies Neon custom auth and does not expose a legacy Supabase auth project', async () => {
+  const originalEnv = { ...process.env };
+  try {
+    process.env.VERCEL_ENV = 'preview';
+    delete process.env.RENDER;
+    process.env.DATABASE_URL = 'postgresql://smartexit_cf_stage_reader@ep-twilight-rain-biwkxoyf-pooler.c-5.ap-southeast-1.aws.neon.tech/smartexit_clean_staging';
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://ghecpkpaxbrvehquhzkr.supabase.co';
+    delete process.env.SUPABASE_DB_URL;
+    delete process.env.SUPABASE_DB_USER;
+    const res = await GET();
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.relationalDatabase, 'neon');
+    assert.equal(body.authProvider, 'neon-custom-auth');
+    assert.equal(body.authProjectRef, null);
   } finally {
     process.env = originalEnv;
   }

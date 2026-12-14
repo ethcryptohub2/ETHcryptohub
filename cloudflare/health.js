@@ -1,7 +1,6 @@
 import { neon } from '@neondatabase/serverless';
 import { MongoClient } from 'mongodb';
 
-const auth = 'https://ghecpkpaxbrvehquhzkr.supabase.co';
 const hub = 'https://smartexit-ai-hub.vercel.app';
 let last;
 let expires = 0;
@@ -71,7 +70,7 @@ async function inspect(env) {
       return response.status;
     } finally { clearTimeout(timer); }
   };
-  const [database, authDatabase, customerDatabase, mongo, supabaseAuth, aiHub] = await Promise.all([
+  const [database, authDatabase, customerDatabase, mongo, aiHub] = await Promise.all([
     probe('database', async () => {
       if (!env.DATABASE_URL) return false;
       const url = new URL(env.DATABASE_URL);
@@ -185,12 +184,22 @@ async function inspect(env) {
       }
       finally { await client.close(); }
     }),
-    probe('supabaseAuth', () => env.NEXT_PUBLIC_SUPABASE_URL === auth && env.NEXT_PUBLIC_SUPABASE_ANON_KEY &&
-      get(auth + '/auth/v1/health', { apikey: env.NEXT_PUBLIC_SUPABASE_ANON_KEY })),
     probe('aiHub', () => env.AI_GATEWAY_URL?.replace(/\/$/, '') === hub && env.AI_GATEWAY_API_KEY &&
       get(hub + '/api/v1/health', {})),
   ]);
-  return { database, authDatabase, customerDatabase, mongo, supabaseAuth, aiHub, checks, checkedAt: new Date().toISOString() };
+  const ready = database === true && authDatabase === true && customerDatabase === true;
+  checks.supabaseAuth = 'not-used';
+  return {
+    ready,
+    database,
+    authDatabase,
+    customerDatabase,
+    mongo,
+    supabaseAuth: 'not-used',
+    aiHub,
+    checks,
+    checkedAt: new Date().toISOString(),
+  };
 }
 
 // Cache only resolved booleans, never sockets or promises owned by another request.
