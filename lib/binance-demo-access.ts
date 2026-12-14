@@ -4,7 +4,13 @@ export function isStagingDemoTarget(
   const vercelEnv = env.VERCEL_ENV?.trim().toLowerCase();
   const deploymentEnv = env.SMARTEXIT_DEPLOYMENT_ENV?.trim().toLowerCase();
   const isStaging = vercelEnv === 'preview' || deploymentEnv === 'staging';
-  return Boolean(isStaging && env.NEXT_PUBLIC_SUPABASE_URL?.includes('ghecpkpaxbrvehquhzkr'));
+  return Boolean(
+    isStaging && (
+      env.NEXT_PUBLIC_SUPABASE_URL?.includes('ghecpkpaxbrvehquhzkr') ||
+      env.AUTH_DATABASE_URL ||
+      env.DATABASE_URL
+    ),
+  );
 }
 
 function isApprovedForEnvironment(

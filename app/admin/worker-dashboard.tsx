@@ -35,13 +35,21 @@ export function AdminWorkerDashboard() {
         fetch('/api/admin/exchanges', { cache: 'no-store' }),
       ]);
 
-      const healthBody = (await healthRes.json()) as { ok?: boolean; data?: WorkerHealthResult; error?: string };
-      if (healthRes.ok && healthBody.data) {
+      const safeJson = async <T,>(res: Response): Promise<T | null> => {
+        try {
+          return JSON.parse(await res.text()) as T;
+        } catch {
+          return null;
+        }
+      };
+
+      const healthBody = await safeJson<{ ok?: boolean; data?: WorkerHealthResult; error?: string }>(healthRes);
+      if (healthRes.ok && healthBody?.data) {
         setHealth(healthBody.data);
       }
 
-      const exchangesBody = (await exchangesRes.json()) as { data?: ExchangeProvider[]; error?: string };
-      if (exchangesRes.ok && exchangesBody.data) {
+      const exchangesBody = await safeJson<{ data?: ExchangeProvider[]; error?: string }>(exchangesRes);
+      if (exchangesRes.ok && exchangesBody?.data) {
         setProviders(exchangesBody.data);
       }
     } catch (err) {

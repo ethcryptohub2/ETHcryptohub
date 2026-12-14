@@ -18,7 +18,13 @@ export function AdminDiagnostics() {
 
   const load = useCallback(async () => {
     const response = await fetch('/api/admin/diagnostics', { cache: 'no-store' });
-    const body = await response.json() as { data?: DiagnosticReport; error?: string };
+    const text = await response.text();
+    let body: { data?: DiagnosticReport; error?: string } = {};
+    try {
+      body = JSON.parse(text) as { data?: DiagnosticReport; error?: string };
+    } catch {
+      throw new Error(`System diagnostics returned a non-JSON response (HTTP ${response.status}).`);
+    }
     if (!response.ok || !body.data) throw new Error(body.error ?? 'System diagnostics could not be loaded.');
     setReport(body.data);
   }, []);

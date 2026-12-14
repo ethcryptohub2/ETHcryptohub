@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
-import { isDatabaseConfigured, query } from '../../../../lib/db';
+import * as db from '../../../../lib/db';
+import { isDatabaseConfigured } from '../../../../lib/db';
+import { commit as cloudflareCommit } from '../../../../cloudflare/revision.js';
+const query = db.authQuery ?? db.query;
 import { getScannerSyncState } from '../../../../lib/scanner-coins';
 import { scannerSyncIsRecent } from '../../../../lib/scanner-snapshot';
 import { createAdminReadLimiter } from '../../../../lib/admin-read-rate-limit';
@@ -98,6 +101,15 @@ async function checkScanner(): Promise<DiagnosticCheck> {
       };
     }
     if (state.exchange_status === 'ERROR') {
+      if (process.env.DISABLE_BACKGROUND_SCANNER === 'true') {
+        return {
+          id: 'scanner',
+          label: 'Scanner sync',
+          status: 'warning',
+          detail: 'Background scanner sync is disabled in Cloudflare Staging (last legacy sync failed). Manual scans run on demand.',
+          recommendation: 'Use the Scanner page for on-demand manual scans while background scheduling remains disabled.',
+        };
+      }
       return {
         id: 'scanner',
         label: 'Scanner sync',
@@ -142,14 +154,22 @@ async function checkAiSupervisor(): Promise<DiagnosticCheck> {
     const tickMs = Date.parse(String(hb.lastTickAt ?? ''));
     const ageSeconds = Number.isFinite(tickMs) ? Math.floor((Date.now() - tickMs) / 1000) : Number.POSITIVE_INFINITY;
     const mode = String(hb.mode ?? 'UNKNOWN');
-    const status: DiagnosticStatus = mode === 'AI_CONNECTED' && ageSeconds <= 600 ? 'ok' : ageSeconds <= 1800 ? 'warning' : 'error';
+    const workerDisabled = process.env.DISABLE_AI_AGENT_WORKER === 'true' || process.env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED !== 'true';
+    const status: DiagnosticStatus =
+      mode === 'AI_CONNECTED' && ageSeconds <= 600 ? 'ok'
+      : workerDisabled || ageSeconds <= 1800 ? 'warning'
+      : 'error';
     return {
       id: 'ai-supervisor',
       label: 'AI supervisor heartbeat',
       status,
-      detail: `Mode ${mode}, last tick ${Number.isFinite(ageSeconds) ? `${ageSeconds}s ago` : 'unknown'}, ${hb.executedCount ?? 0} executed / ${hb.successCount ?? 0} succeeded, ${hb.providerCount ?? 0} provider(s) on ${hb.hostId ?? 'unknown host'}.`,
+      detail: workerDisabled
+        ? `DORMANT (DISABLED BY STAGING POLICY): Last legacy tick ${Number.isFinite(ageSeconds) ? `${ageSeconds}s ago` : 'unknown'} (${mode}), ${hb.executedCount ?? 0} executed.`
+        : `Mode ${mode}, last tick ${Number.isFinite(ageSeconds) ? `${ageSeconds}s ago` : 'unknown'}, ${hb.executedCount ?? 0} executed / ${hb.successCount ?? 0} succeeded, ${hb.providerCount ?? 0} provider(s) on ${hb.hostId ?? 'unknown host'}.`,
       ...(status !== 'ok' && {
-        recommendation: 'Check workers/ai-agent-worker.ts scheduling, provider eligibility, and quota state.',
+        recommendation: workerDisabled
+          ? 'Background AI supervisor worker and paid external AI calls are intentionally disabled in Cloudflare Staging.'
+          : 'Check workers/ai-agent-worker.ts scheduling, provider eligibility, and quota state.',
       }),
     };
   } catch {
@@ -281,15 +301,21 @@ async function checkReconciliation(): Promise<DiagnosticCheck> {
 
 function checkDeployment(): DiagnosticCheck {
   const commit =
+    process.env.SMARTEXIT_GIT_COMMIT?.trim() ||
+    (typeof cloudflareCommit === 'string' ? cloudflareCommit.trim() : '') ||
     process.env.RENDER_GIT_COMMIT?.trim() ||
     process.env.VERCEL_GIT_COMMIT_SHA?.trim() ||
     '';
+  const hostLabel =
+    process.env.SMARTEXIT_DEPLOYMENT_ENV === 'staging'
+      ? 'Cloudflare Workers (staging)'
+      : process.env.RENDER_SERVICE_NAME ?? process.env.VERCEL_ENV ?? 'this host';
   return {
     id: 'deployment',
     label: 'Deployment version',
     status: commit ? 'ok' : 'warning',
     detail: commit
-      ? `Running commit ${commit.slice(0, 12)} on ${process.env.RENDER_SERVICE_NAME ?? process.env.VERCEL_ENV ?? 'this host'}.`
+      ? `Running commit ${commit.slice(0, 12)} on ${hostLabel}.`
       : 'No deployment commit identifier is exposed to the runtime.',
     ...(!commit && {
       recommendation: 'Verify the deployed commit matches the intended functional-staging SHA.',
