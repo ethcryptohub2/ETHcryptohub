@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { sendNotification, setVapidDetails } from 'web-push';
-import { pool, query, recordSignalPersistenceFailure, retryDatabaseWrite } from './db';
+import { authPool as pool, authQuery as query, recordSignalPersistenceFailure, retryDatabaseWrite } from './db';
 import {
   SCALPING_TIMEFRAMES,
   type HighRiskScalpingSettings,

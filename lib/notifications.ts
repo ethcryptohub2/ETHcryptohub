@@ -1,6 +1,6 @@
 import { sendNotification, setVapidDetails } from 'web-push';
 import type { PoolClient } from 'pg';
-import { pool, query, recordSignalPersistenceFailure, retryDatabaseWrite } from './db';
+import { authPool as pool, authQuery as query, recordSignalPersistenceFailure, retryDatabaseWrite } from './db';
 import { processPersistedSignalLifecycle } from './signal-lifecycle';
 import { TABLE_PAGE_SIZE } from './pagination';
 import {

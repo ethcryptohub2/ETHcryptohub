@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { binanceRateLimiter, type CircuitBreakerStatus } from './binance-rate-limit';
-import { query } from './db';
+import { authQuery as query } from './db';
 
 function getCircuitBreakerKey(): string {
   const scope = process.env.SCANNER_CIRCUIT_BREAKER_SCOPE?.trim().toLowerCase() ?? '';

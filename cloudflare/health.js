@@ -47,8 +47,29 @@ export function classifyHealthError(err) {
     : 'connection';
 }
 
+export function healthProbeDiagnostic(name, err) {
+  const topologyError = err?.reason?.servers?.values?.().next?.()?.value?.error;
+  const related = [
+    ['error', err],
+    ['cause', err?.cause],
+    ['topologyError', topologyError],
+    ['topologyCause', topologyError?.cause],
+  ];
+  const details = { probe: name, category: classifyHealthError(err) };
+  for (const [prefix, error] of related) {
+    if (typeof error?.name === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name)) {
+      details[`${prefix}Name`] = error.name;
+    }
+    if (typeof error?.code === 'string' && /^[A-Z0-9_]{1,48}$/i.test(error.code)) {
+      details[`${prefix}Code`] = error.code;
+    }
+  }
+  return details;
+}
+
 async function inspect(env) {
   const checks = {};
+  const routeDatabaseAccess = { scanner: false, admin: false, square: false };
   async function probe(name, check) {
     try {
       const result = await check();
@@ -57,7 +78,9 @@ async function inspect(env) {
         : result ? 'ok' : 'configuration';
       return result === true || result === 200;
     } catch (err) {
-      checks[name] = classifyHealthError(err);
+      const diagnostic = healthProbeDiagnostic(name, err);
+      checks[name] = diagnostic.category;
+      if (name === 'mongo') console.warn('[health] Mongo probe failed', diagnostic);
       return false;
     }
   }
@@ -70,7 +93,7 @@ async function inspect(env) {
       return response.status;
     } finally { clearTimeout(timer); }
   };
-  const [database, authDatabase, customerDatabase, mongo, aiHub] = await Promise.all([
+  const [database, authDatabase, customerDatabase, routeDatabase, mongo, aiHub] = await Promise.all([
     probe('database', async () => {
       if (!env.DATABASE_URL) return false;
       const url = new URL(env.DATABASE_URL);
@@ -172,6 +195,53 @@ async function inspect(env) {
         row?.customer_columns && row?.quality_function;
       return ready ? true : 'permissions';
     }),
+    probe('routeDatabase', async () => {
+      if (!env.DATABASE_URL) return false;
+      const url = new URL(env.DATABASE_URL);
+      if (!/^ep-twilight-rain-biwkxoyf(-pooler)?\.c-5\.ap-southeast-1\.aws\.neon\.tech$/.test(url.hostname)
+          || url.pathname !== '/smartexit_clean_staging'
+          || decodeURIComponent(url.username) !== 'smartexit_cf_stage_reader') return false;
+      const sql = neon(env.DATABASE_URL);
+      const [row] = await sql`
+        SELECT current_database() AS db, current_user AS role,
+          (
+            SELECT bool_and(has_column_privilege(current_user, relation_name, column_name, 'SELECT'))
+              FROM (VALUES
+                ('public.market_signals','id'),
+                ('public.signal_quality_decisions','signal_id'),
+                ('public.signal_quality_decisions','decision_status')
+              ) AS required(relation_name, column_name)
+          ) AS scanner_access,
+          (
+            SELECT bool_and(has_column_privilege(current_user, relation_name, column_name, 'SELECT'))
+              FROM (VALUES
+                ('public.users','id'),('public.users','email'),
+                ('public.subscriptions','user_id'),('public.subscriptions','subscription_status')
+              ) AS required(relation_name, column_name)
+          ) AS admin_access,
+          (
+            SELECT bool_and(has_column_privilege(current_user, relation_name, column_name, 'SELECT'))
+              FROM (VALUES
+                ('public.square_post_queue','id'),
+                ('public.square_signal_events','id'),
+                ('public.square_settings','id'),
+                ('public.square_post_history','post_id'),
+                ('public.square_media_assets','id'),
+                ('public.market_signals','id')
+              ) AS required(relation_name, column_name)
+          ) AS square_access
+      `;
+      if (row?.db !== 'smartexit_clean_staging' || row?.role !== 'smartexit_cf_stage_reader') {
+        return 'identity';
+      }
+      routeDatabaseAccess.scanner = row.scanner_access === true;
+      routeDatabaseAccess.admin = row.admin_access === true;
+      routeDatabaseAccess.square = row.square_access === true;
+      checks.scannerDatabase = routeDatabaseAccess.scanner ? 'ok' : 'permissions';
+      checks.adminDatabase = routeDatabaseAccess.admin ? 'ok' : 'permissions';
+      checks.squareDatabase = routeDatabaseAccess.square ? 'ok' : 'permissions';
+      return true;
+    }),
     probe('mongo', async () => {
       if (!isStagingMongoUri(env.MONGODB_URI, env.SMARTEXIT_STAGING_MONGODB_HOST)) return false;
       const client = new MongoClient(env.MONGODB_URI, {
@@ -187,13 +257,20 @@ async function inspect(env) {
     probe('aiHub', () => env.AI_GATEWAY_URL?.replace(/\/$/, '') === hub && env.AI_GATEWAY_API_KEY &&
       get(hub + '/api/v1/health', {})),
   ]);
-  const ready = database === true && authDatabase === true && customerDatabase === true;
+  for (const feature of ['scannerDatabase', 'adminDatabase', 'squareDatabase']) {
+    if (!checks[feature]) checks[feature] = checks.routeDatabase || 'configuration';
+  }
+  const ready = database === true && authDatabase === true &&
+    customerDatabase === true && routeDatabase === true && routeDatabaseAccess.scanner;
   checks.supabaseAuth = 'not-used';
   return {
     ready,
     database,
     authDatabase,
     customerDatabase,
+    scannerDatabase: routeDatabaseAccess.scanner,
+    adminDatabase: routeDatabaseAccess.admin,
+    squareDatabase: routeDatabaseAccess.square,
     mongo,
     supabaseAuth: 'not-used',
     aiHub,

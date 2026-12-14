@@ -468,7 +468,8 @@ export async function recordSignalPersistenceFailure(
 ) {
   const message = error instanceof Error ? error.message : 'Unknown signal persistence failure.';
   try {
-    await query(
+    const run = process.env.AUTH_DATABASE_URL ? authQuery : query;
+    await run(
       `INSERT INTO public.signal_persistence_failures (scanner_type, source, error_message)
        VALUES ($1, $2, $3)`,
       [scannerType, source, message.slice(0, 4000)],

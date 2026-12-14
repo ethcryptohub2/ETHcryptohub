@@ -76,6 +76,37 @@ test('environment route identifies Neon custom auth and does not expose a legacy
   }
 });
 
+test('environment route identifies the Cloudflare Staging runtime accurately', async () => {
+  const originalEnv = { ...process.env };
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    process.env.SMARTEXIT_DEPLOYMENT_ENV = 'staging';
+    process.env.DATABASE_URL = 'postgresql://smartexit_cf_stage_reader:fixture@ep-twilight-rain-biwkxoyf-pooler.c-5.ap-southeast-1.aws.neon.tech/smartexit_clean_staging';
+    delete process.env.VERCEL_ENV;
+    delete process.env.RENDER;
+    delete process.env.SUPABASE_DB_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { userAgent: 'Cloudflare-Workers' },
+    });
+
+    const res = await GET();
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.status, 'STAGING');
+    assert.equal(body.label, 'Staging · Cloudflare');
+    assert.equal(body.hosting, 'Cloudflare Workers');
+    assert.equal(body.relationalDatabase, 'neon');
+    assert.equal(body.authProvider, 'neon-custom-auth');
+    assert.equal(body.liveTradingEnabled, false);
+  } finally {
+    process.env = originalEnv;
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
 test('environment route blocks preview targeting production ref', async () => {
   const originalEnv = { ...process.env };
   try {

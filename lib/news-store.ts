@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { pool, query } from './db';
+import { authPool as pool, authQuery as query } from './db';
 import { decryptCredential, encryptCredential } from './binance-credentials';
 import type { IncomingNewsArticle } from '../smartexit/apps/api/src/services/news-aggregator';
 

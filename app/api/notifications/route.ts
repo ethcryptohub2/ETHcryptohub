@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { AuthError } from '../../../lib/auth';
-import { query } from '../../../lib/db';
+import { authQuery as query } from '../../../lib/db';
 import { validCsrf } from '../../../lib/http';
 import { requirePremiumUser, SubscriptionError } from '../../../lib/subscriptions';
 

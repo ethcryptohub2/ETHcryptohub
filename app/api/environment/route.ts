@@ -60,6 +60,8 @@ export async function GET() {
   const deploymentEnv = env.SMARTEXIT_DEPLOYMENT_ENV?.trim().toLowerCase();
   const stagingExpectedRef = env.SMARTEXIT_STAGING_SUPABASE_PROJECT_REF?.trim().toLowerCase() || 'ghecpkpaxbrvehquhzkr';
   const prodExpectedRef = env.SMARTEXIT_PRODUCTION_SUPABASE_PROJECT_REF?.trim().toLowerCase() || 'kafsdnzzjawikoavkhvm';
+  const cloudflareWorker = typeof navigator !== 'undefined' &&
+    navigator.userAgent === 'Cloudflare-Workers';
 
   const publicRef = extractPublicRef(env.NEXT_PUBLIC_SUPABASE_URL);
   const dbRef = extractDatabaseRef(env);
@@ -127,13 +129,13 @@ export async function GET() {
     return Response.json({
       ok: true,
       status: 'STAGING',
-      label: renderStaging ? 'Staging · Singapore' : 'Staging · Preview',
+      label: renderStaging ? 'Staging · Singapore' : cloudflareWorker ? 'Staging · Cloudflare' : 'Staging · Preview',
       projectRef: dbRef === 'neon' ? 'neon' : activeRef || stagingExpectedRef,
       relationalDatabase: dbRef === 'neon' ? 'neon' : 'supabase',
       authProjectRef: dbRef === 'neon' ? null : publicRef || stagingExpectedRef,
       authProvider: dbRef === 'neon' ? 'neon-custom-auth' : 'supabase',
       region: renderStaging ? 'ap-southeast-1' : 'provider-managed',
-      hosting: renderStaging ? 'Render' : (vercelEnv ? 'Vercel Preview' : 'Staging'),
+      hosting: renderStaging ? 'Render' : cloudflareWorker ? 'Cloudflare Workers' : (vercelEnv ? 'Vercel Preview' : 'Staging'),
       liveTradingEnabled: false,
     });
   }

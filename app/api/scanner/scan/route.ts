@@ -7,6 +7,7 @@ import { binanceRateLimiter } from '../../../../lib/binance-rate-limit';
 import { ensureBinanceCooldownHydrated } from '../../../../lib/binance-rate-limit-db';
 import { forwardRequestToBackend, shouldForwardToBackend } from '../../../../lib/backend-proxy';
 import { triggerCoordinatedV2Scan } from '../../../../lib/scanner-scheduler';
+import { guardedPost } from '../../../../lib/http';
 import { z } from 'zod';
 
 export const runtime = 'nodejs';
@@ -23,8 +24,8 @@ const noStore = { 'Cache-Control': 'no-store' };
 
 async function checkAndAcquireScanLock(): Promise<{ acquired: boolean; lastResult?: unknown }> {
   try {
-    const { query } = await import('../../../../lib/db');
-    const res = await query<{ value_json: { lockedAt: number; status: string; lastResult?: unknown } }>(
+    const { authQuery } = await import('../../../../lib/db');
+    const res = await authQuery<{ value_json: { lockedAt: number; status: string; lastResult?: unknown } }>(
       `SELECT value_json FROM public.app_settings WHERE key = 'scanner_execution_lock'`,
     );
     const lock = res.rows[0]?.value_json;
@@ -32,7 +33,7 @@ async function checkAndAcquireScanLock(): Promise<{ acquired: boolean; lastResul
     if (lock && lock.status === 'RUNNING' && typeof lock.lockedAt === 'number' && now - lock.lockedAt < 60_000) {
       return { acquired: false, lastResult: lock.lastResult };
     }
-    await query(
+    await authQuery(
       `INSERT INTO public.app_settings (key, value_json, updated_at)
        VALUES ('scanner_execution_lock', $1::jsonb, NOW())
        ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
@@ -46,8 +47,8 @@ async function checkAndAcquireScanLock(): Promise<{ acquired: boolean; lastResul
 
 async function releaseScanLock(resultData?: unknown): Promise<void> {
   try {
-    const { query } = await import('../../../../lib/db');
-    await query(
+    const { authQuery } = await import('../../../../lib/db');
+    await authQuery(
       `UPDATE public.app_settings
        SET value_json = $1::jsonb, updated_at = NOW()
        WHERE key = 'scanner_execution_lock'`,
@@ -59,6 +60,9 @@ async function releaseScanLock(resultData?: unknown): Promise<void> {
 }
 
 export async function POST(request: NextRequest) {
+  const csrfBlocked = guardedPost(request);
+  if (csrfBlocked) return csrfBlocked;
+
   try {
     await requirePremiumUser({ reconcile: false });
   } catch (error) {

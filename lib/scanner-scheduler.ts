@@ -19,7 +19,7 @@ import {
   getAiHubHighRiskSignalId,
   requestAiHubHighRiskSignalAdvisories,
 } from './ai-hub-signal-supervisor';
-import { pool } from './db';
+import { authPool as pool } from './db';
 import { getStoredMarketDataSettings, resolveCoinApiKey } from './market-data/settings';
 import { syncProviderTrackersWithConfig, fetchCandlesWithFailover } from './market-data/provider-manager';
 import { coinapiTracker } from './market-data/provider-registry';

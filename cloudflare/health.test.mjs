@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyHealthError, isStagingAuthDatabaseUri, isStagingMongoUri } from './health.js';
+import {
+  classifyHealthError,
+  healthProbeDiagnostic,
+  isStagingAuthDatabaseUri,
+  isStagingMongoUri,
+} from './health.js';
 
 test('Mongo health requires the exact pinned staging host and database', () => {
   const uri = 'mongodb+srv://cluster0.example.mongodb.net/smartexit_staging';
@@ -26,4 +31,30 @@ test('health error diagnostics return sanitized provider categories', () => {
   assert.equal(classifyHealthError({ code: 'ENOTFOUND' }), 'dns');
   assert.equal(classifyHealthError({ name: 'MongoNetworkError', message: 'socket closed' }), 'socket closed');
   assert.equal(classifyHealthError(new Error('opaque failure containing credentials')), 'connection');
+});
+
+test('Mongo health log details expose safe error codes but never raw messages', () => {
+  const error = Object.assign(new Error('mongodb://user:secret@example.invalid failed'), {
+    name: 'MongoServerSelectionError',
+    code: 'ENETUNREACH',
+    reason: {
+      servers: new Map([['atlas', {
+        error: Object.assign(new Error('private connection detail'), {
+          name: 'MongoNetworkError',
+          code: 'EHOSTUNREACH',
+        }),
+      }]]),
+    },
+  });
+  const diagnostic = healthProbeDiagnostic('mongo', error);
+
+  assert.deepEqual(diagnostic, {
+    probe: 'mongo',
+    category: 'network',
+    errorName: 'MongoServerSelectionError',
+    errorCode: 'ENETUNREACH',
+    topologyErrorName: 'MongoNetworkError',
+    topologyErrorCode: 'EHOSTUNREACH',
+  });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /secret|private connection detail|mongodb:\/\//i);
 });
