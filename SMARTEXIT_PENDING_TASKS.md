@@ -308,3 +308,12 @@
 - **NOT DEPLOYED:** No Staging deploy or commit/push was performed in this run.
 - **LIVE EVIDENCE:** Staging `/_version` remains `4bf7bcd010d7fed1bd45e858ffa3eef6ec8461c5`; `/api/health` remains 503/degraded.
 - **SAFETY:** Production, Live trading, Demo orders, paid calls and public Square posting remain untouched and disabled.
+
+## 2026-12-14 — Final Cloudflare Staging Deployment
+
+- **PASS:** Commit `73f545c29fd7064ca64087d0a5449bc1cd9178e4` pushed to `cloudflare-staging`.
+- **PASS:** Cloudflare Staging Worker redeployed as version `5678c7c2-ef3b-4341-8024-c01ea4be9be7`.
+- **PASS:** Live `/_version` returned HTTP 200 with the exact commit SHA.
+- **PARTIAL:** `/api/health` remains HTTP 503 because Mongo reports `network` and Supabase Auth reports `402`; Neon database/auth/customer checks and AI Hub report true/200.
+- **BLOCKED:** Authenticated Customer/Admin, live scanner cycle, AI inference/failover, and authorized Square/Admin acceptance.
+- **Owner action:** Provide authorized Staging test sessions and resolve Mongo/Supabase external dependencies. No credential values should be shared in chat.

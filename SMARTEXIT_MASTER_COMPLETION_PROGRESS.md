@@ -129,3 +129,15 @@ Source checkout: `cloudflare-staging` at `4bf7bcd010d7fed1bd45e858ffa3eef6ec8461
 | Scanner/market cache regression | PASS | Rolling candle cache rejects invalid timestamps, future candles, stale data and gaps. `git diff --check`, TypeScript, and targeted ESLint passed. |
 | Live deployment | BLOCKED / NOT VERIFIED | Integrated fixes are uncommitted local changes only. Live Staging SHA remains `4bf7bcd010d7fed1bd45e858ffa3eef6ec8461c5`; no deployment, public Square post, scanner activation or paid call occurred. |
 | Authenticated acceptance | BLOCKED | Customer/Admin sessions and Mongo/Supabase owner-gated runtime resolution remain unavailable. |
+
+## 2026-12-14 — Authorized Cloudflare Staging Deployment
+
+| Workstream | Status | Evidence |
+|---|---|---|
+| Cloudflare Staging deployment | PASS | `npx wrangler deploy --keep-vars` redeployed the corrected revision as Worker version `5678c7c2-ef3b-4341-8024-c01ea4be9be7` after rebuilding from `73f545c29fd7064ca64087d0a5449bc1cd9178e4`. |
+| Exact deployed SHA | PASS | `GET /_version` at `2026-12-14T13:29:08Z` returned HTTP 200 and commit `73f545c29fd7064ca64087d0a5449bc1cd9178e4`. |
+| Staging identity | PASS | `GET /api/environment` returned HTTP 200, `status=STAGING`, Neon relational database, provider-managed hosting, live trading disabled. |
+| Runtime readiness | PARTIAL / DEGRADED | `GET /api/health` returned HTTP 503 with Neon database/auth/customer checks true and AI Hub 200; Mongo `network` false and Supabase Auth 402 false. |
+| Public and unauthenticated routes | PASS | `/login` HTTP 200, `/api/auth/me` HTTP 200 with `data=null`, `/api/csrf` HTTP 200, `/api/scanner` HTTP 401, and `/api/admin/square/preview` HTTP 401. |
+| Authenticated acceptance | BLOCKED | No authorized Customer/Admin browser session or live Mongo/Supabase credentials were available. |
+| Production/trading/public posting safety | PASS | Production untouched; Live/Demo trading disabled; external AI calls, background scanner/AI/Square workers and CRON remain disabled; no public post or order occurred. |
