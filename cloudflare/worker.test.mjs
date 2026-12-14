@@ -670,3 +670,12 @@ test('subscription recovery stays read-only', async () => {
     request('/api/admin/subscriptions'), env, {}
   )).status, 200);
 });
+test('Admin configuration wizard requires verified readiness for GET and POST', async () => {
+  const env = { SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability };
+  const { worker } = createWorker(dashboardReady);
+  assert.equal((await worker.fetch(request('/api/admin/configuration-wizard', 'GET'), env, {})).status, 200);
+  assert.equal((await worker.fetch(request('/api/admin/configuration-wizard', 'POST'), env, {})).status, 200);
+  assert.equal((await worker.fetch(request('/api/admin/configuration-wizard', 'DELETE'), env, {})).status, 503);
+  const noCap = createWorker(dashboardReady);
+  assert.equal((await noCap.worker.fetch(request('/api/admin/configuration-wizard', 'GET'), {}, {})).status, 503);
+});

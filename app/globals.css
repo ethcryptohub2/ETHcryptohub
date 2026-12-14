@@ -2125,3 +2125,117 @@ html[data-theme='dark'] .scanner-radar-svg {
     word-break: break-word;
   }
 }
+
+/* Admin Secure Configuration Wizard */
+.wizard-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.wizard-banner-copy { min-width: 0; flex: 1 1 240px; }
+.wizard-banner-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.wizard-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.wizard-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.wizard-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.wizard-status-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--surface-raised);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.wizard-item-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.wizard-badge {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.wizard-badge.is-ok { background: rgba(16, 185, 129, 0.16); color: #10b981; }
+.wizard-badge.is-warning { background: rgba(245, 158, 11, 0.16); color: #f59e0b; }
+.wizard-badge.is-error { background: rgba(239, 68, 68, 0.16); color: #ef4444; }
+.wizard-badge.is-optional { background: rgba(148, 163, 184, 0.18); color: var(--text-muted); }
+.wizard-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 23, 42, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  box-sizing: border-box;
+}
+.wizard-modal {
+  width: min(680px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 18px;
+  box-sizing: border-box;
+  display: grid;
+  gap: 14px;
+}
+.wizard-modal-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.wizard-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.wizard-step-list { display: grid; gap: 14px; }
+.wizard-step {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wizard-instructions {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.wizard-step-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+@media (max-width: 768px) {
+  .wizard-status-grid { grid-template-columns: minmax(0, 1fr); }
+  .wizard-modal { padding: 14px; width: 100%; }
+}

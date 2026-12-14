@@ -15,6 +15,7 @@ import { AdminWorkerDashboard } from './worker-dashboard';
 import { AdminLiveTradingAccess } from './live-trading-access';
 import { AdminAiControlCenter } from './ai-control-center';
 import { AdminFlashMessagingPanel } from './flash-messaging-panel';
+import { AdminConfigurationWizard } from './configuration-wizard';
 
 export const dynamic = 'force-dynamic';
 
@@ -98,6 +99,7 @@ export default async function AdminPage() {
 
       {/* Main Administrative Modules */}
       <div className="stack" style={{ gap: 24 }}>
+        <AdminConfigurationWizard />
         <AdminWorkerDashboard />
         <AdminDiagnostics />
         <AdminAiControlCenter />
