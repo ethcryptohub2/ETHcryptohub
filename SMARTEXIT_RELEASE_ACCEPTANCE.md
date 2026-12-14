@@ -61,3 +61,15 @@ Release gate: **BLOCKED**, not Production Ready.
 - `post_id` is the actual external post identifier and is persisted in history/queue/health/export.
 - P&L is not applicable to signal-only Square posts; realized P&L is available only from verified execution/reconciliation evidence.
 - No deployment was needed; no public posting, order or scheduling was enabled.
+
+## Neon Readiness and Supabase Residual Migration — 2026-12-14
+
+- Live SHA: `0dcdb41d052a55da07e5454a253d05507b9eceb5`.
+- Worker version: `c9bf8305-647f-437e-87d1-2e9a3e574926`.
+- `/api/environment`: Neon relational database, `authProvider=neon-custom-auth`, `authProjectRef=null`.
+- `/api/health`: HTTP 200, `ready=true`, database/auth/customer true, Mongo false `network`, Supabase `not-used`, AI Hub 200.
+- Supabase is no longer network-probed or a core customer/auth readiness dependency.
+- No Supabase to Neon data migration was required for active application dependencies because repository tracing found no live Supabase client/session consumer.
+- Neon has 116 public tables and 15 complete user/subscription pairs; 0 orphan or missing subscriptions.
+- Mongo DNS/SRV resolves and shard TCP 27017 is reachable locally, but live Cloudflare Mongo is still false `network`; authentication/TLS/egress/Atlas access require owner-gated evidence.
+- Live authenticated Customer/Admin, scanner cycles and Square operations remain BLOCKED by unavailable authorized sessions.

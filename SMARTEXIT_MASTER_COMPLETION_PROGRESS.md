@@ -247,3 +247,26 @@ Test totals:
 - Worker/Square safeguard: 21/21 pass.
 
 No scanner or Square source fix was made because no verified code defect was reproduced. Live scanner and authenticated preview evidence remain blocked by unavailable authorized sessions and unavailable `ready=true` runtime health.
+
+## 2026-12-14 — Supabase and Neon Readiness Migration
+
+| Workstream | Status | Exact evidence |
+|---|---|---|
+| Supabase inventory | PASS residual | Repository-wide usage is limited to legacy config/display, health helpers and tests. No live route imports `createSupabaseRequestClient`, `isVerifiedSupabaseIdentity` or Supabase identity functions. |
+| Supabase Auth | NOT ACTIVE | Current login uses Neon `public.users`, bcrypt password hashes and `public.auth_sessions`; session cookie is `ethcryptohub_session`. |
+| Supabase data | UNVERIFIED external | No Supabase migration was run. Legacy staging data, storage, functions, RLS and realtime require an authorized staged inventory; Production Supabase was not accessed. |
+| Neon migration | PASS no-op required | SmartExit customer/auth core is already in Neon: 116 public tables, 15 users, 15 subscriptions, 4 plans, 2 license codes. |
+| Data parity | PASS source integrity | 15/15 users have subscriptions; 0 orphan subscriptions; 0 users missing subscriptions; 0 invalid plan links. |
+| Readiness | PASS | Live `/api/health` 200 `ready=true`; database/auth/customer true. Mongo false `network`, Supabase `not-used`, AI Hub 200. |
+| Environment identity | PASS | Live `/api/environment` returns Neon relational database and `authProvider=neon-custom-auth`; `authProjectRef=null`. |
+| MongoDB | BLOCKED | SRV DNS resolves three Atlas shard hosts and direct shard TCP 27017 succeeds; Cloudflare live probe reports `mongo=false, network`. Authentication/TLS/Atlas/runtime compatibility remains owner-gated. |
+| Live deployment | PASS | `_version` at `2026-12-14T15:46Z` reports `0dcdb41d052a55da07e5454a253d05507b9eceb5`; Worker version `c9bf8305-647f-437e-87d1-2e9a3e574926`. |
+| Authenticated runtime | BLOCKED | `/api/auth/me` is no-session 200; Admin/Customer routes return 401/401 and no authorized two-user session was available. |
+| Scanner/Square live cycles | BLOCKED | No authorized Staging session was available; recurring scheduling remains disabled and no orders/posts occurred. |
+
+Test totals:
+- Readiness/auth/environment: 53/53 pass.
+- Social/Square: 48/48 pass.
+- Cloudflare build: PASS.
+- TypeScript: PASS.
+- Targeted lint: PASS.

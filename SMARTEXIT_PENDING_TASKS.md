@@ -258,6 +258,16 @@
 - **RECOMMENDATION**: Obtain written commercial data license from `data.license@binance.com` and `legal@binance.com` before any genuine backtesting.
 - **BLOCKER**: No permission-cleared data source; synthetic results invalid as evidence.
 
+## 2026-12-14 — Supabase, MongoDB and readiness blockers
+
+- PASS: Supabase was traced and is residual rather than active authentication or customer data dependency.
+- PASS: Neon core readiness now requires database/auth/customer checks only; live `/api/health` is 200.
+- UNVERIFIED: legacy Supabase staging data, storage, functions, RLS and realtime inventory; no credentials or owner-approved migration access was used.
+- BLOCKED: exact Mongo authentication/TLS/Atlas runtime failure; owner must verify Atlas access and Cloudflare runtime/egress or authorize an HTTPS bridge.
+- BLOCKED: authorized Staging Customer A/B/Admin sessions for login, session persistence, isolation, Inbox and subscription acceptance.
+- BLOCKED: three live scanner cycles and live Square preview/queue/history validation.
+- NO ACTION: no database migration, data copy, credential rotation, migration, order, post or schedule activation was performed.
+
 ### Task 5 — Final Testing & Deployment
 - **STATUS**: Partially complete
 - **COMPLETED**:

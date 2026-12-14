@@ -48,3 +48,12 @@
 - PID root cause: the field is not PID but external `post_id`; successful/ambiguous publishing paths persist it in `square_post_history`, queue/history/health/export.
 - P&L root cause: signal-only posts have no verified execution/fill; the templates and safety copy correctly state that realized P&L is not claimed.
 - No scanner or Square code defect was reproduced that safely justified a patch or redeployment.
+
+## 2026-12-14 — Supabase and readiness migration
+
+- Supabase root: the `ghecpkpaxbrvehquhzkr` value was a legacy public project/display identifier and a live health probe. Repository consumers of Supabase Auth helpers are tests/configuration only; active login and sessions use Neon.
+- Fix: removed Supabase network probing from Cloudflare health and core readiness. `/api/environment` now reports `authProvider=neon-custom-auth` and `authProjectRef=null` for the Neon relational database.
+- Readiness root: Cloudflare previously hardcoded `ready=false` regardless of Neon checks. It now computes core readiness from database/auth/customer checks while retaining Mongo/AI/Supabase status separately.
+- Mongo root: DNS/SRV resolves and all three Atlas shard hosts accept port 27017 locally, but live Cloudflare reports `network=false`; exact Cloudflare TLS/runtime/egress/Atlas authentication remains unverified without credentials.
+- Neon migration: no data migration was required; 116 public tables and complete user/subscription integrity are already present. No legacy Supabase data, RLS, storage or realtime objects were modified.
+- Live result: `/api/health` 200 `ready=true`, `/api/environment` Staging/Neon, `_version=0dcdb41d052a55da07e5454a253d05507b9eceb5`, Worker c9bf8305.
