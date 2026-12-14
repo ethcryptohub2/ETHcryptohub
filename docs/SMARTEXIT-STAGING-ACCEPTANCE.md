@@ -61,3 +61,24 @@ The operator signed in to the prior exact Preview. Read-only browser checks reac
 The temporary project `prj_gJ4iiqRxmbFdtM0vNKA028C6T4ce` (`smartexit-preview-check-b2235872-6267-4750-ae28-06ba9e0b8eb6`) belongs to team `team_T6PklbE1sH3E3B1cUs8V2q9j`. SmartExit uses a different project, `prj_RMBw9wXVJexXUMBGSMYScXNFkatL` (`cryptohub`). The temporary project has one CLI-origin deployment, `dpl_2Zk9WgPpp64h4BLabVhF9biSdHXC`, with no Git source in the deployment metadata. The manifest contains one script with SHA-1 `287a6e90df4cb1d3aa140b32eb65a12ccfd86a7d`, matching the local temporary script. The environment list reported zero configured variables and zero hidden Production variables. The deployment aliases use Vercel-owned domains. The project dashboard showed no attached database or installed integrations.
 
 After explicit approval, re-read ownership, deployments, aliases, environment counts, and Project Settings integrations and storage attachments. Stop on drift, an unknown attachment, or any identifier mismatch. From the exact temporary project's Settings, open General and verify the project identity and deployment inventory before opening Delete Project. Confirm the exact temporary project name in the deletion dialog and submit once. No domain purchase, team-level integration, or SmartExit project operation is in scope. Verify that the temporary project and deployment no longer resolve using authenticated metadata, and confirm both SmartExit Preview and Production metadata still resolve to their prior deployments. [Vercel project deletion](https://vercel.com/docs/projects/managing-projects#deleting-a-project)
+
+
+---
+
+## Update — 2026-12-14 (Staging Acceptance Evidence)
+
+- **Deployed Worker**: `https://smartexit-cloudflare-staging.ethcryptohub2.workers.dev`
+- **Version ID**: `fe615188-9e6b-48b5-a385-f0f724607491` (100% traffic), **Commit**: `e919734eb45e4f0bbf15d744c30eb839bf8b0894`
+- **Live Unauthenticated Probes**:
+  - `GET /_version` -> `200` (`commit: "e919734eb45e4f0bbf15d744c30eb839bf8b0894"`, `ready: false`, `automation: false`): **PASS**
+  - `GET /api/environment` -> `200` (`status: "STAGING"`, `label: "Staging · Cloudflare"`, `hosting: "Cloudflare Workers"`, `relationalDatabase: "neon"`, `authProvider: "neon-custom-auth"`, `liveTradingEnabled: false`): **PASS**
+  - `GET /api/health` -> `200` (`ready: true`, `database: true`, `authDatabase: true`, `customerDatabase: true`, `scannerDatabase: true`, `adminDatabase: true`, `squareDatabase: true`, `aiHub: true`, `mongo: false` [`"network"`], `supabaseAuth: "not-used"`, `automation: false`): **PASS**
+  - `GET /api/scanner` -> `401`, `POST /api/scanner/scan` -> `403`, `GET /api/signals/dashboard` -> `401`, `GET /api/admin/users` -> `401`, `GET /api/admin/square/queue` -> `401`, `GET /api/subscription?mode=read-only` -> `401`, `GET /api/settings` -> `401`, `GET /api/cron/signal-scan` -> `503`: **PASS**
+- **Live Authenticated Acceptance**: **BLOCKED** (no authorized Staging customer credentials/session provided; auth was not bypassed).
+- **Test & Build Exit Codes**:
+  - `node --import tsx --test cloudflare/health.test.mjs cloudflare/worker.test.mjs app/api/environment/route.test.mjs app/api/scanner/scan/route.test.mjs lib/db.test.mjs`: `44/44 PASS` (exit `0`)
+  - `node --import tsx --test lib/auth.test.mjs lib/http.test.mjs lib/scanner-snapshot.test.mjs lib/binance-rate-limit.test.mjs tests/social-automation*.test.mjs`: `57/57 PASS` (exit `0`)
+  - `npm run typecheck`: **PASS** (exit `0`)
+  - Targeted `eslint`: **PASS** (exit `0`)
+  - `npm run cf:build`: **PASS** (exit `0`)
+  - `git diff --check`: **PASS** (exit `0`)

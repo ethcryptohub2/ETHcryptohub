@@ -551,3 +551,21 @@ The previously recorded cooldown deadline has passed; no new recovery claim was 
 - Previous asset-resolution and multilingual contextual unit/E2E results remain as recorded above.
 
 **Rollback (Staging):** Render Dashboard → `smartexit-staging` → rollback to `c6ddbdca` or `01b78139`.
+
+
+---
+
+## Update — 2026-12-14 (Cloudflare Staging Master Completion)
+
+- **Commit / Push**: `e919734eb45e4f0bbf15d744c30eb839bf8b0894` on `cloudflare-staging`
+- **Cloudflare Deployment**: `smartexit-cloudflare-staging` Version `fe615188-9e6b-48b5-a385-f0f724607491` (100% traffic)
+- **Neon Role & Permission Matrix**:
+  - `smartexit_cf_stage_reader` (`DATABASE_URL`): Read-only `SELECT` + RLS policies on scanner, signal, admin, and Square read tables; column-restricted `SELECT` on `users` (excludes `password_hash`); `INSERT`/`UPDATE`/`DELETE` denied.
+  - `smartexit_cf_customer_staging` (`AUTH_DATABASE_URL`): Customer read/write (`SELECT`, `INSERT`, `UPDATE`, `DELETE` + sequence `USAGE` + RLS policies) on auth, session, rate-limit, `app_settings`, scanner/signal persistence, notifications, scalping, news preferences, and user settings; `subscriptions` and `license_codes` remain read-only.
+- **Code & Build Fixes**:
+  - Routed customer/scanner writes (`app/api/scanner/scan/route.ts`, `app/api/settings/route.ts`, `app/api/notifications/route.ts`, `app/api/notifications/seen/route.ts`, `lib/binance-rate-limit-db.ts`, `lib/notifications.ts`, `lib/high-risk-scalping.ts`, `lib/news-store.ts`, `lib/scanner-scheduler.ts`, `lib/db.ts`) to `authQuery` / `authPool`.
+  - Fixed Windows OpenNext `pg` symlink `EPERM` via `cloudflare/win-symlink-shim.mjs` + `cloudflare/build.mjs` (`syncBuiltinESMExports()` + junction fallback).
+  - Updated `cloudflare/worker.test.mjs` for `scannerDatabase` and `scanner.dataReady` checks.
+- **Remaining Blockers / Owner Actions**:
+  1. Provide authorized Staging customer test session/credentials to execute live authenticated `/api/scanner/scan` E2E verification (`BLOCKED`).
+  2. Export uncorrupted `signal_events`, `user_signal_notifications`, `signal_research_snapshots`, `square_post_queue`, `square_post_history` from legacy Supabase Staging `ghecpkpaxbrvehquhzkr` (`staging-public.dump` has EOF truncation for those 5 tables) (`BLOCKED`).

@@ -270,3 +270,14 @@ Test totals:
 - Cloudflare build: PASS.
 - TypeScript: PASS.
 - Targeted lint: PASS.
+
+
+---
+
+## Update — 2026-12-14 (Cloudflare Staging Completion)
+
+- **Deployed Worker**: `fe615188-9e6b-48b5-a385-f0f724607491` (`e919734eb45e4f0bbf15d744c30eb839bf8b0894`) -> `GET /api/health` = `200` (`ready: true`).
+- **Neon Staging**: `202612140001_cloudflare_staging_least_privilege_grants.sql` applied; 9 intact historical tables backfilled idempotently (`market_signals`: 10,969; `signal_quality_decisions`: 6,766; `signal_performance`: 750; `trade_executions`: 1,333; `binance_demo_reconciliation_records`: 6,880; `trade_lifecycle_events`: 2,123; `high_risk_scalping_signals`: 7,103; `scanner_candidate_snapshots`: 1,044; `trading_cycles`: 2).
+- **Blocked Items**:
+  - 5 tables truncated at EOF in `staging-public.dump` (`signal_events`, `user_signal_notifications`, `signal_research_snapshots`, `square_post_queue`, `square_post_history`): **BLOCKED** pending clean source export.
+  - Authenticated live customer acceptance: **BLOCKED** pending authorized Staging session/credentials.

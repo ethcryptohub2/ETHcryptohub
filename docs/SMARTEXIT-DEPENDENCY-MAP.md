@@ -71,3 +71,19 @@ Password recovery is a separate authentication migration: `202611140001_password
 `createAdminDemoExecutionLifecycle` is a separately authorized entry-point wrapper over that same state machine. The Admin Demo API routes call `createProductionAdminDemoExecutionService`, which wires the owner-scoped repository, dedicated Demo credential loader, fixed Binance Demo adapter, and service-role authorization RPC adapter. Routes require an Admin session and CSRF validation. Migrations 004–005 define the dedicated Admin Demo storage and authorization RPC grant; their Staging ledger status is unknown until checked remotely. Do not route Admin actions through customer `trade_executions`.
 
 Customer execution remains independently blocked pending approved remote verification. The Admin wrapper does not alter that gate. Admin Demo remote verification remains `BLOCKED` until the Staging ledger confirms migrations 004–005, a dedicated Demo credential and isolated test account are configured, and the owner separately approves a remote Demo lifecycle test. Staging configuration and test results remain unverified. No external operation or remote test has occurred.
+
+
+---
+
+## Update — 2026-12-14 (Cloudflare Staging Migration & Completion)
+
+- **Branch / Runtime Commit**: `cloudflare-staging` (`e919734eb45e4f0bbf15d744c30eb839bf8b0894`)
+- **Deployed Worker**: `smartexit-cloudflare-staging.ethcryptohub2.workers.dev` — Version `fe615188-9e6b-48b5-a385-f0f724607491` (100% traffic)
+- **Service Dependency Matrix**:
+  - Cloudflare Workers (`smartexit-cloudflare-staging`): **PASS** (active runtime)
+  - Neon Staging (`dawn-frog-59617939` / `br-odd-bread-bi04vdnn` / `smartexit_clean_staging`): **PASS** (primary relational & auth database; least-privilege migration `202612140001_cloudflare_staging_least_privilege_grants.sql` applied)
+  - AI Hub (`https://smartexit-ai-hub.vercel.app`): **PASS** (`aiHub: true`, `200`, external paid calls disabled)
+  - MongoDB Atlas (`smartexit_staging`): **NOT APPLICABLE / OPTIONAL** (`mongo: false`, `"network"` — no active Next.js customer or scanner route reads/writes MongoDB; all runtime collections map to Neon tables)
+  - Render (`smartexit-staging`): **NOT APPLICABLE** (suspended; removed from active runtime/fallback paths)
+  - Supabase Auth / DB (`ghecpkpaxbrvehquhzkr`): **NOT APPLICABLE** (`supabaseAuth: "not-used"` at runtime)
+- **Environment Variable Names Only**: `SMARTEXIT_DEPLOYMENT_ENV`, `DISABLE_BACKGROUND_SCANNER`, `DISABLE_AI_AGENT_WORKER`, `DISABLE_SQUARE_WORKER`, `DISABLE_STARTUP_SCAN`, `DISABLE_EMBEDDED_WORKER`, `SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED`, `BINANCE_FUTURES_TRADING_ENABLED`, `BINANCE_FUTURES_LIVE_TRADING_ENABLED`, `BINANCE_FUTURES_DEMO_TRADING_ENABLED`, `DEMO_ORDER_DISPATCH_ENABLED`, `SMARTEXIT_CRON_RECONCILIATION_ENABLED`, `DATABASE_URL`, `AUTH_DATABASE_URL`, `AUTH_SECRET`, `SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY`, `AI_GATEWAY_URL`, `AI_GATEWAY_API_KEY`, `MONGODB_URI`, `SMARTEXIT_STAGING_MONGODB_HOST`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`.
