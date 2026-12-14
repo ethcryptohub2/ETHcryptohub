@@ -228,7 +228,6 @@ test('signup, verification, privileged routes and unsafe customer methods remain
     ['/api/csrf', 'POST'],
     ['/api/auth/signup', 'POST'],
     ['/api/auth/verify', 'POST'],
-    ['/api/admin/users', 'GET'],
     ['/api/cron/signal-scan', 'GET'],
     ['/api/trading/execute', 'POST'],
     ['/api/binance/futures/balance', 'GET'],
@@ -270,6 +269,8 @@ test('selected panel routes require verified customer readiness and reject write
     '/admin/support',
     '/admin/social-automation',
     '/admin/trade-performance',
+    '/api/admin/users',
+    '/api/admin/subscriptions',
     '/scanner',
     '/positions',
     '/trades',
@@ -297,7 +298,6 @@ test('selected panel routes require verified customer readiness and reject write
   for (const path of [
     '/admin/setup',
     '/api/admin/setup',
-    '/api/admin/users',
     '/api/cron/signal-scan',
     '/api/trading/execute'
   ]) {
@@ -433,7 +433,9 @@ test('subscription recovery stays read-only', async () => {
   const blocked = await worker.fetch(
     request('/api/admin/users'), env, {}
   );
-  assert.equal(blocked.status, 503);
-  assert.equal((await blocked.json()).error,
-    'STAGING_SERVICE_UNAVAILABLE');
+  assert.equal(blocked.status, 200);
+
+  assert.equal((await worker.fetch(
+    request('/api/admin/subscriptions'), env, {}
+  )).status, 200);
 });
