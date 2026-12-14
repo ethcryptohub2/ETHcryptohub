@@ -182,6 +182,15 @@
 - BLOCKED: MongoDB network, Supabase 402 and overall readiness remain external dependencies.
 - UNVERIFIED: active/expired/trial UI with a real authenticated account.
 
+## 2026-12-14 — Scanner and Square remaining work
+
+- BLOCKED: three authenticated live scanner cycles; require authorized Staging premium session and live `ready=true` runtime.
+- UNVERIFIED: 495/521 live successful-symbol threshold and live signal count/freshness.
+- BLOCKED: live Square preview/chart/queue/history with an authorized Admin session.
+- BLOCKED: Square public publishing by design; remains disabled pending explicit approval.
+- BLOCKED: recurring scanner and Square scheduling activation by design; no CRON or worker activation performed.
+- PASS: live Binance exchangeInfo/klines and Bybit fallback provider probes, with current timestamps.
+
 ### Post-deploy verification (2026-12-05 ~06:30 UTC)
 - **PASS**: Live commit verified as `b9bd3a92143e1ef5091020fd648716a250ce85d4` (deploy `dep-dc9pn8tg1s2s73a726g0` on `srv-dc3ute6q1p3s73cdssl0`). This commit includes queue metrics and provider error classification on top of `5739d9a`.
 - **PASS**: All 13/13 agents executed successfully post-quota-reset at ~06:01-06:05 UTC, all SUCCESS on Groq `qwen/qwen3.8-27b`.

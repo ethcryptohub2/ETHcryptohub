@@ -36,3 +36,15 @@
 - Integrity: no orphan subscriptions, missing subscription links, or invalid plan links were found.
 - Legacy blocker: 5 users are unverified; no credential, password hash or verification state was changed.
 - Live login/E2E blocker: no authorized Customer A, Customer B or Admin session was available.
+
+## 2026-12-14 — Scanner and Square audit
+
+- Scanner 521 discrepancy: live Binance exchangeInfo returned 520 trading USDT perpetual contracts at `15:20Z`; the historical 521 value is not current live evidence.
+- Binance freshness: BTCUSDT 15m latest close was `2026-12-14T15:29:59.999Z` and returned HTTP 200.
+- Bybit fallback: BTCUSDT 15m latest open was `2026-12-14T15:15:00Z`, retCode 0 and 210 candles; not a bypass of the Binance circuit.
+- Live three-cycle blocker: `/api/scanner` and `/api/signals/dashboard` return 401 without authorized sessions; `/api/health` is 503 and `ready=false`.
+- Scanner local evidence: 37/37 scanner tests and 21/21 market-data/failover tests pass.
+- Square local evidence: 48/48 Social/Square tests and 21/21 Worker/Square safeguards pass.
+- PID root cause: the field is not PID but external `post_id`; successful/ambiguous publishing paths persist it in `square_post_history`, queue/history/health/export.
+- P&L root cause: signal-only posts have no verified execution/fill; the templates and safety copy correctly state that realized P&L is not claimed.
+- No scanner or Square code defect was reproduced that safely justified a patch or redeployment.

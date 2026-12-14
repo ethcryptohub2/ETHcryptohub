@@ -47,3 +47,17 @@ Release gate: **BLOCKED**, not Production Ready.
 - `/api/admin/subscriptions`: HTTP 401 unauthenticated, proving route allowlist recovery.
 - Read-only Neon counts: 15 users, 15 active, 10 verified, 2 admins, 15 subscriptions, 4 plans, 2 license codes.
 - Live authenticated login/membership/admin/two-user acceptance remains BLOCKED by unavailable authorized sessions.
+
+## Scanner and Square Audit — 2026-12-14
+
+- Live SHA: `d891ea9e55f5e866c9e76d26a01e7d40412d3a2b`.
+- Live health: HTTP 503, `ready=false`, Neon DB/auth/customer true, Mongo network false, Supabase 402, AI Hub 200.
+- Binance exchangeInfo: 520 live eligible USDT perpetuals (not the previous 521 claim).
+- Binance BTCUSDT 210x15m: HTTP 200, latest close `2026-12-14T15:29:59.999Z`.
+- Bybit BTCUSDT 210x15m: HTTP 200, retCode 0, latest open `2026-12-14T15:15:00Z`.
+- Scanner 37/37 pass, market failover 21/21 pass, Social/Square 48/48 pass, Worker/Square safeguards 21/21 pass.
+- Three live cycles: BLOCKED by authenticated scanner route and unavailable live ready state.
+- Live preview/queue/history: UNVERIFIED, unauthenticated probes returned 401.
+- `post_id` is the actual external post identifier and is persisted in history/queue/health/export.
+- P&L is not applicable to signal-only Square posts; realized P&L is available only from verified execution/reconciliation evidence.
+- No deployment was needed; no public posting, order or scheduling was enabled.

@@ -218,3 +218,32 @@ Owner actions:
 - Resolve Atlas and Supabase external dependencies if full Staging readiness is required.
 
 No user, password, subscription, plan or license-code record was changed.
+
+## 2026-12-14 — Scanner and Square Recovery Audit
+
+| Workstream | Status | Exact evidence |
+|---|---|---|
+| Live source/deployment | PASS | `d891ea9e55f5e866c9e76d26a01e7d40412d3a2b` at `_version`; live Health 503, Staging, automation false. |
+| Scanner implementation | PASS audit | Hybrid Parallel V2, persisted lock/cycle state, 32-symbol batches, failover, candle validation and duplicate suppression are implemented. |
+| Binance REST | PASS live provider | HTTP 200 exchangeInfo returned 520 live eligible USDT perpetuals; HTTP 200 BTCUSDT 15m returned 210 candles. |
+| Binance freshness | PASS live | Latest BTCUSDT 15m close time `2026-12-14T15:29:59.999Z` in the Binance response. |
+| Bybit fallback | PASS live | HTTP 200 retCode 0; latest 15m open `2026-12-14T15:15:00Z`, close 47062.4. |
+| Three live scanner cycles | BLOCKED | `/api/scanner` and `/api/signals/dashboard` require authorized sessions and returned 401; no live cycle could be admitted. |
+| Scanner acceptance 495/521 | UNVERIFIED | Live provider count is 520, not 521; 495/521 and three-cycle output remain unproven. |
+| Stale/future candle rejection | PASS local | 21/21 market-data/failover tests and 37/37 scanner acceptance tests passed. |
+| Signal persistence/deduplication | PASS local | Scanner/signal tests passed; live persisted signal count and duplicate events remain unverified without auth. |
+| Square preview/chart | PASS local | 48/48 Social/Square tests passed; chart fallback and duplicate/quality safeguards pass locally. |
+| Live preview/history/queue | UNVERIFIED | `/api/admin/square/preview`, `/queue`, `/history` returned 401 without an authorized Admin session. |
+| PID/Post ID | PASS mapping | External Square `post_id` is returned from the publisher and persisted in `square_post_history`, exposed through queue/history/health/export. |
+| P&L semantics | PASS honest-state | Signal posts explicitly claim no realized P&L; actual P&L exists only in verified trade execution/reconciliation reporting. |
+| No public publish/trading | PASS | Public publishing, scanner scheduling, CRON, Demo/Live dispatch remain disabled. |
+| Cloudflare build | PASS | OpenNext Cloudflare build completed; 2 existing chart dynamic-filesystem warnings only. |
+| TypeScript/lint | PASS | TypeScript and targeted lint passed. |
+
+Test totals:
+- Scanner: 37/37 pass.
+- Market data/failover/candle: 21/21 pass.
+- Social/Square: 48/48 pass.
+- Worker/Square safeguard: 21/21 pass.
+
+No scanner or Square source fix was made because no verified code defect was reproduced. Live scanner and authenticated preview evidence remain blocked by unavailable authorized sessions and unavailable `ready=true` runtime health.
