@@ -311,9 +311,20 @@
 
 ## 2026-12-14 — Final Cloudflare Staging Deployment
 
-- **PASS:** Commit `73f545c29fd7064ca64087d0a5449bc1cd9178e4` pushed to `cloudflare-staging`.
-- **PASS:** Cloudflare Staging Worker redeployed as version `5678c7c2-ef3b-4341-8024-c01ea4be9be7`.
+- **PASS:** Final commit `04dfed2224e114d37edec33c6ee9d9c31c12c122` pushed to `cloudflare-staging`.
+- **PASS:** Cloudflare Staging Worker deployed as version `f304a56b-9996-4287-a506-81cab5bd2d6b`.
 - **PASS:** Live `/_version` returned HTTP 200 with the exact commit SHA.
 - **PARTIAL:** `/api/health` remains HTTP 503 because Mongo reports `network` and Supabase Auth reports `402`; Neon database/auth/customer checks and AI Hub report true/200.
 - **BLOCKED:** Authenticated Customer/Admin, live scanner cycle, AI inference/failover, and authorized Square/Admin acceptance.
 - **Owner action:** Provide authorized Staging test sessions and resolve Mongo/Supabase external dependencies. No credential values should be shared in chat.
+
+## 2026-12-14 — Independent Acceptance Completion
+
+- **PASS:** Auth/CSRF/session isolation: 34/34 local tests.
+- **PASS:** Scanner/candle/cooldown/strategy: 113/113 local tests.
+- **PASS:** Social Automation: 48/48.
+- **PASS:** Admin Demo reconciliation fixtures: 25/25.
+- **FAIL/REMEDIATED:** Two Admin mutation routes lacked CSRF; both now use the existing guarded-post helper and pass source/CSRF regressions.
+- **BLOCKED:** Live Mongo/Supabase and authenticated two-user acceptance.
+- **UNVERIFIED:** Live recurring scanner cycles, real Binance REST/WebSocket cycles, real AI inference/failover, live exchange-backed financial reconciliation and live Square publication.
+- **Safety:** No orders, paid calls, public posts or scheduled automation were activated.

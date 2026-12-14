@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AuthError, requireAdmin, safeEqual } from '../../../../lib/auth';
 import { getWorkerHealthStatus, acquireWorkerLease, renewWorkerLease, releaseWorkerLease } from '../../../../lib/worker-lease';
+import { guardedPost } from '../../../../lib/http';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,16 +20,16 @@ function hasValidWorkerSecret(request: NextRequest): boolean {
   return validSecrets.some((secret) => safeEqual(secret, workerSecret));
 }
 
-async function checkWorkerOrAdminAuth(request: NextRequest): Promise<boolean> {
+async function checkWorkerOrAdminAuth(request: NextRequest): Promise<'worker' | 'admin' | null> {
   if (hasValidWorkerSecret(request)) {
-    return true;
+    return 'worker';
   }
 
   try {
     await requireAdmin();
-    return true;
+    return 'admin';
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -54,12 +55,16 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
-  const isAuthorized = await checkWorkerOrAdminAuth(request);
-  if (!isAuthorized) {
+  const authorization = await checkWorkerOrAdminAuth(request);
+  if (!authorization) {
     return NextResponse.json(
       { error: 'Unauthorized: valid worker secret (>=32 chars) or admin session required.' },
       { status: 403, headers: noStore },
     );
+  }
+  if (authorization === 'admin') {
+    const csrfBlocked = guardedPost(request);
+    if (csrfBlocked) return csrfBlocked;
   }
 
   let body: {

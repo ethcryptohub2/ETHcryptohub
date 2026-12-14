@@ -130,12 +130,27 @@ Source checkout: `cloudflare-staging` at `4bf7bcd010d7fed1bd45e858ffa3eef6ec8461
 | Live deployment | BLOCKED / NOT VERIFIED | Integrated fixes are uncommitted local changes only. Live Staging SHA remains `4bf7bcd010d7fed1bd45e858ffa3eef6ec8461c5`; no deployment, public Square post, scanner activation or paid call occurred. |
 | Authenticated acceptance | BLOCKED | Customer/Admin sessions and Mongo/Supabase owner-gated runtime resolution remain unavailable. |
 
+## 2026-12-14 — Final Independent Acceptance
+
+| Workstream | Status | Fresh evidence |
+|---|---|---|
+| Authentication and CSRF | PASS (local) | 34/34 auth/CSRF/session tests passed. Two confirmed Admin mutation CSRF gaps were fixed. Live two-user E2E remains blocked by unavailable authorized Staging accounts. |
+| Scanner and market data | PASS (local) | 113/113 local scanner/candle/cooldown/strategy tests passed. Live recurring scanner cycles remain UNVERIFIED; scheduling stays disabled. |
+| AI and provider management | PASS (local) | Provider management/failover tests passed; live inference is not verified. |
+| Square automation | PASS (mocked) | 48/48 Social Automation tests and Square preview/queue/history/duplicate mocks passed. No public post occurred. |
+| Financial/Demo reconciliation | PASS (mocked) | 25/25 Admin Demo route/reconciliation fixture tests passed. Live exchange-backed reconciliation remains UNVERIFIED. |
+| MongoDB | BLOCKED | Live health reports `mongo=false`, category `network`. Exact owner-controlled Atlas/Cloudflare network cause is unresolved. |
+| Supabase Auth | BLOCKED | Live health reports HTTP 402. Current Neon-backed auth is independently healthy, but residual Supabase owner action remains. |
+| Cloudflare build | PASS | OpenNext Cloudflare build passed after the Windows-only symlink fallback; dependency hash restored. |
+
+Production readiness: NOT READY.
+
 ## 2026-12-14 — Authorized Cloudflare Staging Deployment
 
 | Workstream | Status | Evidence |
 |---|---|---|
 | Cloudflare Staging deployment | PASS | `npx wrangler deploy --keep-vars` redeployed the corrected revision as Worker version `5678c7c2-ef3b-4341-8024-c01ea4be9be7` after rebuilding from `73f545c29fd7064ca64087d0a5449bc1cd9178e4`. |
-| Exact deployed SHA | PASS | `GET /_version` at `2026-12-14T13:29:08Z` returned HTTP 200 and commit `73f545c29fd7064ca64087d0a5449bc1cd9178e4`. |
+| Exact deployed SHA | PASS | `GET /_version` at `2026-12-14T13:40:20Z` returned HTTP 200 and commit `04dfed2224e114d37edec33c6ee9d9c31c12c122`. |
 | Staging identity | PASS | `GET /api/environment` returned HTTP 200, `status=STAGING`, Neon relational database, provider-managed hosting, live trading disabled. |
 | Runtime readiness | PARTIAL / DEGRADED | `GET /api/health` returned HTTP 503 with Neon database/auth/customer checks true and AI Hub 200; Mongo `network` false and Supabase Auth 402 false. |
 | Public and unauthenticated routes | PASS | `/login` HTTP 200, `/api/auth/me` HTTP 200 with `data=null`, `/api/csrf` HTTP 200, `/api/scanner` HTTP 401, and `/api/admin/square/preview` HTTP 401. |

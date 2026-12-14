@@ -6,6 +6,7 @@ import {
   type AdaptiveProtectionConfig,
 } from '@/lib/adaptive-profit-protection';
 import { progressivePriceMonitor } from '@/lib/progressive-price-monitor';
+import { guardedPost } from '@/lib/http';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -35,6 +36,8 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   try {
     await requireAdmin();
+    const csrfBlocked = guardedPost(request);
+    if (csrfBlocked) return csrfBlocked;
     const body = (await request.json()) as Partial<AdaptiveProtectionConfig>;
 
     // Validate ranges

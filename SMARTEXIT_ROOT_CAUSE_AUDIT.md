@@ -8,3 +8,9 @@
 - Mongo: live health reports sanitized category `network`; DNS/TLS/runtime/Atlas access cannot be distinguished without owner-controlled Atlas and runtime diagnostics.
 - Supabase Auth: live health reports HTTP 402. It is not the Neon customer auth gate in the verified current runtime.
 - Authenticated acceptance: BLOCKED by unavailable authorized Customer/Admin sessions.
+
+## 2026-12-14 — Admin CSRF remediation
+
+- Root cause: `adaptive-protection/settings` and `worker-health` Admin POST handlers authenticated the caller but did not validate the existing CSRF double-submit guard.
+- Patch: Adaptive Protection validates `guardedPost(request)` after `requireAdmin()`. Worker health requires `guardedPost(request)` only for the Admin-session path; valid worker-secret heartbeat auth remains supported.
+- Regression: 34/34 auth/CSRF/session tests passed.

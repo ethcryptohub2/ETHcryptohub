@@ -3,7 +3,7 @@
 ## Release
 
 - Branch: `cloudflare-staging`
-- Commit: `73f545c29fd7064ca64087d0a5449bc1cd9178e4`
+- Commit: `04dfed2224e114d37edec33c6ee9d9c31c12c122`
 - Customer URL: `https://smartexit-cloudflare-staging.ethcryptohub2.workers.dev`
 - Worker version: `5678c7c2-ef3b-4341-8024-c01ea4be9be7`
 
