@@ -2,7 +2,9 @@ import 'server-only';
 
 import { z } from 'zod';
 import { queryBinanceAlgoOrder } from './binance-algo-orders';
-import { query, pool } from './db';
+import * as db from './db';
+const pool = db.authPool ?? db.pool;
+const query = db.authQuery ?? db.query;
 import { createBinanceEnvironmentAdapter } from './binance-futures';
 
 export interface SyncResult {

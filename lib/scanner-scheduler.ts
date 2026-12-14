@@ -249,7 +249,7 @@ async function safeDbQuery<T extends QueryResultRow = QueryResultRow>(
   params: unknown[] = [],
 ): Promise<{ rows: T[] }> {
   try {
-    const { query } = await import('./db');
+    const db = await import('./db'); const query = db.authQuery ?? db.query;
     return await query<T>(sql, params);
   } catch {
     return { rows: [] };
@@ -1055,7 +1055,7 @@ async function runDemoAutomationTick(workerId: string): Promise<void> {
     const v2 = await getScannerV2State().catch(() => null);
     let totalTradesExecuted = 0;
     try {
-      const { query } = await import('./db');
+      const db = await import('./db'); const query = db.authQuery ?? db.query;
       const countRes = await query<{ cnt: string }>(
         `SELECT COUNT(*)::TEXT AS cnt FROM public.trade_executions WHERE environment = 'DEMO' AND execution_status IN ('PROTECTED', 'CLOSED', 'ENTRY_FILLED')`,
       );

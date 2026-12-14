@@ -1,4 +1,5 @@
-import { query } from './db';
+import * as db from './db';
+const query = db.authQuery ?? db.query;
 import { assertExchangeFoundationReady } from './exchanges/schema';
 import { isExchangeEnvironment, isExchangeId, type ExchangeEnvironment, type ExchangeId } from './exchanges/types';
 import type { StrategyId } from './strategy-routing';

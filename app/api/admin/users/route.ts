@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
-import { pool, query } from '../../../../lib/db';
+import * as db from '../../../../lib/db';
+const pool = db.authPool ?? db.pool;
+const query = db.authQuery ?? db.query;
 import { validCsrf } from '../../../../lib/http';
 import { TABLE_PAGE_SIZE } from '../../../../lib/pagination';
 import { z } from 'zod';

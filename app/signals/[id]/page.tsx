@@ -1,7 +1,8 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { currentUser } from '../../../lib/auth';
-import { query } from '../../../lib/db';
+import * as db from '../../../lib/db';
+const query = db.authQuery ?? db.query;
 import { SignalCountdown } from '../../countdown';
 import { getSubscriptionEntitlement } from '../../../lib/subscriptions';
 import { SubscriptionPanel } from '../../subscription-panel';

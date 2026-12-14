@@ -38,7 +38,7 @@ export type ScannerRotationState = {
 
 async function safeDbQuery<T extends QueryResultRow = QueryResultRow>(sql: string, params: unknown[] = []): Promise<{ rows: T[] }> {
   try {
-    const { query } = await import('./db');
+    const db = await import('./db'); const query = db.authQuery ?? db.query;
     return await query<T>(sql, params);
   } catch {
     return { rows: [] };

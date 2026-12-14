@@ -1,4 +1,5 @@
-import { query } from '../db';
+import * as db from '../db';
+const query = db.authQuery ?? db.query;
 import { EXCHANGE_REGISTRY } from './registry';
 import { assertExchangeFoundationReady } from './schema';
 import type { ExchangeEnvironment, ExchangeId } from './types';

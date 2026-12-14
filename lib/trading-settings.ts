@@ -1,4 +1,5 @@
-import { query } from './db';
+import * as db from './db';
+const query = db.authQuery ?? db.query;
 import type { TradingEnvironment } from './binance-futures';
 
 export type TradingSettings = {

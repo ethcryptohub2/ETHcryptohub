@@ -121,7 +121,7 @@ export function currentSmartExitIntelligence(now = Date.now()): SmartExitIntelli
 
 export async function persistSmartExitIntelligence(snapshot: SmartExitIntelligenceSnapshot): Promise<void> {
   if (!snapshot.available || snapshot.rows.length === 0) return;
-  const { query } = await import('./db');
+  const db = await import('./db'); const query = db.authQuery ?? db.query;
   await query(
     `INSERT INTO public.app_settings (key, value_json, updated_at)
      VALUES ($1, $2::jsonb, NOW())
@@ -132,7 +132,7 @@ export async function persistSmartExitIntelligence(snapshot: SmartExitIntelligen
 
 export async function readPersistedSmartExitIntelligence(now = Date.now()): Promise<SmartExitIntelligenceSnapshot | null> {
   try {
-    const { query } = await import('./db');
+    const db = await import('./db'); const query = db.authQuery ?? db.query;
     const result = await query<{ value_json: SmartExitIntelligenceSnapshot }>(
       `SELECT value_json FROM public.app_settings WHERE key = $1`,
       [PERSIST_KEY],

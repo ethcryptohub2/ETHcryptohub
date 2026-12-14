@@ -1,6 +1,7 @@
 import 'server-only';
 
-import { query } from './db';
+import * as db from './db';
+const query = db.authQuery ?? db.query;
 
 export type DateFilterType =
   | 'TODAY'

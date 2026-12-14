@@ -1,5 +1,7 @@
 import type { QueryResultRow } from 'pg';
-import { pool, query } from './db';
+import * as db from './db';
+const pool = db.authPool ?? db.pool;
+const query = db.authQuery ?? db.query;
 import type { SubscriptionStatus } from './subscription-utils';
 import {
   ALLOWED_CTA_DESTINATIONS,

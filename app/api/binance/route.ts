@@ -7,7 +7,8 @@ import {
 } from '../../../lib/binance-demo-access';
 import { BinanceFuturesError, isTradingEnvironment, testBinanceEnvironment } from '../../../lib/binance-futures';
 import { encryptCredential, isCredentialEncryptionConfigured } from '../../../lib/binance-credentials';
-import { query } from '../../../lib/db';
+import * as db from '../../../lib/db';
+const query = db.authQuery ?? db.query;
 import { validCsrf } from '../../../lib/http';
 import { requireLiveEligibility, LiveAccessError } from '../../../lib/live-trading-access';
 

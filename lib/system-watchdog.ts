@@ -67,7 +67,7 @@ export function isScannerStateFresh(
 
 async function persistWatchdogState(state: WatchdogState, incidents: WatchdogIncident[]): Promise<void> {
   try {
-    const { query } = await import('./db');
+    const db = await import('./db'); const query = db.authQuery ?? db.query;
     await query(
       `INSERT INTO public.app_settings (key, value_json, updated_at)
        VALUES ($1, $2::jsonb, NOW())
@@ -87,7 +87,7 @@ async function persistWatchdogState(state: WatchdogState, incidents: WatchdogInc
 
 async function readIncidents(): Promise<WatchdogIncident[]> {
   try {
-    const { query } = await import('./db');
+    const db = await import('./db'); const query = db.authQuery ?? db.query;
     const result = await query<{ value_json: WatchdogIncident[] }>(
       'SELECT value_json FROM public.app_settings WHERE key = $1 LIMIT 1',
       [WATCHDOG_INCIDENTS_KEY],

@@ -2,7 +2,8 @@ import type { NextRequest } from 'next/server';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
 import { guardedPost, resolveRequestHostname } from '../../../../lib/http';
 import { isApprovedAdminDemoStagingTarget } from '../../../../lib/admin-demo-staging-policy';
-import { query } from '../../../../lib/db';
+import * as db from '../../../../lib/db';
+const query = db.authQuery ?? db.query;
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';

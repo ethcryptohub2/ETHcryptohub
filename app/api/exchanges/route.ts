@@ -5,7 +5,8 @@ import { listExchangeProviders } from '../../../lib/exchanges/providers';
 import { ExchangeFoundationBlockedError } from '../../../lib/exchanges/schema';
 import { isExchangeEnvironment, isExchangeId } from '../../../lib/exchanges/types';
 import { validCsrf } from '../../../lib/http';
-import { query } from '../../../lib/db';
+import * as db from '../../../lib/db';
+const query = db.authQuery ?? db.query;
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';

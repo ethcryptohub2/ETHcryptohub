@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireAdmin, AuthError } from '../../../../lib/auth';
 import { encryptCredential } from '../../../../lib/binance-credentials';
-import { query } from '../../../../lib/db';
+import * as db from '../../../../lib/db';
+const query = db.authQuery ?? db.query;
 import { validCsrf } from '../../../../lib/http';
 
 export const runtime = 'nodejs';

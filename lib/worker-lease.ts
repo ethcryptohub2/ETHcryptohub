@@ -44,7 +44,7 @@ const DEFAULT_TTL_SECONDS = 90;
 
 async function safeDbQuery<T extends QueryResultRow = QueryResultRow>(sql: string, params: unknown[] = []): Promise<{ rows: T[]; rowCount?: number | null }> {
   try {
-    const { query } = await import('./db');
+    const db = await import('./db'); const query = db.authQuery ?? db.query;
     return await query<T>(sql, params);
   } catch {
     return { rows: [], rowCount: 0 };
@@ -230,7 +230,7 @@ export async function acquireWorkerLease(info: {
   };
 
   try {
-    const query = deps?.query ?? (await import('./db')).query;
+    const db = await import('./db'); const query = deps?.query ?? (db.authQuery ?? db.query);
     const claimed = await query<{ value_json: WorkerLeaseInfo }>(
       `INSERT INTO public.app_settings (key, value_json, updated_at)
        VALUES ($1, $2::jsonb, NOW())
@@ -298,7 +298,7 @@ export async function renewWorkerLease(info: {
   const expiresAt = new Date(now.getTime() + ttl * 1000).toISOString();
 
   try {
-    const query = deps?.query ?? (await import('./db')).query;
+    const db = await import('./db'); const query = deps?.query ?? (db.authQuery ?? db.query);
     const existing = await query<{ value_json: WorkerLeaseInfo }>(
       `SELECT value_json FROM public.app_settings WHERE key = $1`,
       [SETTING_KEY],
@@ -364,7 +364,7 @@ export async function renewWorkerLease(info: {
 
 export async function releaseWorkerLease(workerId: string): Promise<void> {
   try {
-    const { query } = await import('./db');
+    const db = await import('./db'); const query = db.authQuery ?? db.query;
     const existing = await query<{ value_json: WorkerLeaseInfo }>(
       `SELECT value_json FROM public.app_settings WHERE key = $1`,
       [SETTING_KEY],

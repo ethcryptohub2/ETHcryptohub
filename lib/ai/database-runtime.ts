@@ -8,7 +8,8 @@ import {
 import { createBudgetedAdvisoryRuntime } from './runtime-admission';
 import { isAiDispatchAllowed } from './dispatch-policy';
 import { reserveProviderRuntime } from './test-budget';
-import { query } from '../db';
+import * as db from '../db';
+const query = db.authQuery ?? db.query;
 
 type ExecutionMode =
   | 'SINGLE_PROVIDER'

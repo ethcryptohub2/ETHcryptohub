@@ -1,4 +1,6 @@
-import { pool, query } from './db';
+import * as db from './db';
+const pool = db.authPool ?? db.pool;
+const query = db.authQuery ?? db.query;
 
 export type TradingCycleEnvironment = 'DEMO' | 'TESTNET';
 export type TradingCycleStatus = 'ACTIVE' | 'ARCHIVED';

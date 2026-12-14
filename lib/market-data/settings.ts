@@ -1,5 +1,6 @@
 import { decryptCredential, encryptCredential } from '../binance-credentials';
-import { query } from '../db';
+import * as db from '../db';
+const query = db.authQuery ?? db.query;
 import type { MarketDataSettingsView } from './provider-types';
 
 const SETTINGS_KEY = 'market_data_failover_settings';
