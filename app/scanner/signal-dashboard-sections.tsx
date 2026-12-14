@@ -76,7 +76,15 @@ export function SignalDashboardSections({
   const [error, setError] = useState('');
   const [activeSection, setActiveSection] = useState<SectionKey>('final');
   const [cycleFilter, setCycleFilter] = useState<DashboardCycleFilter>('ALL');
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(0);
+  useEffect(() => {
+    const initId = window.setTimeout(() => setNowMs(Date.now()), 0);
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => {
+      window.clearTimeout(initId);
+      window.clearInterval(id);
+    };
+  }, []);
   const [newSignalKeys, setNewSignalKeys] = useState<Set<string>>(() => new Set());
   const [toastSignals, setToastSignals] = useState<FinalSignalItem[]>([]);
   const seenKeysRef = useRef<Set<string> | null>(null);

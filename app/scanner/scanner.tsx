@@ -103,11 +103,15 @@ function formatPrice(value: number): string {
 
 export function Scanner({ isAdmin, initialTab, alphaSnapshot }: { isAdmin: boolean; initialTab: ScannerTab; alphaSnapshot: AlphaSnapshot }) {
   const [tab, setTab] = useState<ScannerTab>(initialTab);
-  const [refreshMinutes, setRefreshMinutesState] = useState<RefreshMinutes>(() => {
-    if (typeof window === 'undefined') return 2;
+  const [refreshMinutes, setRefreshMinutesState] = useState<RefreshMinutes>(2);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
     const saved = Number(window.localStorage.getItem(SCANNER_REFRESH_STORAGE_KEY));
-    return saved === 1 || saved === 2 || saved === 5 ? saved : 2;
-  });
+    if (saved === 1 || saved === 2 || saved === 5) {
+      const id = window.setTimeout(() => setRefreshMinutesState(saved), 0);
+      return () => window.clearTimeout(id);
+    }
+  }, []);
   const setRefreshMinutes = useCallback((minutes: RefreshMinutes) => {
     setRefreshMinutesState(minutes);
     if (typeof window !== 'undefined') {

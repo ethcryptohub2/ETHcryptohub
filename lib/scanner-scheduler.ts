@@ -531,13 +531,15 @@ async function executeCoordinatedV2Cycle(options: {
     }
 
     const PRIORITY_CORE = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'DOTUSDT', 'SUIUSDT', 'APTUSDT', 'NEARUSDT', 'ARBUSDT', 'OPUSDT', 'LTCUSDT'];
-    const orderedSymbols = useFailoverMode
+    const orderedSymbols = failoverActive
       ? [
           ...PRIORITY_CORE.filter((s) => enabledSymbols.includes(s)),
           ...enabledSymbols.filter((s) => !PRIORITY_CORE.includes(s)),
         ]
       : enabledSymbols;
-    const maxSymbolsThisCycle = (useFailoverMode && !hasAlternativeShadowProvider) ? 16 : orderedSymbols.length;
+    const maxSymbolsThisCycle = failoverActive
+      ? (!hasAlternativeShadowProvider ? 16 : (isWorkersRuntime ? 32 : orderedSymbols.length))
+      : orderedSymbols.length;
     let failoverUsedCount = 0;
 
     const btcMarket = marketSnapshot.symbols.find((m) => m.symbol === 'BTCUSDT');
@@ -587,14 +589,14 @@ async function executeCoordinatedV2Cycle(options: {
       symbols: orderedSymbols,
       batchSize: options.batchSize ?? DEFAULT_V2_BATCH_SIZE,
       concurrency: scannerConcurrency,
-      allowFailoverMode: useFailoverMode,
+      allowFailoverMode: failoverActive,
       signal: options.signal,
       processBatch: async (batchSymbols, batchIndex, _totalBatches, _signal, setBatchStage) => {
-        setBatchStage(useFailoverMode ? 'failover-prefetch' : 'technical-analysis');
+        setBatchStage(failoverActive ? 'failover-prefetch' : 'technical-analysis');
         let activeBatchSymbols = batchSymbols;
         let preSkipped = 0;
         const providerBySymbol = new Map<string, string>();
-        if (useFailoverMode) {
+        if (failoverActive) {
           const remainingBudget = Math.max(0, maxSymbolsThisCycle - failoverUsedCount);
           if (remainingBudget === 0 || (!hasAlternativeShadowProvider && !coinapiTracker.isEligible())) {
             return {
@@ -710,7 +712,7 @@ async function executeCoordinatedV2Cycle(options: {
           globalThis.fetch,
           Date.now,
           researchProvider,
-          useFailoverMode
+          failoverActive
             ? async (sym, tf) => {
                 const data = await fetchScannerFailoverCandles(
                   sym,
@@ -742,7 +744,7 @@ async function executeCoordinatedV2Cycle(options: {
         for (const candidate of result.candidates) {
           candidate.dataProvider = providerBySymbol.get(candidate.symbol) ??
             marketSnapshot.symbols.find((market) => market.symbol === candidate.symbol)?.dataProvider ??
-            (useFailoverMode ? 'UNAVAILABLE' : 'BINANCE');
+            (failoverActive ? 'UNAVAILABLE' : 'BINANCE');
         }
 
         setBatchStage('candidate-persistence');
@@ -923,7 +925,7 @@ async function executeCoordinatedV2Cycle(options: {
     } catch {
       // Intelligence snapshot is supplementary; scanner completion still stands.
     }
-    if (useFailoverMode) {
+    if (failoverActive) {
       await persistCoinApiQuotaToDb();
     }
     return finalState;
