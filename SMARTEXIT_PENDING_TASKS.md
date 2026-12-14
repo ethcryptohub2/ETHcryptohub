@@ -173,6 +173,15 @@
 - Secondary AI provider failover: still no eligible zero-cost secondary (OpenAI/Gemini/OpenRouter/NaraRouter/DeepSeek/xAI/Anthropic/Ollama all disabled; Groq only verified). No paid inference without budget approval.
 - Genuine backtesting: still blocked on permission-cleared historical data; synthetic results remain invalid.
 
+## 2026-12-14 — Login and membership recovery follow-up
+
+- PASS: Cloudflare route allowlist now forwards `/api/admin/users` and `/api/admin/subscriptions` only for verified dashboard readiness.
+- PASS: subscription membership GET is read-only; live read-only mode requires authentication and no stored status reconciliation occurs.
+- BLOCKED: live Customer A/B/Admin login and two-user isolation require authorized Staging sessions.
+- BLOCKED: 5 unverified existing accounts require owner-approved identity recovery policy; no password or verification data was changed.
+- BLOCKED: MongoDB network, Supabase 402 and overall readiness remain external dependencies.
+- UNVERIFIED: active/expired/trial UI with a real authenticated account.
+
 ### Post-deploy verification (2026-12-05 ~06:30 UTC)
 - **PASS**: Live commit verified as `b9bd3a92143e1ef5091020fd648716a250ce85d4` (deploy `dep-dc9pn8tg1s2s73a726g0` on `srv-dc3ute6q1p3s73cdssl0`). This commit includes queue metrics and provider error classification on top of `5739d9a`.
 - **PASS**: All 13/13 agents executed successfully post-quota-reset at ~06:01-06:05 UTC, all SUCCESS on Groq `qwen/qwen3.8-27b`.
@@ -311,8 +320,8 @@
 
 ## 2026-12-14 — Final Cloudflare Staging Deployment
 
-- **PASS:** Final commit `04dfed2224e114d37edec33c6ee9d9c31c12c122` pushed to `cloudflare-staging`.
-- **PASS:** Cloudflare Staging Worker deployed as version `f304a56b-9996-4287-a506-81cab5bd2d6b`.
+- **PASS:** Final commit `f29c27c3b6ae56dd86847b5f5ba705d8f384164e` pushed to `cloudflare-staging`.
+- **PASS:** Cloudflare Staging Worker deployed as version `21b9fe8b-7849-47a2-9e5e-ed224b71e593`.
 - **PASS:** Live `/_version` returned HTTP 200 with the exact commit SHA.
 - **PARTIAL:** `/api/health` remains HTTP 503 because Mongo reports `network` and Supabase Auth reports `402`; Neon database/auth/customer checks and AI Hub report true/200.
 - **BLOCKED:** Authenticated Customer/Admin, live scanner cycle, AI inference/failover, and authorized Square/Admin acceptance.

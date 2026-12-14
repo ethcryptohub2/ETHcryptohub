@@ -150,9 +150,71 @@ Production readiness: NOT READY.
 | Workstream | Status | Evidence |
 |---|---|---|
 | Cloudflare Staging deployment | PASS | `npx wrangler deploy --keep-vars` redeployed the corrected revision as Worker version `5678c7c2-ef3b-4341-8024-c01ea4be9be7` after rebuilding from `73f545c29fd7064ca64087d0a5449bc1cd9178e4`. |
-| Exact deployed SHA | PASS | `GET /_version` at `2026-12-14T13:40:20Z` returned HTTP 200 and commit `04dfed2224e114d37edec33c6ee9d9c31c12c122`. |
+| Exact deployed SHA | PASS | `GET /_version` at `2026-12-14T14:18:17Z` returned HTTP 200 and commit `f29c27c3b6ae56dd86847b5f5ba705d8f384164e`. |
 | Staging identity | PASS | `GET /api/environment` returned HTTP 200, `status=STAGING`, Neon relational database, provider-managed hosting, live trading disabled. |
 | Runtime readiness | PARTIAL / DEGRADED | `GET /api/health` returned HTTP 503 with Neon database/auth/customer checks true and AI Hub 200; Mongo `network` false and Supabase Auth 402 false. |
 | Public and unauthenticated routes | PASS | `/login` HTTP 200, `/api/auth/me` HTTP 200 with `data=null`, `/api/csrf` HTTP 200, `/api/scanner` HTTP 401, and `/api/admin/square/preview` HTTP 401. |
 | Authenticated acceptance | BLOCKED | No authorized Customer/Admin browser session or live Mongo/Supabase credentials were available. |
 | Production/trading/public posting safety | PASS | Production untouched; Live/Demo trading disabled; external AI calls, background scanner/AI/Square workers and CRON remain disabled; no public post or order occurred. |
+
+## 2026-12-14 — Final Independent Staging Acceptance Recheck
+
+Read-only source/deployment checks were repeated at `2026-12-14T14:40Z`–`14:41Z`.
+
+| Workstream | Status | Exact evidence |
+|---|---|---|
+| Repository/remote | PASS | `cloudflare-staging` and `origin/cloudflare-staging` agree at `f29c27c3b6ae56dd86847b5f5ba705d8f384164e`; worktree is report-only dirty. |
+| Live deployment SHA | PASS | `/_version` at `2026-12-14T14:40:13Z`: HTTP 200, exact commit `f29c27c3b6ae56dd86847b5f5ba705d8f384164e`, `ready=false`, `automation=false`. |
+| Worker version | PASS | Wrangler deployment record: `21b9fe8b-7849-47a2-9e5e-ed224b71e593`, created `2026-12-14T14:17:33Z`. |
+| Staging environment | PASS | `/api/environment` at `14:40:13Z`: HTTP 200, `status=STAGING`, provider-managed hosting, live trading disabled. |
+| Runtime health | FAIL / DEGRADED | `/api/health` at `14:40:14Z`: HTTP 503; Neon database/auth/customer true, Mongo false (`network`), Supabase 402, AI Hub 200, 521 eligible symbols. |
+| Authentication/CSRF | PASS local / LIVE blocked | 34/34 auth/CSRF/session tests passed; live `/api/auth/me` returned `data=null`; authorized Customer/Admin sessions were unavailable. |
+| Customer two-user isolation | BLOCKED | No authorized test accounts or sessions were available; live isolation cannot be claimed. |
+| MongoDB | BLOCKED | Cloudflare health remains `mongo=false`, `network`. Exact Atlas/DNS/TLS/egress/driver root cause is owner-gated. |
+| Supabase | BLOCKED | HTTP 402 remains upstream-owner-gated. Neon-backed auth is independently healthy and Supabase is residual, not the live Neon auth gate. |
+| Scanner | PASS local / LIVE blocked | 58/58 scanner/candle/cooldown tests and 113/113 aggregate local scanner tests passed. No live authenticated scan or recurring cycle was observed; automation remains disabled. |
+| AI Hub | PARTIAL | Shared Preview is reachable and database health is connected; its UI reports 2 enabled/5 configured providers, with Gemini states unavailable and OpenRouter/xAI rejected. Mock provider tests pass 4/4, but real inference/failover is not verified and no paid call was made. |
+| Square/Admin | BLOCKED | `/api/support`, `/api/admin/support`, and `/api/admin/support/reply` returned HTTP 503 `STAGING_SERVICE_UNAVAILABLE` at `14:41Z`; mocked 48/48 Social tests passed. No public publish occurred. |
+| Financial/Demo | PASS local / LIVE blocked | 29/29 Admin Demo fixtures and 123/123 passing trade-performance fixtures (1 PostgreSQL integration skipped) passed. Read-only live exchange evidence is owner-gated; no order or reconciliation write occurred. |
+| Cloudflare build | PASS | `npm run cf:build` compiled Next.js, ran type analysis and completed the OpenNext build; it emitted two existing dynamic-filesystem tracing warnings. |
+| TypeScript/targeted lint | PASS | `npm run typecheck` passed; targeted security/audit lint passed; `git diff --check` passed. |
+| Production safety | PASS | No Production route/database change, credential exposure, migration, order, paid AI call, public Square publish, CRON activation or background scheduling. |
+
+Overall transparent Staging completion: **53%**. This is a live-capability estimate: 7 full local/build/safety workstreams pass, 3 live owner-independent checks pass, while 7 mandatory live authenticated/database/runtime workstreams remain blocked or degraded. It is not Production Ready.
+
+Owner actions ranked:
+1. Provide authorized Staging Admin/Customer A/Customer B browser sessions without transmitting credentials or tokens.
+2. Resolve MongoDB runtime connectivity and separately authorize a supported narrow network path or HTTPS bridge.
+3. Confirm Supabase owner/billing status or authorize removal of the residual health dependency.
+4. Approve separate live Demo signed-read evidence and financial reconciliation approval windows.
+5. Approve live scanner-cycle observation and AI provider inference only within existing free/no-paid limits.
+6. Approve public Square publishing, scheduling activation and Live Trading only outside this acceptance task.
+
+## 2026-12-14 — Emergency User Login and Membership Recovery
+
+| Workstream | Status | Exact evidence |
+|---|---|---|
+| User retrieval | PASS (read-only) | Neon Staging: 15 users, 15 active, 10 email-verified, 2 admins. |
+| User/subscription integrity | PASS (read-only) | 15 subscriptions, 0 missing subscription users, 0 orphan subscriptions, 0 invalid plan links. |
+| Membership status | PASS (read-only) | Computed statuses: 2 PREMIUM_ACTIVE, 3 FREE_TRIAL, 10 TRIAL_EXPIRED; stored status mismatch: 10 stale rows. |
+| Login flow | UNVERIFIED live | Source uses Neon `public.users`/`bcryptjs`/`public.auth_sessions`; live authorized credentials unavailable. |
+| Legacy verification | BLOCKED | 5 users are not email-verified; no password hashes or credentials were inspected and no verification state was changed. |
+| Read-only membership GET | PASS | Subscription GET now forces `reconcile:false`; live read-only mode returned 401 unauthenticated and no mutation. |
+| Subscription history | UNVERIFIED live | Live unauthenticated result 401; authorized customer session unavailable. |
+| Admin user/subscription routes | PASS route recovery | Live unauthenticated `/api/admin/users` and `/api/admin/subscriptions` returned 401, not generic 503. |
+| Cross-user isolation | UNVERIFIED live | Existing 42/42 session/routing regressions pass; no authorized two-user browser acceptance was available. |
+| Cloudflare build | PASS | OpenNext build completed from `f25654c`; 2 existing dynamic-filesystem warnings only. |
+| Deployment | PASS | Live `/_version` at `2026-12-14T15:12:50Z`: `f25654cdd9e77205ea88ba4886836e4023996631`. |
+| Worker version | PASS | Cloudflare Worker version `febb79b9-11d5-4945-8a81-9ddc0cf538fb`. |
+| Runtime health | FAIL / DEGRADED | HTTP 503: Neon DB/auth/customer true, Mongo network false, Supabase 402, AI Hub 200. |
+
+Root causes fixed:
+- Cloudflare Staging omitted `/api/admin/users` and `/api/admin/subscriptions` from its allowlist, causing Admin customer-list routes to be swallowed by generic 503 behavior.
+- The subscription entitlement GET reconciled stored status by default instead of remaining read-only.
+
+Owner actions:
+- Provide authorized Staging Customer A/B and Admin sessions for live login, session persistence, isolation and membership acceptance.
+- Decide whether the 5 unverified existing accounts should retain their current verification state or require a separately authorized recovery workflow.
+- Resolve Atlas and Supabase external dependencies if full Staging readiness is required.
+
+No user, password, subscription, plan or license-code record was changed.
