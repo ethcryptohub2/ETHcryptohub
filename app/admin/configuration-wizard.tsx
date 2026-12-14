@@ -441,7 +441,8 @@ export function AdminConfigurationWizard() {
                     </p>
                     <p>
                       <strong>Gmail Secrets:</strong> <code>GMAIL_USER</code> and{' '}
-                      <code>GMAIL_APP_PASSWORD</code>
+                      <code>GMAIL_APP_PASSWORD</code> (SMTP port:{' '}
+                      <code>{status?.emailDelivery.smtpPort ?? '587'}</code>)
                       <br />
                       <strong>Optional Resend Secrets:</strong> <code>RESEND_API_KEY</code> and{' '}
                       <code>MAIL_FROM</code>

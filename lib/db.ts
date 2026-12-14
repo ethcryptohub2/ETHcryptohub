@@ -244,6 +244,16 @@ function config(): PoolConfig {
 export function pool(): Pool {
   assertDatabaseAccessEnabled();
   assertDatabaseTargetIsolation(process.env);
+  if (isCloudflareRequestRuntime()) {
+    const connectionString = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
+    if (!connectionString || !/\.neon\.tech$/i.test(new URL(connectionString).hostname)) {
+      throw new Error('Verified Staging Neon connection required.');
+    }
+    return new NeonPool({
+      connectionString,
+      max: 1,
+    }) as unknown as Pool;
+  }
   if (!globalForPg.ethcryptohubPool) {
     const connectionString = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
     let created: Pool | NeonPool;
@@ -373,6 +383,14 @@ async function queryFromPool<Row extends QueryResultRow>(
     throw error;
   } finally {
     client.release(discard);
+    if (
+      isCloudflareRequestRuntime() &&
+      active !== (globalForPg.ethcryptohubPool as Pool | undefined) &&
+      active !== (globalForPg.ethcryptohubAuthPool as Pool | undefined) &&
+      typeof active.end === 'function'
+    ) {
+      await active.end().catch(() => undefined);
+    }
   }
 }
 
@@ -397,6 +415,14 @@ async function withClientFromPool<T>(
     throw error;
   } finally {
     client.release(discard);
+    if (
+      isCloudflareRequestRuntime() &&
+      active !== (globalForPg.ethcryptohubPool as Pool | undefined) &&
+      active !== (globalForPg.ethcryptohubAuthPool as Pool | undefined) &&
+      typeof active.end === 'function'
+    ) {
+      await active.end().catch(() => undefined);
+    }
   }
 }
 

@@ -39,6 +39,7 @@ export interface ConfigurationWizardStatus {
     provider: 'GMAIL' | 'RESEND' | 'NONE';
     gmailConfigured: boolean;
     gmailPartial: boolean;
+    smtpPort: string;
     resendConfigured: boolean;
     resendPartial: boolean;
     detail: string;
@@ -120,6 +121,8 @@ export async function inspectConfigurationWizardStatus(): Promise<ConfigurationW
   const gmailPass = Boolean(process.env.GMAIL_APP_PASSWORD?.replace(/\s/g, ''));
   const gmailConfigured = gmailUser && gmailPass;
   const gmailPartial = (gmailUser || gmailPass) && !gmailConfigured;
+  const smtpPort = process.env.GMAIL_SMTP_PORT?.trim() || '587';
+  const smtpPortValid = smtpPort === '465' || smtpPort === '587';
 
   const resendKey = Boolean(process.env.RESEND_API_KEY?.trim());
   const mailFrom = Boolean(process.env.MAIL_FROM?.trim());
@@ -130,10 +133,14 @@ export async function inspectConfigurationWizardStatus(): Promise<ConfigurationW
   let emailProvider: 'GMAIL' | 'RESEND' | 'NONE' = 'NONE';
   let emailDetail =
     'Email delivery is not configured (optional on Staging). Add GMAIL_USER + GMAIL_APP_PASSWORD or RESEND_API_KEY + MAIL_FROM if email notifications are required.';
-  if (gmailConfigured) {
+  if (gmailConfigured && !smtpPortValid) {
+    emailStatus = 'VERIFICATION_REQUIRED';
+    emailProvider = 'GMAIL';
+    emailDetail = `Invalid GMAIL_SMTP_PORT (${smtpPort}). Must be 465 (SSL) or 587 (STARTTLS).`;
+  } else if (gmailConfigured) {
     emailStatus = 'CONFIGURED';
     emailProvider = 'GMAIL';
-    emailDetail = 'Gmail SMTP delivery is configured (GMAIL_USER and GMAIL_APP_PASSWORD bound).';
+    emailDetail = `Gmail SMTP delivery is configured (GMAIL_USER and GMAIL_APP_PASSWORD bound, SMTP port ${smtpPort}).`;
   } else if (resendConfigured) {
     emailStatus = 'CONFIGURED';
     emailProvider = 'RESEND';
@@ -182,6 +189,7 @@ export async function inspectConfigurationWizardStatus(): Promise<ConfigurationW
       provider: emailProvider,
       gmailConfigured,
       gmailPartial,
+      smtpPort,
       resendConfigured,
       resendPartial,
       detail: emailDetail,
