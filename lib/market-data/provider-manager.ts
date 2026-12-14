@@ -66,6 +66,23 @@ export function validateCandleSeriesFreshness(
   if (candles.length === 0) return { valid: false, reason: 'Empty candle series' };
   const intervalMs = timeframeToMs(timeframe);
   const latest = candles.at(-1)!;
+  if (!Number.isFinite(latest.closeTime)) {
+    return { valid: false, reason: 'Candle series has an invalid latest close time' };
+  }
+  if (candles.some(candle =>
+    !Number.isFinite(candle.openTime) ||
+    !Number.isFinite(candle.closeTime) ||
+    candle.openTime < 0 ||
+    candle.closeTime < candle.openTime
+  )) {
+    return { valid: false, reason: 'Candle series has invalid timestamps' };
+  }
+  if (candles.some(candle => candle.openTime > now || candle.closeTime > now)) {
+    return { valid: false, reason: 'Candle series contains future timestamps' };
+  }
+  if (!Number.isFinite(latest.closeTime)) {
+    return { valid: false, reason: 'Candle series has an invalid latest close time' };
+  }
   const lagMs = Math.max(0, now - latest.closeTime);
   if (lagMs > intervalMs * 3 + 120_000) {
     return { valid: false, reason: `Stale candle series (lag ${Math.round(lagMs / 1000)}s)` };

@@ -229,6 +229,20 @@ export class RollingCandleCache {
     const hasGaps = detectCandleGaps(entry.candles, intervalMs);
     const latestCandle = entry.candles.at(-1)!;
     const candleLagMs = Math.max(0, now - latestCandle.closeTime);
+    const invalidTimestamps =
+      !Number.isFinite(entry.lastUpdatedAt) ||
+      entry.lastUpdatedAt < 0 ||
+      entry.lastUpdatedAt > now ||
+      (entry.lastWsUpdateAt !== null &&
+        (!Number.isFinite(entry.lastWsUpdateAt) || entry.lastWsUpdateAt < 0 || entry.lastWsUpdateAt > now)) ||
+      entry.candles.some(candle =>
+        !Number.isFinite(candle.openTime) ||
+        !Number.isFinite(candle.closeTime) ||
+        candle.openTime < 0 ||
+        candle.closeTime < candle.openTime ||
+        candle.openTime > now ||
+        candle.closeTime > now
+      );
 
     if (entry.candles.length < minimumWarmup) {
       return {
@@ -242,7 +256,7 @@ export class RollingCandleCache {
     }
 
     // Stale if gaps exist or latest closed candle is older than 2x interval + 90s
-    if (hasGaps || candleLagMs > intervalMs * 2 + 90_000) {
+    if (hasGaps || invalidTimestamps || candleLagMs > intervalMs * 2 + 90_000) {
       return {
         status: 'STALE',
         candles: entry.candles,

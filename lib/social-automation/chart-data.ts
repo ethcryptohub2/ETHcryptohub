@@ -1,6 +1,15 @@
 import type { Candle } from './charts/chart-generator';
 import { binanceRateLimiter, fetchBinanceRest } from '../binance-rate-limit';
 
+export type SignalCandleProvider = 'BINANCE' | 'BYBIT';
+export type SourcedCandleSeries = Candle[] & { provider?: SignalCandleProvider };
+
+function tagCandles(candles: Candle[], provider: SignalCandleProvider): SourcedCandleSeries {
+  const sourced = candles as SourcedCandleSeries;
+  sourced.provider = provider;
+  return sourced;
+}
+
 function parseBinanceKlines(payload: unknown, atTime: number): Candle[] {
   if (!Array.isArray(payload)) throw new Error('Binance returned invalid candle data.');
   return payload
@@ -125,10 +134,10 @@ export async function fetchSignalCandles(
   limit: number,
   atTime: number,
   request: typeof fetch = globalThis.fetch,
-): Promise<Candle[]> {
+): Promise<SourcedCandleSeries> {
   const candleCount = Math.min(300, Math.max(20, limit));
   const cacheKey = `square-chart:${symbol}:${interval}:${candleCount}:${atTime}`;
-  const cached = binanceRateLimiter.getCached<Candle[]>(cacheKey);
+  const cached = binanceRateLimiter.getCached<SourcedCandleSeries>(cacheKey);
   if (cached) return cached;
   return binanceRateLimiter.dedupe(cacheKey, async () => {
     const errors: string[] = [];
@@ -136,8 +145,9 @@ export async function fetchSignalCandles(
     try {
       const candles = await fetchBinanceHostCandles('https://fapi.binance.com', symbol, interval, candleCount, atTime, request);
       if (candles.length >= 2) {
-        binanceRateLimiter.setCached(cacheKey, candles, 60_000);
-        return candles;
+        const sourced = tagCandles(candles, 'BINANCE');
+        binanceRateLimiter.setCached(cacheKey, sourced, 60_000);
+        return sourced;
       }
       errors.push('Binance returned insufficient candles.');
     } catch (err) {
@@ -145,21 +155,11 @@ export async function fetchSignalCandles(
     }
 
     try {
-      const demoCandles = await fetchBinanceHostCandles('https://demo-fapi.binance.com', symbol, interval, candleCount, atTime, request);
-      if (demoCandles.length >= 2) {
-        binanceRateLimiter.setCached(cacheKey, demoCandles, 60_000);
-        return demoCandles;
-      }
-      errors.push('Binance Demo returned insufficient candles.');
-    } catch (err) {
-      errors.push(err instanceof Error ? err.message : 'Binance Demo fetch failed');
-    }
-
-    try {
       const bybitCandles = await fetchBybitLinearCandles(symbol, interval, candleCount, atTime, request);
       if (bybitCandles.length >= 2) {
-        binanceRateLimiter.setCached(cacheKey, bybitCandles, 60_000);
-        return bybitCandles;
+        const sourced = tagCandles(bybitCandles, 'BYBIT');
+        binanceRateLimiter.setCached(cacheKey, sourced, 60_000);
+        return sourced;
       }
       errors.push('Bybit returned insufficient candles.');
     } catch (err) {

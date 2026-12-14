@@ -69,3 +69,63 @@ Live deployment evidence:
 - `/api/subscription`: 403 for live activation without read-only mode
 - `/api/trading/execute`: 503
 - Live health: Neon/auth/customer true, Mongo network false, Supabase 402, AI Hub 200
+
+## 2026-12-14 — Final Live Staging Acceptance Recheck
+
+All probes below targeted only `https://smartexit-cloudflare-staging.ethcryptohub2.workers.dev`; each request had an 8-second maximum timeout. Recheck window: `2026-12-14T11:51:21Z`–`2026-12-14T11:51:46Z`.
+
+| Workstream | Status | Current evidence |
+|---|---|---|
+| Staging identity and readiness | PASS / DEGRADED | `/api/environment` returned HTTP 200 with `status=STAGING`, `hosting=Staging`, `region=provider-managed`, and `liveTradingEnabled=false`. `/api/health` returned HTTP 503; body reported Neon database/auth/customer checks true, Mongo false (`network`), Supabase Auth 402, AI Hub 200, 521 eligible symbols, `ready=false`, `automation=false`. |
+| Exact deployed SHA | FAIL against previously reported expected SHA; code content unchanged | `/_version` returned HTTP 200 at `2026-12-14T11:51:21Z`: `commit=4bf7bcd010d7fed1bd45e858ffa3eef6ec8461c5`, `ready=false`, `automation=false`. Git comparison confirms `4bf7bcd` adds only this progress document on top of `9f49df1d`; the deployed application-code delta from `9f49df1d` is empty. The live SHA is not the previously expected `9f49df1d2faec811a15c534abc4d5dbf7dd9e733`, so exact-SHA acceptance is not a PASS. |
+| Login and unauthenticated route behavior | PASS (public/unauthenticated checks only) | `/login` HTTP 200; `/api/csrf` HTTP 200; `/api/auth/me` HTTP 200 with `data=null`; `/dashboard` HTTP 307 without a session; `/api/scanner`, `/api/signals/dashboard`, `/api/subscription?mode=read-only`, and `/api/subscription/history` each HTTP 401 without a session. No authenticated customer/admin acceptance was performed. |
+| Subscription, session isolation, CSRF, admin-only permissions | BLOCKED | No authorized customer/admin browser session was available to this probe. Read-only subscription state, history, active/expired UI, two-user isolation, CSRF enforcement, and admin permissions cannot be established from unauthenticated responses. Existing local regression evidence remains 10/10 auth/session tests and 19/19 targeted Worker/health/subscription/scanner tests. |
+| MongoDB | BLOCKED | Current `/api/health` returns `mongo=false`, `checks.mongo=network`; live Atlas connectivity is not established. No credentials were accessed or exposed. |
+| Scanner | BLOCKED for authenticated execution and freshness | Health reports `eligible=521`, but `/api/scanner` and `/api/signals/dashboard` return 401 without a session. No scan was triggered; no fresh coverage or cycle evidence is claimed. Scheduling remains disabled. |
+| AI and Binance | PARTIAL / BLOCKED | Health reports AI Hub HTTP 200, but real provider inference/failover is not verified. No Binance market-data request was made in this acceptance recheck; no freshness claim is made. |
+| Square, Admin Inbox, notifications | BLOCKED / unavailable | Unauthenticated GET probes to `/api/square/preview`, `/api/square/history`, `/api/admin/inbox`, and `/api/admin/notifications` returned HTTP 503 with `STAGING_SERVICE_UNAVAILABLE` and `ready=false`. These responses do not establish authenticated route behavior or publishing. No content was published. |
+| Trading and Production safety | PASS | `/api/environment` reports Staging and live trading disabled; `/_version` reports automation disabled; `/api/trading/execute` returned HTTP 503. No Production endpoint, database mutation, order, paid call, schedule activation, or public post was used. Production readiness remains NO. |
+
+Exact live response details:
+- `2026-12-14T11:51:21.933Z` — `GET /_version`: HTTP 200, `{"commit":"4bf7bcd010d7fed1bd45e858ffa3eef6ec8461c5","ready":false,"automation":false}`.
+- `2026-12-14T11:51:22.554Z` — `GET /api/environment`: HTTP 200; `ok=true`, `status=STAGING`, `projectRef=neon`, `relationalDatabase=neon`, `region=provider-managed`, `hosting=Staging`, `liveTradingEnabled=false`.
+- `2026-12-14T11:51:27.726Z` — `GET /api/health`: HTTP 503; body reported `database=true`, `authDatabase=true`, `customerDatabase=true`, `mongo=false`, `supabaseAuth=false`, `aiHub=true`, `checks.eligible=521`, `checks.supabaseAuth=402`, `checks.aiHub=200`, `checks.mongo=network`, `ready=false`, `automation=false`.
+- `2026-12-14T11:51:45Z` — repeat health response and the four Square/Admin probes: HTTP 503, `STAGING_SERVICE_UNAVAILABLE`, `ready=false`.
+
+Owner actions required to finish acceptance:
+1. Provide or establish authorized Staging Admin and Customer test sessions/accounts; no credentials should be sent in chat.
+2. Resolve Atlas access/egress for this Cloudflare Staging Worker using a narrowly scoped supported network path; do not make Atlas public.
+3. Investigate the Supabase Auth 402 only if its residual health dependency is still required; Neon-backed login currently works unauthenticated at the endpoint level.
+4. After readiness is restored, repeat authenticated subscription, scanner, AI failover, Square, Inbox, notification, and mobile acceptance. Keep scheduling, publishing, and trading disabled until separately approved.
+
+## 2026-12-14 — Local Regression and Binance Cooldown Bypass Fix
+
+Source checkout: `cloudflare-staging` at `4bf7bcd010d7fed1bd45e858ffa3eef6ec8461c5`. These are uncommitted local changes only; no push or deployment was performed.
+
+| Workstream | Status | Evidence |
+|---|---|---|
+| Binance cooldown handling in Square chart data | PASS (local regression) | Removed the direct `demo-fapi.binance.com` fallback, which bypassed the shared Binance limiter. A mocked HTTP 418 test confirms the only subsequent request is to Bybit and the Binance circuit remains OPEN. No external market-data request was made. |
+| Social automation tests | PASS | `npm run test:social-automation`: 48/48 passed, including the new cooldown/fallback regression. |
+| TypeScript and targeted lint | PASS | `npm run typecheck` passed; `npx eslint lib/social-automation/chart-data.ts tests/social-automation-acceptance.test.mjs` passed. |
+| Live deployment and authenticated acceptance | BLOCKED / NOT VERIFIED | No deployment or authenticated Staging session was available in this work. Live SHA and authenticated subscription, Mongo, scanner, AI inference, Square, Admin Inbox, and two-user isolation evidence remain as recorded above; this local change is not live. |
+| Safety | PASS | No Production access, database mutation, public post, schedule activation, paid call, or trading/order action. |
+
+## 2026-12-14 — Database Recovery Result
+
+| Workstream | Status | Evidence |
+|---|---|---|
+| Neon Staging identity | PASS | Verified project `dawn-frog-59617939`, branch `br-odd-bread-bi04vdnn`, database `smartexit_clean_staging`, with an active compute. No schema or data mutation was performed. |
+| Neon runtime health | PASS | Live `/api/health` at `2026-12-14T12:44:28.322Z` reported `database=true`, `authDatabase=true`, and `customerDatabase=true`. |
+| MongoDB Staging runtime | BLOCKED | Live `/api/health` reports `mongo=false` and `checks.mongo=network`. Sanitized evidence does not distinguish Atlas access rules from Cloudflare DNS/TLS/egress/runtime compatibility. No credential was exposed or changed. |
+| Supabase residual dependency | BLOCKED / NON-NEON GATE | Live health reports `supabaseAuth=false` and `checks.supabaseAuth=402`. The upstream billing/quota root cause was not established. Neon-backed customer routes and session implementation do not require this result to be a pass, but the residual health dependency remains degraded. |
+| Database data mutation and security | PASS | Read-only investigation only; no migration, customer-record change, broad role grant, Production database access, or credential rotation occurred. |
+
+## 2026-12-14 — Integrated Scanner and Square Safety Fixes
+
+| Workstream | Status | Evidence |
+|---|---|---|
+| Scanner coverage and cooldown | PASS (local integration) | Integrated bounded per-provider cooldown handling, ASCII instrument eligibility for the Cloudflare shadow scanner, and malformed/future candle rejection. `node --import tsx --test` passed 41/41 scanner/candle/market-data tests. |
+| Social and Square charts | PASS (local integration) | `npm run test:social-automation` passed 48/48. Square chart data now reports `BINANCE` or `BYBIT` provider identity; direct Binance Demo fallback remains removed, so it cannot bypass the shared cooldown. |
+| Scanner/market cache regression | PASS | Rolling candle cache rejects invalid timestamps, future candles, stale data and gaps. `git diff --check`, TypeScript, and targeted ESLint passed. |
+| Live deployment | BLOCKED / NOT VERIFIED | Integrated fixes are uncommitted local changes only. Live Staging SHA remains `4bf7bcd010d7fed1bd45e858ffa3eef6ec8461c5`; no deployment, public Square post, scanner activation or paid call occurred. |
+| Authenticated acceptance | BLOCKED | Customer/Admin sessions and Mongo/Supabase owner-gated runtime resolution remain unavailable. |

@@ -10,7 +10,7 @@ const sliceSize = 2;
 export function planCoverageSlice(symbols, cursor = 0) {
   if (!Array.isArray(symbols) || symbols.length > maxUniverseSize ||
       new Set(symbols).size !== symbols.length ||
-      symbols.some(s => typeof s !== 'string' || !/^[\p{L}\p{N}]{1,26}USDT$/u.test(s)) ||
+      symbols.some(s => typeof s !== 'string' || !/^[A-Z0-9]{1,26}USDT$/.test(s)) ||
       !Number.isSafeInteger(cursor) || cursor < 0 || cursor > symbols.length) {
     throw Error('Invalid coverage schedule');
   }
@@ -22,14 +22,28 @@ export function planCoverageSlice(symbols, cursor = 0) {
   };
 }
 
-export function limitedFetch(transport) {
+export function limitedFetch(transport, now = Date.now) {
   let remaining = 18;
-  const blocked = new Set();
+  const cooldowns = new Map();
   const request = async (url, init) => {
     const { origin } = new URL(url);
-    if (!origins.has(origin) || blocked.has(origin) || remaining-- <= 0) throw Error('Provider unavailable');
+    const requestStartedAt = now();
+    if (!origins.has(origin) || remaining <= 0) throw Error('Provider unavailable');
+    const cooldownUntil = cooldowns.get(origin) ?? 0;
+    if (requestStartedAt < cooldownUntil) throw Error('Provider unavailable');
+    if (cooldownUntil) cooldowns.delete(origin);
+    remaining--;
     const response = await transport(url, { signal: init?.signal, redirect: 'error', method: 'GET' });
-    if ([418, 429].includes(response.status)) blocked.add(origin);
+    if ([418, 429].includes(response.status)) {
+      const retryAfter = response.headers.get('retry-after');
+      const seconds = Number(retryAfter);
+      const retryAt = Number.isFinite(seconds) && seconds > 0
+        ? seconds * 1000
+        : Number.isFinite(Date.parse(retryAfter ?? ''))
+          ? Date.parse(retryAfter ?? '') - now()
+          : response.status === 418 ? 180_000 : 60_000;
+      cooldowns.set(origin, now() + Math.max(15_000, Math.min(15 * 60_000, retryAt)));
+    }
     return response;
   };
   request.beginSlice = () => { remaining = 18; };
@@ -41,7 +55,7 @@ export function createCoverageScanner(transport = fetch) {
   return async function scan(symbols) {
     if (!Array.isArray(symbols) || !symbols.length || symbols.length > 2 ||
         new Set(symbols).size !== symbols.length ||
-        symbols.some(s => typeof s !== 'string' || !/^[\p{L}\p{N}]{1,26}USDT$/u.test(s))) {
+        symbols.some(s => typeof s !== 'string' || !/^[A-Z0-9]{1,26}USDT$/.test(s))) {
       throw Error('Invalid scanner slice');
     }
     request.beginSlice();

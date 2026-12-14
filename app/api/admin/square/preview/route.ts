@@ -97,6 +97,7 @@ export async function GET(request: NextRequest) {
       : rendered;
     let chartDataUrl: string | null = null;
     let chartError: string | null = null;
+    let chartCandleProvider: string | null = null;
     if (item.chart_attachment_enabled) {
       try {
         const eventAt = Date.parse(enrichedPayload.eventTimestamp ?? enrichedPayload.generatedAt);
@@ -108,6 +109,7 @@ export async function GET(request: NextRequest) {
           eventAt,
         );
         if (candles.length < 2) throw new Error('Insufficient historical candles for this signal timestamp.');
+        chartCandleProvider = candles.provider ?? null;
         const image = await generateSignalChart(enrichedPayload, candles, {
           width: item.image_width,
           height: item.image_height,
@@ -133,6 +135,7 @@ export async function GET(request: NextRequest) {
       content,
       chartDataUrl,
       chartError,
+      chartCandleProvider,
       chartWidth: item.image_width,
       chartHeight: item.image_height,
       eligibility: {

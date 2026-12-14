@@ -30,6 +30,22 @@ const CUSTOMER_ROUTES = new Map([
   ['/api/auth/logout', new Set(['POST'])],
   ['/api/csrf', new Set(['GET', 'HEAD'])],
   ['/api/environment', new Set(['GET', 'HEAD'])],
+  ['/api/notifications', new Set(['GET', 'PATCH', 'DELETE'])],
+  ['/api/notifications/preferences', new Set(['GET', 'PUT', 'PATCH'])],
+  ['/api/notifications/seen', new Set(['GET', 'POST'])],
+  ['/api/notifications/stream', new Set(['GET'])],
+  ['/api/notifications/push', new Set(['GET', 'POST', 'DELETE'])],
+  ['/api/admin/notifications', new Set(['GET'])],
+  ['/api/admin/square/health', new Set(['GET'])],
+  ['/api/admin/square/settings', new Set(['GET'])],
+  ['/api/admin/square/queue', new Set(['GET'])],
+  ['/api/admin/square/history', new Set(['GET'])],
+  ['/api/admin/square/preview', new Set(['GET'])],
+  ['/api/admin/square/notifications', new Set(['GET'])],
+  ['/api/admin/square/credentials', new Set(['GET'])],
+  ['/api/admin/square/connection', new Set(['GET'])],
+  ['/api/admin/square/chart-preview', new Set(['GET'])],
+  ['/api/admin/square/export', new Set(['GET'])],
   ['/api/intelligence/market', new Set(['GET', 'HEAD'])],
   ['/api/market-intelligence', new Set(['GET', 'HEAD'])],
   ['/api/news', new Set(['GET', 'HEAD'])],
@@ -64,6 +80,22 @@ const CUSTOMER_DASHBOARD_ROUTES = new Set([
   '/api/scanner',
   '/dashboard',
   '/api/signals/dashboard',
+  '/api/notifications',
+  '/api/notifications/preferences',
+  '/api/notifications/seen',
+  '/api/notifications/stream',
+  '/api/notifications/push',
+  '/api/admin/notifications',
+  '/api/admin/square/health',
+  '/api/admin/square/settings',
+  '/api/admin/square/queue',
+  '/api/admin/square/history',
+  '/api/admin/square/preview',
+  '/api/admin/square/notifications',
+  '/api/admin/square/credentials',
+  '/api/admin/square/connection',
+  '/api/admin/square/chart-preview',
+  '/api/admin/square/export',
 ]);
 const CUSTOMER_ENVIRONMENT_ROUTES = new Set([
   '/api/environment',
@@ -99,7 +131,7 @@ function customerRequest(request) {
     headers.set('x-forwarded-proto', 'https');
   }
   const init = { method: request.method, headers, redirect: 'manual' };
-  if (request.method === 'POST') {
+  if (!['GET', 'HEAD'].includes(request.method)) {
     init.body = request.body;
     init.duplex = 'half';
   }

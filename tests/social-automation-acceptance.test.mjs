@@ -10,6 +10,7 @@ import {
 import { createSignalChartSvg, generateSignalChart } from '../lib/social-automation/charts/chart-generator.ts';
 import { renderSquareTemplate } from '../lib/social-automation/templates.ts';
 import { fetchSignalCandles } from '../lib/social-automation/chart-data.ts';
+import { binanceRateLimiter } from '../lib/binance-rate-limit.ts';
 
 const payload = {
   publicSignalId: 'SE-FIXTURE-NOT-LIVE',
@@ -193,7 +194,38 @@ test('candle fetch is bounded to the source event time and preserves OHLCV', asy
   });
   assert.equal(requested.searchParams.get('endTime'), '20');
   assert.equal(candles.length, 2);
+  assert.equal(candles.provider, 'BINANCE');
   assert.deepEqual(candles[1], { openTime: 10, closeTime: 19, open: 102, high: 106, low: 100, close: 104, volume: 13 });
+});
+
+test('Square chart fallback respects Binance cooldown and uses Bybit market data', async () => {
+  binanceRateLimiter.reset();
+  const requestedHosts = [];
+  const now = Date.now();
+  const bybitCandles = [
+    [String(now - 900_000), '100', '104', '98', '102', '11'],
+    [String(now - 1_800_000), '102', '106', '100', '104', '13'],
+  ];
+
+  try {
+    const candles = await fetchSignalCandles('ETHUSDT', '15m', 80, now, async (url) => {
+      const host = new URL(url).hostname;
+      requestedHosts.push(host);
+      if (host === 'fapi.binance.com') {
+        return new Response('rate limited', { status: 418, headers: { 'Retry-After': '60' } });
+      }
+      if (host === 'api.bybit.com') {
+        return jsonResponse({ retCode: 0, result: { list: bybitCandles } });
+      }
+      throw new Error(`Unexpected market-data host: ${host}`);
+    });
+
+    assert.deepEqual(requestedHosts, ['fapi.binance.com', 'api.bybit.com']);
+    assert.equal(candles.length, 2);
+    assert.equal(binanceRateLimiter.getStatus().state, 'OPEN');
+  } finally {
+    binanceRateLimiter.reset();
+  }
 });
 
 test('entry-ready templates identify setup status rather than claiming an exchange fill', () => {

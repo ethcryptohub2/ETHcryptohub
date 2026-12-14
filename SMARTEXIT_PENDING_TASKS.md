@@ -294,3 +294,17 @@
 2. **Fresh Trading Cycle Activation**: Blocked (`canActivate: false`) until `#1405` is resolved; then submit `START FRESH DEMO CYCLE`.
 3. **Independent AI Hub (`ethcryptohub-8577s-projects` / `smartexit-ai-hub` / `opgeftbicreahetfkpxi`)**: Authenticate Vercel/Supabase under the `ethcryptohub` account to deploy `9f3e63d3` and run the `$0.50`/`$0.50`/`$1.00` Gemini Primary/Secondary/failover tests.
 4. **Gmail App Password Hygiene**: Rotate `GMAIL_APP_PASSWORD` in Google (`ethcryptohub@gmail.com`) and Render Staging if unchanged since `dec88fb1`.
+
+## 2026-12-14 — Integrated Recovery and Build Evidence
+
+- **PASS:** Neon Staging identity and runtime connectivity checks.
+- **PASS:** 48/48 Social Automation tests.
+- **PASS:** 41/41 scanner/candle/market-data tests.
+- **PASS:** TypeScript and targeted ESLint.
+- **PASS:** Cloudflare OpenNext build completed; Windows-only temporary symlink workaround was restored and its SHA-256 remained `F4EC0B2D3ACA225192AF6886F300FA0FE34E1EF3A467F07D51388B9D23B7EF19`.
+- **BLOCKED:** MongoDB runtime connectivity; live `/api/health` reports `mongo=false`, `network`.
+- **BLOCKED:** Supabase residual 402 billing/quota diagnosis and authenticated replacement/retirement approval.
+- **BLOCKED:** Authenticated Customer/Admin E2E, AI live inference/failover, authenticated scanner cycles, and authorized Square publishing.
+- **NOT DEPLOYED:** No Staging deploy or commit/push was performed in this run.
+- **LIVE EVIDENCE:** Staging `/_version` remains `4bf7bcd010d7fed1bd45e858ffa3eef6ec8461c5`; `/api/health` remains 503/degraded.
+- **SAFETY:** Production, Live trading, Demo orders, paid calls and public Square posting remain untouched and disabled.

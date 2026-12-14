@@ -175,6 +175,28 @@ test('Stale candle series validation rejects old or out-of-order candles', () =>
   assert.equal(validateCandleSeriesFreshness(outOfOrder, '15m', now).valid, false);
 });
 
+test('candle freshness validation rejects future timestamps and a non-finite latest close time', () => {
+  const now = 1_795_700_000_000;
+  const candle = {
+    openTime: now - 900_000,
+    open: 100,
+    high: 101,
+    low: 99,
+    close: 100,
+    volume: 10,
+    closeTime: now + 1,
+    isClosed: true,
+  };
+
+  const future = validateCandleSeriesFreshness([candle], '15m', now);
+  assert.equal(future.valid, false);
+  assert.equal(future.reason, 'Candle series contains future timestamps');
+
+  const malformed = validateCandleSeriesFreshness([{ ...candle, closeTime: Number.NaN }], '15m', now);
+  assert.equal(malformed.valid, false);
+  assert.equal(malformed.reason, 'Candle series has an invalid latest close time');
+});
+
 test('Binance Vision ZIP archive extraction, CSV parsing, and duplicate archive skip', async () => {
   resetBinanceVisionArchiveLog();
   sharedCandleCache.clear();

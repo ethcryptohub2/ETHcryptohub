@@ -307,6 +307,87 @@ test('selected panel routes require verified customer readiness and reject write
     );
   }
 });
+
+test('notification routes require customer readiness and preserve authenticated mutation bodies', async () => {
+  const env = { SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability };
+  const requests = [
+    ['/api/notifications', 'GET'],
+    ['/api/notifications/preferences', 'GET'],
+    ['/api/notifications/seen', 'GET'],
+    ['/api/notifications/stream', 'GET'],
+    ['/api/notifications/push', 'GET'],
+    ['/api/notifications', 'PATCH', '{"action":"mark_all_read"}'],
+    ['/api/notifications/preferences', 'PUT', '{"master_enabled":true}'],
+    ['/api/notifications/seen', 'POST', '{"signalId":42}'],
+    ['/api/notifications/push', 'DELETE', '{"disableAll":true}'],
+  ];
+  const { worker, calls } = createWorker(dashboardReady);
+
+  for (const [path, method, body] of requests) {
+    const response = await worker.fetch(request(path, method, {
+      cookie: 'session=fixture',
+      'x-csrf-token': 'csrf-fixture',
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    }, body), env, {});
+    assert.equal(response.status, 200, `${method} ${path}`);
+  }
+
+  assert.equal(calls.forwarded.length, requests.length);
+  for (const index of [5, 6, 7, 8]) {
+    assert.equal(await calls.forwarded[index].request.text(), requests[index][2]);
+    assert.equal(calls.forwarded[index].request.headers.get('x-csrf-token'), 'csrf-fixture');
+  }
+
+  for (const runtime of [
+    { ...dashboardReady, authDatabase: false },
+    { ...dashboardReady, customerDatabase: false },
+  ]) {
+    const blocked = createWorker(runtime);
+    assert.equal(
+      (await blocked.worker.fetch(request('/api/notifications'), env, {})).status,
+      503,
+    );
+    assert.equal(blocked.calls.forwarded.length, 0);
+  }
+});
+
+test('Admin Square and notification reads require customer readiness; write routes stay closed', async () => {
+  const env = { SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability };
+  const readRoutes = [
+    '/api/admin/notifications',
+    '/api/admin/square/health',
+    '/api/admin/square/settings',
+    '/api/admin/square/queue',
+    '/api/admin/square/history',
+    '/api/admin/square/preview?id=42',
+    '/api/admin/square/notifications',
+    '/api/admin/square/credentials',
+    '/api/admin/square/connection',
+    '/api/admin/square/chart-preview?id=42',
+    '/api/admin/square/export',
+  ];
+  const { worker, calls } = createWorker(dashboardReady);
+  for (const path of readRoutes) {
+    assert.equal((await worker.fetch(request(path), env, {})).status, 200, path);
+  }
+  assert.equal(calls.forwarded.length, readRoutes.length);
+
+  for (const [path, method] of [
+    ['/api/admin/notifications', 'PUT'],
+    ['/api/admin/square/settings', 'PUT'],
+    ['/api/admin/square/publish', 'POST'],
+    ['/api/admin/square/schedule', 'POST'],
+    ['/api/admin/square/auto-posting', 'POST'],
+  ]) {
+    assert.equal((await worker.fetch(request(path, method), env, {})).status, 503, `${method} ${path}`);
+  }
+  assert.equal(calls.forwarded.length, readRoutes.length);
+
+  const noCapability = createWorker(dashboardReady);
+  assert.equal((await noCapability.worker.fetch(request(readRoutes[0]), {}, {})).status, 503);
+  assert.equal(noCapability.calls.forwarded.length, 0);
+});
+
 test('environment verification remains independent of Mongo and AI health', async () => {
   const env = {
     SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability

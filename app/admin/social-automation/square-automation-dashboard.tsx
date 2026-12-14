@@ -129,6 +129,7 @@ type PostPreview = {
   content: string;
   chartDataUrl: string | null;
   chartError?: string | null;
+  chartCandleProvider?: string | null;
   chartWidth: number;
   chartHeight: number;
   eligibility?: {
@@ -689,6 +690,7 @@ export function SquareAutomationDashboard() {
         )}
         <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preview.content}</pre>
         {preview.chartError && <p className="muted">Chart preview unavailable: {preview.chartError}</p>}
+        {preview.chartCandleProvider && <p className="muted">Candle provider: {preview.chartCandleProvider}</p>}
         {preview.chartDataUrl && <Image
           src={preview.chartDataUrl}
           alt="Signal chart preview"
