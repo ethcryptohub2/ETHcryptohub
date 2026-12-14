@@ -1,7 +1,8 @@
 import { createHmac } from 'node:crypto';
 import { z } from 'zod';
 import { decryptCredential } from './binance-credentials';
-import { query } from './db';
+import * as db from './db';
+const query = db.authQuery ?? db.query;
 
 export type TradingEnvironment = 'DEMO' | 'LIVE';
 

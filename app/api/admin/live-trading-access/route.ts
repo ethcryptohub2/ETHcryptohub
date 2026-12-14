@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { AuthError, requireAdmin } from '../../../../lib/auth';
-import { pool, query } from '../../../../lib/db';
+import * as db from '../../../../lib/db';
+const pool = db.authPool ?? db.pool;
+const query = db.authQuery ?? db.query;
 import { validCsrf } from '../../../../lib/http';
 
 export const runtime = 'nodejs';

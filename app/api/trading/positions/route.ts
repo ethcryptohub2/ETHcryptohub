@@ -4,7 +4,8 @@ import { AuthError, requireUser } from '../../../../lib/auth';
 import { forwardRequestToBackend, shouldForwardToBackend } from '../../../../lib/backend-proxy';
 import { BinanceFuturesError, createBinanceEnvironmentAdapter } from '../../../../lib/binance-futures';
 import { getTradingSettings } from '../../../../lib/trading-settings';
-import { query } from '../../../../lib/db';
+import * as db from '../../../../lib/db';
+const query = db.authQuery ?? db.query;
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
