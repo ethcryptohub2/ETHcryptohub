@@ -225,11 +225,15 @@ function StandardSignals({
     scannedAt: string;
   } | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
-  const [autoScanEnabled, setAutoScanEnabledState] = useState(() => {
-    if (typeof window === 'undefined') return true;
+  const [autoScanEnabled, setAutoScanEnabledState] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
     const saved = window.localStorage.getItem(SCANNER_AUTOSCAN_STORAGE_KEY);
-    return saved === null ? true : saved === 'true';
-  });
+    if (saved === 'true') {
+      const id = window.setTimeout(() => setAutoScanEnabledState(true), 0);
+      return () => window.clearTimeout(id);
+    }
+  }, []);
   const setAutoScanEnabled = useCallback((next: boolean) => {
     setAutoScanEnabledState(next);
     if (typeof window !== 'undefined') {

@@ -753,7 +753,11 @@ export function SquareAutomationDashboard() {
               color: scheduler?.workerOnline ? '#34d399' : '#f87171',
             }}
           >
-            {scheduler?.workerOnline ? 'WORKER ONLINE' : `WORKER ${scheduler?.workerStatus ?? 'OFFLINE'}`}
+            {scheduler?.workerOnline
+              ? 'WORKER ONLINE'
+              : scheduler?.workerStatus === 'DISABLED_BY_POLICY'
+                ? 'DISABLED BY STAGING POLICY'
+                : 'WORKER OFFLINE'}
           </span>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: 12, marginTop: 12 }}>

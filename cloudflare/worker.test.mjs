@@ -404,7 +404,16 @@ test('health reports core readiness and distinct optional dependency states', as
     BINANCE_FUTURES_LIVE_TRADING_ENABLED: 'false',
   };
   const version = await worker.fetch(request('/_version'), disabledEnv, {});
-  assert.deepEqual(await version.json(), { commit: 'test-commit', ready: false, automation: false });
+  assert.deepEqual(await version.json(), { commit: 'test-commit', ready: true, automation: false });
+
+  const degraded = createWorker({
+    database: true,
+    authDatabase: true,
+    customerDatabase: false,
+    scannerDatabase: true,
+  });
+  const degradedVersion = await degraded.worker.fetch(request('/_version'), disabledEnv, {});
+  assert.deepEqual(await degradedVersion.json(), { commit: 'test-commit', ready: false, automation: false });
 
   const healthResponse = await worker.fetch(request('/api/health'), disabledEnv, {});
   assert.equal(healthResponse.status, 200);

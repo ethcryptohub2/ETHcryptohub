@@ -132,8 +132,18 @@ export async function inspectConfigurationWizardStatus(): Promise<ConfigurationW
   let emailStatus: ConfigItemStatus = 'OPTIONAL';
   let emailProvider: 'GMAIL' | 'RESEND' | 'NONE' = 'NONE';
   let emailDetail =
-    'Email delivery is not configured (optional on Staging). Add GMAIL_USER + GMAIL_APP_PASSWORD or RESEND_API_KEY + MAIL_FROM if email notifications are required.';
-  if (gmailConfigured && !smtpPortValid) {
+    'Email delivery is not configured (optional on Staging). Add RESEND_API_KEY + MAIL_FROM for HTTPS email delivery on Cloudflare Workers.';
+  const isWorkersRuntime =
+    typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
+  if (resendConfigured) {
+    emailStatus = 'CONFIGURED';
+    emailProvider = 'RESEND';
+    emailDetail = 'Resend HTTPS email delivery is configured (RESEND_API_KEY and MAIL_FROM bound).';
+  } else if (gmailConfigured && isWorkersRuntime) {
+    emailStatus = 'VERIFICATION_REQUIRED';
+    emailProvider = 'GMAIL';
+    emailDetail = `Gmail SMTP secrets are bound (port ${smtpPort}), but raw Gmail SMTP sockets are unsupported on Cloudflare Workers (ESOCKET). Configure RESEND_API_KEY and MAIL_FROM for HTTPS email delivery.`;
+  } else if (gmailConfigured && !smtpPortValid) {
     emailStatus = 'VERIFICATION_REQUIRED';
     emailProvider = 'GMAIL';
     emailDetail = `Invalid GMAIL_SMTP_PORT (${smtpPort}). Must be 465 (SSL) or 587 (STARTTLS).`;
@@ -141,15 +151,11 @@ export async function inspectConfigurationWizardStatus(): Promise<ConfigurationW
     emailStatus = 'CONFIGURED';
     emailProvider = 'GMAIL';
     emailDetail = `Gmail SMTP delivery is configured (GMAIL_USER and GMAIL_APP_PASSWORD bound, SMTP port ${smtpPort}).`;
-  } else if (resendConfigured) {
-    emailStatus = 'CONFIGURED';
-    emailProvider = 'RESEND';
-    emailDetail = 'Resend delivery is configured (RESEND_API_KEY and MAIL_FROM bound).';
   } else if (gmailPartial || resendPartial) {
     emailStatus = 'VERIFICATION_REQUIRED';
-    emailDetail = gmailPartial
-      ? 'Partial Gmail configuration detected. Both GMAIL_USER and GMAIL_APP_PASSWORD are required.'
-      : 'Partial Resend configuration detected. Both RESEND_API_KEY and MAIL_FROM are required.';
+    emailDetail = resendPartial
+      ? 'Partial Resend configuration detected. Both RESEND_API_KEY and MAIL_FROM are required.'
+      : 'Partial Gmail configuration detected. Note: raw Gmail SMTP is unsupported on Cloudflare Workers; use RESEND_API_KEY and MAIL_FROM instead.';
   }
 
   const gatewayUrl = Boolean(process.env.AI_GATEWAY_URL?.trim());

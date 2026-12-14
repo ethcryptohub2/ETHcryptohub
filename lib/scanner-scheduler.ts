@@ -470,20 +470,30 @@ async function executeCoordinatedV2Cycle(options: {
     const highRiskSettings = await getHighRiskScalpingSettings().catch(() => null);
     const researchProvider = await loadMarketResearchProvider();
 
-    if (!useFailoverMode && binanceRateLimiter.getStatus().state !== 'OPEN') {
+    const isWorkersRuntime =
+      typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
+    let failoverActive = useFailoverMode;
+    if (!failoverActive && !isWorkersRuntime && binanceRateLimiter.getStatus().state !== 'OPEN') {
       binanceWsKlineEngine.start(enabledSymbols, timeframe);
     }
 
-    let marketSnapshot: FuturesMarketSnapshot;
-    if (!useFailoverMode) {
-      marketSnapshot = await markets.list().catch((err: unknown) => {
-        if (err instanceof BinanceCooldownError) throw err;
-        if (err instanceof BinanceMarketDataError) {
+    let marketSnapshot: FuturesMarketSnapshot | null = null;
+    if (!failoverActive) {
+      try {
+        marketSnapshot = await markets.list();
+      } catch (err: unknown) {
+        if ((err instanceof BinanceCooldownError || err instanceof BinanceMarketDataError) && hasBackupLiveProvider) {
+          failoverActive = true;
+        } else if (err instanceof BinanceCooldownError) {
+          throw err;
+        } else if (err instanceof BinanceMarketDataError) {
           throw new Error('Market data acquisition failed.');
+        } else {
+          throw err;
         }
-        throw err;
-      });
-    } else {
+      }
+    }
+    if (failoverActive || !marketSnapshot) {
       // Backup live provider mode (Hub / Bybit / OKX shadow or CoinAPI): build snapshot without hitting Binance
       marketSnapshot = {
         exchange: 'BINANCE',

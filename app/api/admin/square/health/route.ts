@@ -84,7 +84,7 @@ export async function GET() {
     const minimumIntervalSeconds = Number(setting?.minimum_interval_seconds ?? 1800);
     const lastSeenMs = latestWorker?.last_seen_at ? Date.parse(latestWorker.last_seen_at) : 0;
     const workerOnline = Boolean(
-      latestWorker && latestWorker.status === 'ONLINE' && Number.isFinite(lastSeenMs) && Date.now() - lastSeenMs <= 60_000,
+      process.env.DISABLE_SQUARE_WORKER !== 'true' && latestWorker && latestWorker.status === 'ONLINE' && Number.isFinite(lastSeenMs) && Date.now() - lastSeenMs <= 60_000,
     );
     const lastPubMs = lastPub?.created_at ? Date.parse(lastPub.created_at) : 0;
     const intervalUnlockMs = Number.isFinite(lastPubMs) && lastPubMs > 0 && minimumIntervalSeconds > 0
@@ -103,7 +103,8 @@ export async function GET() {
       workers: workers.rows,
       scheduler: {
         workerOnline,
-        workerStatus: latestWorker?.status ?? 'OFFLINE',
+        workerDisabledByPolicy: process.env.DISABLE_SQUARE_WORKER === 'true',
+        workerStatus: process.env.DISABLE_SQUARE_WORKER === 'true' ? 'DISABLED_BY_POLICY' : workerOnline ? 'ONLINE' : 'OFFLINE',
         lastHeartbeat: latestWorker?.last_seen_at ?? null,
         lastWorkerError: latestWorker?.last_error ?? null,
         minimumIntervalSeconds,

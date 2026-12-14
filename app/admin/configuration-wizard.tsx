@@ -428,33 +428,32 @@ export function AdminConfigurationWizard() {
             {activeTab === 'email' && (
               <div className="wizard-step-list">
                 <div className="wizard-step">
-                  <h3>Gmail Setup (Recommended) or Optional Resend</h3>
+                  <h3>Step 1–3: Configure Resend HTTPS Email Delivery</h3>
                   <p>
-                    Your Gmail address goes into <code>GMAIL_USER</code>, and your 16-character Google App Password goes into <code>GMAIL_APP_PASSWORD</code>. <strong>Do not use your normal Gmail login password.</strong>
+                    Cloudflare Workers cannot open raw Gmail SMTP sockets (<code>GMAIL_USER</code> / <code>GMAIL_APP_PASSWORD</code> fail with <code>ESOCKET</code> on ports 587/465). Use Resend HTTPS delivery on Staging:
                   </p>
                   <div className="wizard-instructions">
                     <p>
-                      <strong>Where to enter them:</strong>
+                      <strong>1. Create a Resend API Key:</strong>
                       <br />
-                      Cloudflare Dashboard → Workers &amp; Pages →{' '}
-                      <code>smartexit-cloudflare-staging</code> → Settings → Variables and Secrets → Add Secret
+                      Resend Dashboard → API Keys → Create API Key → copy the key into <code>RESEND_API_KEY</code>.
                     </p>
                     <p>
-                      <strong>Gmail Secrets:</strong> <code>GMAIL_USER</code> and{' '}
-                      <code>GMAIL_APP_PASSWORD</code> (SMTP port:{' '}
-                      <code>{status?.emailDelivery.smtpPort ?? '587'}</code>)
+                      <strong>2. Verify Your Sender Domain / Address:</strong>
                       <br />
-                      <strong>Resend HTTPS Secrets (Recommended for Cloudflare Workers):</strong>{' '}
-                      <code>RESEND_API_KEY</code> and <code>MAIL_FROM</code>
+                      Resend Dashboard → Domains → Add &amp; Verify your domain (DNS records), then set <code>MAIL_FROM</code> (for example, <code>SmartExit &lt;noreply@yourdomain.com&gt;</code>).
                     </p>
-                    <p className="muted" style={{ marginTop: 6 }}>
-                      Note: Cloudflare Workers may reject raw SMTP sockets (<code>ESOCKET</code> on ports 587/465). Adding <code>RESEND_API_KEY</code> + <code>MAIL_FROM</code> enables HTTPS email delivery.
+                    <p>
+                      <strong>3. Add Secrets in Cloudflare Worker:</strong>
+                      <br />
+                      Cloudflare Dashboard → Workers &amp; Pages →{' '}
+                      <code>smartexit-cloudflare-staging</code> → Settings → Variables and Secrets → Add Secret for <code>RESEND_API_KEY</code> and <code>MAIL_FROM</code>.
                     </p>
                   </div>
                 </div>
 
                 <div className="wizard-step">
-                  <h3>Verify &amp; Send Safe Test Email</h3>
+                  <h3>Step 4: Return Here, Refresh Status &amp; Send Test Email</h3>
                   <p className="muted">
                     {status?.emailDelivery.detail ?? 'Check current email configuration status.'}
                   </p>

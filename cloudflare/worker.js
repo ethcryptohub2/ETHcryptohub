@@ -318,23 +318,34 @@ function customerRequest(request) {
   return new Request(request.url, init);
 }
 
+function isCoreStagingReady(runtime) {
+  return Boolean(
+    runtime &&
+      runtime.database === true &&
+      runtime.authDatabase === true &&
+      runtime.customerDatabase === true &&
+      runtime.scannerDatabase === true,
+  );
+}
+
 const worker = {
   async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
     const headers = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' };
     if (['GET', 'HEAD'].includes(request.method)) {
       if (pathname === '/_version') {
-        return Response.json({ commit, ready: false, automation: isBackgroundAutomationEnabled(env) }, { headers });
+        const runtime = await health(env);
+        return Response.json(
+          { commit, ready: isCoreStagingReady(runtime), automation: isBackgroundAutomationEnabled(env) },
+          { headers },
+        );
       }
       if (pathname.startsWith('/_next/static/') || pathname === '/icon.svg') {
         return env.ASSETS.fetch(request);
       }
       if (pathname === '/api/health') {
         const runtime = await health(env);
-        const ready = runtime.database === true &&
-          runtime.authDatabase === true &&
-          runtime.customerDatabase === true &&
-          runtime.scannerDatabase === true;
+        const ready = isCoreStagingReady(runtime);
         return Response.json(
           {
             ...runtime,
