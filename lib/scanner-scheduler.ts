@@ -453,13 +453,17 @@ async function executeCoordinatedV2Cycle(options: {
   };
 
   try {
-    const useFailoverMode = cb.state === 'OPEN' && hasBackupLiveProvider;
+    let failoverActive = cb.state === 'OPEN' && hasBackupLiveProvider;
 
-    if (!useFailoverMode) {
+    if (!failoverActive) {
       const syncState = await getScannerSyncState();
       const lastAttempt = syncState?.last_attempt_at ? Date.parse(syncState.last_attempt_at) : 0;
       if (!lastAttempt || Date.now() - lastAttempt >= 15 * 60_000) {
         await syncBinanceScannerUniverse(null).catch((err) => {
+          if ((err instanceof BinanceCooldownError || err instanceof BinanceMarketDataError) && hasBackupLiveProvider) {
+            failoverActive = true;
+            return;
+          }
           if (err instanceof BinanceCooldownError) throw err;
         });
       }
@@ -472,7 +476,6 @@ async function executeCoordinatedV2Cycle(options: {
 
     const isWorkersRuntime =
       typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
-    let failoverActive = useFailoverMode;
     if (!failoverActive && !isWorkersRuntime && binanceRateLimiter.getStatus().state !== 'OPEN') {
       binanceWsKlineEngine.start(enabledSymbols, timeframe);
     }
@@ -761,7 +764,7 @@ async function executeCoordinatedV2Cycle(options: {
             signalIds: persisted.createdSignalIds,
             reason: 'V2 Standard AI-Approved Final Signal',
           });
-          if (!useFailoverMode) {
+          if (!failoverActive) {
             await triggerImmediateDemoExecution(persisted.createdSignalIds, 'V2 Standard Auto-Execution');
           }
         }
@@ -827,7 +830,7 @@ async function executeCoordinatedV2Cycle(options: {
               signalIds: hrCreatedIds,
               reason: 'V2 High-Risk AI-Approved Final Signal',
             });
-            if (!useFailoverMode) {
+            if (!failoverActive) {
               await triggerImmediateDemoExecution(hrCreatedIds, 'V2 High-Risk Auto-Execution');
             }
           }
@@ -840,7 +843,7 @@ async function executeCoordinatedV2Cycle(options: {
           c.status === 'DATA_UNAVAILABLE' && !c.warnings.some((w) => w.includes('Skipped due to Binance cooldown')),
         ).length;
         const evaluatedSymbols = new Set(result.candidates.map((c) => c.symbol));
-        const missingFailoverCount = useFailoverMode
+        const missingFailoverCount = failoverActive
           ? activeBatchSymbols.filter((s) => !evaluatedSymbols.has(s)).length
           : 0;
         const failed = failedFromCandidates + missingFailoverCount;
@@ -855,7 +858,7 @@ async function executeCoordinatedV2Cycle(options: {
           qualifiedCount: qualified + hrCreated,
           newSignals: persisted.created + hrCreated,
           deduplicatedSignals: Math.max(0, qualified - persisted.created),
-          cooldownTripped: !useFailoverMode && binanceRateLimiter.getStatus().state === 'OPEN',
+          cooldownTripped: !failoverActive && binanceRateLimiter.getStatus().state === 'OPEN',
         };
       },
       onProgress: async (progress) => {
@@ -885,7 +888,7 @@ async function executeCoordinatedV2Cycle(options: {
     });
 
     const cbEnd = binanceRateLimiter.getStatus();
-    const globalCooldown = !useFailoverMode && cbEnd.state === 'OPEN';
+    const globalCooldown = !failoverActive && cbEnd.state === 'OPEN';
     const nextScanAt = new Date(Date.now() + FULL_SCAN_INTERVAL_MS).toISOString();
     const finalState: ScannerV2PersistedState = {
       version: 'Hybrid Parallel V2',

@@ -7,16 +7,22 @@ import { binanceRateLimiter } from '../lib/binance-rate-limit';
 test('Scanner components initialize client-only state deterministically for SSR hydration', async () => {
   const scannerSrc = await fs.readFile(new URL('../app/scanner/scanner.tsx', import.meta.url), 'utf8');
   const sectionsSrc = await fs.readFile(new URL('../app/scanner/signal-dashboard-sections.tsx', import.meta.url), 'utf8');
+  const alarmSrc = await fs.readFile(new URL('../app/use-alarm-preferences.ts', import.meta.url), 'utf8');
 
   assert.match(scannerSrc, /useState<RefreshMinutes>\(2\)/);
   assert.match(scannerSrc, /useState\(false\);\s*\r?\n\s*useEffect/);
   assert.doesNotMatch(scannerSrc, /useState<RefreshMinutes>\(\(\) =>/);
   assert.doesNotMatch(sectionsSrc, /useState\(\(\) => Date\.now\(\)\)/);
   assert.match(sectionsSrc, /useState\(0\)/);
+  assert.match(alarmSrc, /useState<UnifiedAlarmPreferences>\(DEFAULT_UNIFIED_PREFERENCES\)/);
+  assert.match(alarmSrc, /useState\(false\)/);
+  assert.doesNotMatch(alarmSrc, /useState<UnifiedAlarmPreferences>\(\(\) => loadStoredAlarmPreferences/);
 });
 
 test('Scanner scheduler propagates runtime failoverActive and guards WebSockets on Cloudflare Workers', async () => {
   const schedulerSrc = await fs.readFile(new URL('../lib/scanner-scheduler.ts', import.meta.url), 'utf8');
+
+  assert.match(schedulerSrc, /syncBinanceScannerUniverse\(null\)\.catch\(\(err\) => \{\s*\r?\n\s*if \(\(err instanceof BinanceCooldownError \|\| err instanceof BinanceMarketDataError\) && hasBackupLiveProvider\) \{\s*\r?\n\s*failoverActive = true;/);
 
   assert.match(schedulerSrc, /navigator\.userAgent === 'Cloudflare-Workers'/);
   assert.match(schedulerSrc, /!failoverActive && !isWorkersRuntime && binanceRateLimiter\.getStatus\(\)\.state !== 'OPEN'/);

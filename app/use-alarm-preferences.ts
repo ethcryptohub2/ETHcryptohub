@@ -154,15 +154,20 @@ function mergeServerPayload(
 }
 
 export function useAlarmPreferences() {
-  const [preferences, setPreferences] = useState<UnifiedAlarmPreferences>(() => loadStoredAlarmPreferences());
-  const [audioUnlocked, setAudioUnlocked] = useState(() => (typeof window !== 'undefined' ? isAudioUnlocked() : false));
+  const [preferences, setPreferences] = useState<UnifiedAlarmPreferences>(DEFAULT_UNIFIED_PREFERENCES);
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [hydrated, setHydrated] = useState(false);
 
-  // Hydrate from server source-of-truth on mount
+  // Hydrate client-only storage/audio state and server source-of-truth after mount
   useEffect(() => {
     let active = true;
+    window.setTimeout(() => {
+      if (!active) return;
+      setPreferences(loadStoredAlarmPreferences());
+      setAudioUnlocked(isAudioUnlocked());
+    }, 0);
     fetch('/api/notifications/preferences', { cache: 'no-store' })
       .then(async (res) => {
         if (!res.ok) return null;
