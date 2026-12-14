@@ -1,4 +1,6 @@
-import { pool, query } from './db';
+import * as db from './db';
+const pool = db.authPool ?? db.pool;
+const query = db.authQuery ?? db.query;
 import { TABLE_PAGE_SIZE } from './pagination';
 import { AuthError, currentUser, type User } from './auth';
 import {

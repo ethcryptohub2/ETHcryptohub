@@ -2087,13 +2087,28 @@ html[data-theme='dark'] .scanner-radar-svg {
     max-width: 100%;
     overflow-x: hidden;
   }
-  .shell, main, header, section, .card, .panel {
+  .shell, main, header, section, .card, .panel,
+  .admin-diagnostics, .admin-diagnostics-heading,
+  .admin-diagnostic-list, .admin-diagnostic-item, .links {
     min-width: 0;
     max-width: 100%;
     box-sizing: border-box;
   }
+  .admin-diagnostic-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .admin-diagnostic-item {
+    width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .admin-diagnostics-heading, .links {
+    flex-wrap: wrap;
+  }
   .grid, .scanner-price-grid, .scanner-target-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   table {
     display: block;

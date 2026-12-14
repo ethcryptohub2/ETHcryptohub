@@ -15,6 +15,7 @@ const CUSTOMER_DYNAMIC_ROUTES = [
   { pattern: /^\/api\/admin\/announcements\/\d{1,20}$/, methods: new Set(['GET', 'PATCH']) },
   { pattern: /^\/api\/admin\/ai-providers\/\d{1,20}\/models$/, methods: new Set(['GET']) },
   { pattern: /^\/api\/admin\/demo\/providers\/[A-Za-z0-9_-]{1,32}\/(?:history|approved-read)$/, methods: new Set(['GET']) },
+  { pattern: /^\/api\/support\/attachments\/\d{1,20}$/, methods: new Set(['GET']) },
 ];
 function isDynamicDashboardRoute(pathname, method) {
   return CUSTOMER_DYNAMIC_ROUTES.some((entry) => entry.pattern.test(pathname) && entry.methods.has(method));
@@ -90,6 +91,11 @@ const CUSTOMER_ROUTES = new Map([
   ['/api/binance', new Set(['GET', 'POST'])],
   ['/api/binance/futures/balance', new Set(['GET'])],
   ['/api/announcements', new Set(['GET'])],
+  ['/api/support', new Set(['GET'])],
+  ['/api/support/messages', new Set(['POST'])],
+  ['/api/support/attachments', new Set(['POST'])],
+  ['/api/admin/support', new Set(['GET', 'PATCH'])],
+  ['/api/admin/support/reply', new Set(['POST'])],
   ['/api/news/unread', new Set(['GET', 'HEAD'])],
   ['/api/news/preferences', new Set(['GET', 'PUT'])],
   ['/api/admin/signals', new Set(['GET'])],
@@ -207,6 +213,11 @@ const CUSTOMER_DASHBOARD_ROUTES = new Set([
   '/api/binance',
   '/api/binance/futures/balance',
   '/api/announcements',
+  '/api/support',
+  '/api/support/messages',
+  '/api/support/attachments',
+  '/api/admin/support',
+  '/api/admin/support/reply',
   '/api/news/unread',
   '/api/news/preferences',
   '/api/admin/signals',

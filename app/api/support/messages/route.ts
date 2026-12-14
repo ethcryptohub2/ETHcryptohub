@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { AuthError, requireUser } from '../../../../lib/auth';
 import { quotaExhaustedReply, tryConsumeCoinAnalysisSlot } from '../../../../lib/support/coin-analysis';
-import { withTransaction, query } from '../../../../lib/db';
+import * as db from '../../../../lib/db';
+const query = db.authQuery ?? db.query;
+const withTransaction = db.withAuthTransaction ?? db.withTransaction;
 import { validCsrf } from '../../../../lib/http';
 import { generateSupportAiReply } from '../../../../lib/support/ai-support';
 import {

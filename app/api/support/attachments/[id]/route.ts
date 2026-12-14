@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AuthError, requireUser } from '../../../../../lib/auth';
-import { query } from '../../../../../lib/db';
+import * as db from '../../../../../lib/db';
+const query = db.authQuery ?? db.query;
 import { ensureSupportSchema } from '../../../../../lib/support/db';
 
 export const runtime = 'nodejs';

@@ -244,6 +244,9 @@ async function inspect(env) {
     }),
     probe('mongo', async () => {
       if (!isStagingMongoUri(env.MONGODB_URI, env.SMARTEXIT_STAGING_MONGODB_HOST)) return false;
+      if (env.SMARTEXIT_DEPLOYMENT_ENV === 'staging' && env.SMARTEXIT_STAGING_ENABLE_MONGO_PROBE !== 'true') {
+        return false;
+      }
       const client = new MongoClient(env.MONGODB_URI, {
         serverMonitoringMode: 'poll', serverSelectionTimeoutMS: 5000, connectTimeoutMS: 4000,
         socketTimeoutMS: 4000, waitQueueTimeoutMS: 4000, maxPoolSize: 1, retryReads: false,

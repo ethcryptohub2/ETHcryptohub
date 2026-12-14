@@ -212,18 +212,24 @@ async function checkAiTaskQueue(): Promise<DiagnosticCheck> {
 async function checkWorker(): Promise<DiagnosticCheck> {
   try {
     const health = await getWorkerHealthStatus();
+    const disabledByPolicy = process.env.DISABLE_EMBEDDED_WORKER === 'true' && process.env.DEMO_ORDER_DISPATCH_ENABLED !== 'true';
     const status: DiagnosticStatus =
       health.status === 'ONLINE' ? 'ok'
       : health.status === 'DEGRADED' ? 'warning'
       : health.status === 'DORMANT' ? 'warning'
+      : disabledByPolicy ? 'warning'
       : 'error';
     return {
       id: 'worker',
       label: 'Demo trading worker',
       status,
-      detail: `${health.status} (${health.source}): ${health.message}`,
+      detail: disabledByPolicy && health.status !== 'ONLINE'
+        ? `DORMANT (DISABLED BY STAGING POLICY): ${health.message}`
+        : `${health.status} (${health.source}): ${health.message}`,
       ...(status !== 'ok' && {
-        recommendation: 'Confirm scripts/demo-trading-worker.mjs is running where Demo automation is expected.',
+        recommendation: disabledByPolicy
+          ? 'Demo order dispatch and background trading workers are intentionally disabled in Cloudflare Staging.'
+          : 'Confirm scripts/demo-trading-worker.mjs is running where Demo automation is expected.',
       }),
     };
   } catch {

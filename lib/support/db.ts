@@ -1,4 +1,5 @@
-import { query } from '../db';
+import * as db from '../db';
+const query = db.authQuery ?? db.query;
 
 export const SUPPORT_ALLOWED_MIME_TYPES = new Set([
   'image/png',
@@ -63,6 +64,12 @@ let schemaPromise: Promise<void> | null = null;
 export async function ensureSupportSchema(): Promise<void> {
   if (!schemaPromise) {
     schemaPromise = (async () => {
+      const existing = await query<{ tbl: string | null }>(
+        `SELECT to_regclass('public.support_settings')::text AS tbl`,
+      );
+      if (existing.rows[0]?.tbl) {
+        return;
+      }
       await query(`
         CREATE TABLE IF NOT EXISTS public.support_settings (
           id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
