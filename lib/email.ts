@@ -133,9 +133,20 @@ export async function sendEmailDirectly(email: string, subject: string, text: st
         'Gmail rejected SMTP authentication. Confirm GMAIL_USER matches the account that created the Google App Password; changing port 465/587 will not fix invalid credentials.',
       );
     }
-    throw new EmailDeliveryError(
-      `Gmail SMTP could not send the verification email${failure?.code ? ` (${failure.code})` : ''}. Check the sender settings and selected SMTP port.`,
-    );
+    const resendApiKey = process.env.RESEND_API_KEY?.trim();
+    const resendFrom = process.env.MAIL_FROM?.trim();
+    if (!resendApiKey || !resendFrom) {
+      const isWorkersRuntime = typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
+      if (isWorkersRuntime && failure?.code === 'ESOCKET') {
+        throw new EmailDeliveryError(
+          `Cloudflare Workers cannot open raw Gmail SMTP sockets (ESOCKET on ports 587/465). Configure RESEND_API_KEY and MAIL_FROM secrets for HTTPS email delivery on Staging.`,
+        );
+      }
+      throw new EmailDeliveryError(
+        `Gmail SMTP could not send the verification email${failure?.code ? ` (${failure.code})` : ''}. Check the sender settings and selected SMTP port.`,
+      );
+    }
+    console.warn(`Gmail SMTP failed (${failure?.code ?? 'error'}); falling back to Resend HTTPS API.`);
   }
 
   const apiKey = process.env.RESEND_API_KEY;

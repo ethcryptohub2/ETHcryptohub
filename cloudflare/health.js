@@ -287,6 +287,13 @@ let inflight = null;
 // Cache only resolved booleans, never sockets or promises owned by another request.
 export async function health(env) {
   if (Date.now() < expires && last) return last;
+  const isWorkersRuntime = typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
+  if (isWorkersRuntime) {
+    const result = await inspect(env);
+    last = result;
+    expires = Date.now() + 60000;
+    return result;
+  }
   if (!inflight) {
     inflight = inspect(env)
       .then((result) => {

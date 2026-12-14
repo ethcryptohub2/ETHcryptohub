@@ -444,8 +444,11 @@ export function AdminConfigurationWizard() {
                       <code>GMAIL_APP_PASSWORD</code> (SMTP port:{' '}
                       <code>{status?.emailDelivery.smtpPort ?? '587'}</code>)
                       <br />
-                      <strong>Optional Resend Secrets:</strong> <code>RESEND_API_KEY</code> and{' '}
-                      <code>MAIL_FROM</code>
+                      <strong>Resend HTTPS Secrets (Recommended for Cloudflare Workers):</strong>{' '}
+                      <code>RESEND_API_KEY</code> and <code>MAIL_FROM</code>
+                    </p>
+                    <p className="muted" style={{ marginTop: 6 }}>
+                      Note: Cloudflare Workers may reject raw SMTP sockets (<code>ESOCKET</code> on ports 587/465). Adding <code>RESEND_API_KEY</code> + <code>MAIL_FROM</code> enables HTTPS email delivery.
                     </p>
                   </div>
                 </div>
