@@ -1,4 +1,5 @@
-import { query } from '../db';
+import * as db from '../db';
+const query = db.authQuery ?? db.query;
 
 const LIVE_SIGNAL_EVENT_TYPES = new Set<string>([
   'ENTRY_READY',

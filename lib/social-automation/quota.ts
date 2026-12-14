@@ -1,4 +1,5 @@
-import { pool } from '../db';
+import * as db from '../db';
+const pool = db.authPool ?? db.pool;
 
 export async function reserveSquareQuota(kind: 'POST' | 'MEDIA', amount = 1, finalOutcome = false): Promise<string | null> {
   if (!Number.isInteger(amount) || amount < 1) throw new Error('Quota reservation amount must be a positive integer.');

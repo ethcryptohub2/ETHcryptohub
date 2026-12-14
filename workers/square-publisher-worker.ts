@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { pool, query } from '../lib/db';
+import * as db from '../lib/db';
+const pool = db.authPool ?? db.pool;
+const query = db.authQuery ?? db.query;
 import { claimNextSquareJob, type ClaimedSquareJob } from '../lib/social-automation/queue-repository';
 import { getStoredSquareCredential } from '../lib/social-automation/credential-store';
 import { renderSquareTemplate } from '../lib/social-automation/templates';

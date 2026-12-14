@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { AuthError, requireAdmin } from '../../../../../lib/auth';
 import { validCsrf } from '../../../../../lib/http';
-import { query } from '../../../../../lib/db';
+import * as db from '../../../../../lib/db';
+const query = db.authQuery ?? db.query;
 import { verifySquareSignalEligibility } from '../../../../../lib/social-automation/signal-eligibility';
 import type { SquareEventType, SquarePublishingMode, SquareSignalPayload } from '../../../../../lib/social-automation/types';
 

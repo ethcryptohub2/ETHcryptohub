@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AuthError, requireAdmin } from '../../../../../lib/auth';
-import { query } from '../../../../../lib/db';
+import * as db from '../../../../../lib/db';
+const query = db.authQuery ?? db.query;
 import { fetchSignalCandles } from '../../../../../lib/social-automation/chart-data';
-import { generateSignalChart } from '../../../../../lib/social-automation/charts/chart-generator';
+import { createSignalChartSvg, generateSignalChart } from '../../../../../lib/social-automation/charts/chart-generator';
 import {
   enrichPayloadWithEligibility,
   verifySquareSignalEligibility,
@@ -110,15 +111,27 @@ export async function GET(request: NextRequest) {
         );
         if (candles.length < 2) throw new Error('Insufficient historical candles for this signal timestamp.');
         chartCandleProvider = candles.provider ?? null;
-        const image = await generateSignalChart(enrichedPayload, candles, {
-          width: item.image_width,
-          height: item.image_height,
-          theme: item.chart_theme,
-          arrows: item.arrows_enabled,
-          watermarkText: item.watermark_text,
-          candleTimeframe: item.chart_timeframe,
-        });
-        chartDataUrl = `data:image/png;base64,${image.toString('base64')}`;
+        try {
+          const image = await generateSignalChart(enrichedPayload, candles, {
+            width: item.image_width,
+            height: item.image_height,
+            theme: item.chart_theme,
+            arrows: item.arrows_enabled,
+            watermarkText: item.watermark_text,
+            candleTimeframe: item.chart_timeframe,
+          });
+          chartDataUrl = `data:image/png;base64,${image.toString('base64')}`;
+        } catch {
+          const svg = createSignalChartSvg(enrichedPayload, candles, {
+            width: item.image_width,
+            height: item.image_height,
+            theme: item.chart_theme,
+            arrows: item.arrows_enabled,
+            watermarkText: item.watermark_text,
+            candleTimeframe: item.chart_timeframe,
+          });
+          chartDataUrl = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+        }
       } catch (chartFailure) {
         console.error('[square/preview chart]', chartFailure);
         chartError = chartFailure instanceof Error

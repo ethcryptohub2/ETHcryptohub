@@ -70,10 +70,14 @@ export function ensureBundledFontsRegistered(): string {
   return fontPath;
 }
 
-function getBundledFontBase64(): string {
+function getBundledFontBase64(): string | null {
   if (!cachedFontBase64) {
-    const fontPath = ensureBundledFontsRegistered();
-    cachedFontBase64 = fs.readFileSync(fontPath).toString('base64');
+    try {
+      const fontPath = ensureBundledFontsRegistered();
+      cachedFontBase64 = fs.readFileSync(fontPath).toString('base64');
+    } catch {
+      return null;
+    }
   }
   return cachedFontBase64;
 }
@@ -197,16 +201,19 @@ export function createSignalChartSvg(
     .filter(Boolean)
     .join(' · ');
 
-  let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-    <defs>
-      <style>
-        @font-face {
+  const fontFaceRule = fontBase64
+    ? `@font-face {
           font-family: 'Geist';
           src: url('data:font/ttf;base64,${fontBase64}') format('truetype');
           font-weight: 100 900;
           font-style: normal;
-        }
-        text { font-family: ${FONT_FAMILY}; }
+        }\n        `
+    : '';
+
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+    <defs>
+      <style>
+        ${fontFaceRule}text { font-family: ${FONT_FAMILY}; }
       </style>
     </defs>
     <rect width="${width}" height="${height}" fill="${background}"/>

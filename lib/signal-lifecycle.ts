@@ -1,4 +1,6 @@
-import { pool, query } from './db';
+import * as db from './db';
+const pool = db.authPool ?? db.pool;
+const query = db.authQuery ?? db.query;
 import { binanceRateLimiter, BinanceCooldownError, fetchBinanceRest } from './binance-rate-limit';
 import { fetchAlternativePublicCandles } from './market-data-hub-client';
 import type { CandleTimeframe } from './candle-cache';

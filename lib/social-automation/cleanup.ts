@@ -1,4 +1,5 @@
-import { pool } from '../db';
+import * as db from '../db';
+const pool = db.authPool ?? db.pool;
 
 export interface CleanupUnpublishedDraftsOptions {
   maxAgeHours?: number;

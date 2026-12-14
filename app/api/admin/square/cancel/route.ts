@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { AuthError, requireAdmin } from '../../../../../lib/auth';
 import { validCsrf } from '../../../../../lib/http';
-import { query } from '../../../../../lib/db';
+import * as db from '../../../../../lib/db';
+const query = db.authQuery ?? db.query;
 
 export async function POST(request: NextRequest) {
   if (!validCsrf(request)) return NextResponse.json({ error: 'Invalid CSRF' }, { status: 403 });

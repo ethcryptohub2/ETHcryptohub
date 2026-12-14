@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AuthError, requireAdmin } from '../../../../../lib/auth';
-import { query } from '../../../../../lib/db';
-import { generateSignalChart } from '../../../../../lib/social-automation/charts/chart-generator';
+import * as db from '../../../../../lib/db';
+const query = db.authQuery ?? db.query;
+import { createSignalChartSvg, generateSignalChart } from '../../../../../lib/social-automation/charts/chart-generator';
 import type { SquareSignalPayload } from '../../../../../lib/social-automation/types';
 
 export const runtime = 'nodejs';
@@ -59,17 +60,26 @@ export async function GET(request: NextRequest) {
         expiresAt: expIso,
         eventTimestamp: nowIso,
       };
-      const image = await generateSignalChart(payload, buildSampleChartCandles(Math.floor(Date.now() / 1000)), {
+      const sampleCandles = buildSampleChartCandles(Math.floor(Date.now() / 1000));
+      const chartOptions = {
         width: 1080,
         height: 1080,
-        theme: 'light',
+        theme: 'light' as const,
         arrows: true,
         watermarkText: 'ETHcryptohub',
         candleTimeframe: '15m',
-      });
-      return new NextResponse(new Uint8Array(image), {
-        headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
-      });
+      };
+      try {
+        const image = await generateSignalChart(payload, sampleCandles, chartOptions);
+        return new NextResponse(new Uint8Array(image), {
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+        });
+      } catch {
+        const svg = createSignalChartSvg(payload, sampleCandles, chartOptions);
+        return new NextResponse(svg, {
+          headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'private, no-store' },
+        });
+      }
     }
     const id = request.nextUrl.searchParams.get('id');
     if (!id || !/^\d+$/.test(id)) return NextResponse.json({ error: 'A valid chart asset ID is required.' }, { status: 400 });

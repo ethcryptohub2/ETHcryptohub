@@ -93,10 +93,14 @@ export function isTrustedDeploymentHost(candidateHost: string, env: Record<strin
     if (/^[a-z0-9-]+$/i.test(sub)) return true;
   }
 
-  // Render Staging wildcard matching (*.onrender.com for trusted staging scope)
+  // Render/Cloudflare Staging wildcard matching
   if ((env.RENDER || env.SMARTEXIT_DEPLOYMENT_ENV === 'staging') && normalizedCandidate.endsWith('.onrender.com')) {
     const sub = normalizedCandidate.slice(0, -'.onrender.com'.length);
     if (/^[a-z0-9-]+$/i.test(sub)) return true;
+  }
+  if (env.SMARTEXIT_DEPLOYMENT_ENV === 'staging' && normalizedCandidate.endsWith('.workers.dev')) {
+    const sub = normalizedCandidate.slice(0, -'.workers.dev'.length);
+    if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(sub)) return true;
   }
 
   // Local/test fixture boundary

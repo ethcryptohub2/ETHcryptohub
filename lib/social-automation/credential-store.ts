@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { query } from '../db';
+import * as db from '../db';
+const query = db.authQuery ?? db.query;
 
 const ALGORITHM = 'aes-256-gcm';
 

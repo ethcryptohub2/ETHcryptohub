@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { AuthError, requireAdmin } from '../../../../../lib/auth';
-import { query } from '../../../../../lib/db';
+import * as db from '../../../../../lib/db';
+const query = db.authQuery ?? db.query;
 
 export async function GET(request: NextRequest) {
   try {

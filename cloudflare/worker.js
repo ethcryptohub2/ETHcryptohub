@@ -9,6 +9,16 @@ const CUSTOMER_RUNTIME_CAPABILITY = 'neon-auth-privileges-verified-v1';
 const CUSTOMER_DATA_CAPABILITY = 'neon-customer-data-verified-v1';
 const CUSTOMER_SIGNAL_DETAIL_ROUTE = /^\/api\/signals\/\d{1,20}$/;
 const CUSTOMER_SIGNAL_DETAIL_METHODS = new Set(['GET', 'PUT']);
+const CUSTOMER_DYNAMIC_ROUTES = [
+  { pattern: /^\/signals\/\d{1,20}$/, methods: new Set(['GET', 'HEAD']) },
+  { pattern: /^\/api\/announcements\/\d{1,20}\/receipt$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/admin\/announcements\/\d{1,20}$/, methods: new Set(['GET', 'PATCH']) },
+  { pattern: /^\/api\/admin\/ai-providers\/\d{1,20}\/models$/, methods: new Set(['GET']) },
+  { pattern: /^\/api\/admin\/demo\/providers\/[A-Za-z0-9_-]{1,32}\/(?:history|approved-read)$/, methods: new Set(['GET']) },
+];
+function isDynamicDashboardRoute(pathname, method) {
+  return CUSTOMER_DYNAMIC_ROUTES.some((entry) => entry.pattern.test(pathname) && entry.methods.has(method));
+}
 const CUSTOMER_ROUTES = new Map([
   ['/login', new Set(['GET', 'HEAD'])],
   ['/dashboard', new Set(['GET', 'HEAD'])],
@@ -25,6 +35,13 @@ const CUSTOMER_ROUTES = new Map([
   ['/settings', new Set(['GET', 'HEAD'])],
   ['/notifications', new Set(['GET', 'HEAD'])],
   ['/intelligence', new Set(['GET', 'HEAD'])],
+  ['/admin/exchanges', new Set(['GET', 'HEAD'])],
+  ['/admin/exchanges/testing', new Set(['GET', 'HEAD'])],
+  ['/scanner/history', new Set(['GET', 'HEAD'])],
+  ['/scanner/performance', new Set(['GET', 'HEAD'])],
+  ['/scanner/successful', new Set(['GET', 'HEAD'])],
+  ['/news', new Set(['GET', 'HEAD'])],
+  ['/binance', new Set(['GET', 'HEAD'])],
   ['/api/settings', new Set(['GET', 'HEAD', 'PATCH'])],
   ['/api/subscription', new Set(['GET', 'HEAD'])],
   ['/api/auth/login', new Set(['POST'])],
@@ -44,19 +61,65 @@ const CUSTOMER_ROUTES = new Map([
   ['/api/signals/performance', new Set(['GET', 'HEAD'])],
   ['/api/trading/executions', new Set(['GET', 'HEAD'])],
   ['/api/trading/positions', new Set(['GET', 'HEAD'])],
-  ['/api/admin/notifications', new Set(['GET'])],
-  ['/api/admin/users', new Set(['GET'])],
-  ['/api/admin/subscriptions', new Set(['GET'])],
+  ['/api/admin/notifications', new Set(['GET', 'PUT'])],
+  ['/api/admin/users', new Set(['GET', 'POST'])],
+  ['/api/admin/subscriptions', new Set(['GET', 'POST'])],
   ['/api/admin/square/health', new Set(['GET'])],
-  ['/api/admin/square/settings', new Set(['GET'])],
+  ['/api/admin/square/settings', new Set(['GET', 'PUT'])],
   ['/api/admin/square/queue', new Set(['GET'])],
   ['/api/admin/square/history', new Set(['GET'])],
   ['/api/admin/square/preview', new Set(['GET'])],
   ['/api/admin/square/notifications', new Set(['GET'])],
-  ['/api/admin/square/credentials', new Set(['GET'])],
+  ['/api/admin/square/credentials', new Set(['GET', 'PUT', 'DELETE'])],
   ['/api/admin/square/connection', new Set(['GET'])],
   ['/api/admin/square/chart-preview', new Set(['GET'])],
   ['/api/admin/square/export', new Set(['GET'])],
+  ['/api/admin/square/approve', new Set(['POST'])],
+  ['/api/admin/square/publish', new Set(['POST'])],
+  ['/api/admin/square/cancel', new Set(['POST'])],
+  ['/api/admin/square/edit', new Set(['POST'])],
+  ['/api/admin/square/retry', new Set(['POST'])],
+  ['/api/admin/square/schedule', new Set(['POST'])],
+  ['/api/admin/square/emergency-stop', new Set(['POST'])],
+  ['/api/trading/settings', new Set(['GET', 'PUT', 'POST'])],
+  ['/api/trading/auto-status', new Set(['GET'])],
+  ['/api/trading/emergency-stop', new Set(['POST'])],
+  ['/api/trading/strategies', new Set(['GET', 'PUT'])],
+  ['/api/exchanges', new Set(['GET', 'PUT'])],
+  ['/api/exchanges/credentials', new Set(['GET', 'POST'])],
+  ['/api/binance', new Set(['GET', 'POST'])],
+  ['/api/binance/futures/balance', new Set(['GET'])],
+  ['/api/announcements', new Set(['GET'])],
+  ['/api/news/unread', new Set(['GET', 'HEAD'])],
+  ['/api/news/preferences', new Set(['GET', 'PUT'])],
+  ['/api/admin/signals', new Set(['GET'])],
+  ['/api/admin/signals/dashboard', new Set(['GET'])],
+  ['/api/admin/worker-health', new Set(['GET'])],
+  ['/api/admin/diagnostics', new Set(['GET'])],
+  ['/api/admin/exchanges', new Set(['GET', 'PUT'])],
+  ['/api/admin/news', new Set(['GET', 'POST'])],
+  ['/api/admin/scanner-management', new Set(['GET', 'POST'])],
+  ['/api/admin/scanner-evaluation', new Set(['GET', 'POST'])],
+  ['/api/admin/scanner-pilot', new Set(['GET', 'POST'])],
+  ['/api/admin/scalping', new Set(['GET', 'PUT'])],
+  ['/api/admin/market-research', new Set(['GET', 'POST'])],
+  ['/api/admin/market-data', new Set(['GET', 'PUT'])],
+  ['/api/admin/alpha-intelligence', new Set(['GET', 'POST'])],
+  ['/api/admin/ai-providers', new Set(['GET', 'POST', 'PATCH'])],
+  ['/api/admin/ai-providers/diagnostics', new Set(['GET'])],
+  ['/api/admin/ai-supervisor', new Set(['GET', 'PATCH'])],
+  ['/api/admin/ai-usage', new Set(['GET'])],
+  ['/api/admin/ai-agents', new Set(['GET', 'POST', 'PATCH'])],
+  ['/api/admin/announcements', new Set(['GET', 'POST'])],
+  ['/api/admin/announcements/recipients', new Set(['GET'])],
+  ['/api/admin/trade-performance/summary', new Set(['GET'])],
+  ['/api/admin/trade-performance/executions', new Set(['GET'])],
+  ['/api/admin/trade-performance/export', new Set(['GET'])],
+  ['/api/admin/trade-performance/lifecycle', new Set(['GET'])],
+  ['/api/admin/trade-performance/fresh-cycle-preview', new Set(['GET'])],
+  ['/api/admin/trade-performance/cycles', new Set(['GET', 'POST'])],
+  ['/api/admin/signal-quality/analytics', new Set(['GET'])],
+  ['/api/admin/signal-quality/settings', new Set(['POST'])],
   ['/api/intelligence/market', new Set(['GET', 'HEAD'])],
   ['/api/market-intelligence', new Set(['GET', 'HEAD'])],
   ['/api/news', new Set(['GET', 'HEAD', 'PATCH'])],
@@ -121,6 +184,59 @@ const CUSTOMER_DASHBOARD_ROUTES = new Set([
   '/api/admin/square/connection',
   '/api/admin/square/chart-preview',
   '/api/admin/square/export',
+  '/api/admin/square/approve',
+  '/api/admin/square/publish',
+  '/api/admin/square/cancel',
+  '/api/admin/square/edit',
+  '/api/admin/square/retry',
+  '/api/admin/square/schedule',
+  '/api/admin/square/emergency-stop',
+  '/admin/exchanges',
+  '/admin/exchanges/testing',
+  '/scanner/history',
+  '/scanner/performance',
+  '/scanner/successful',
+  '/news',
+  '/binance',
+  '/api/trading/settings',
+  '/api/trading/auto-status',
+  '/api/trading/emergency-stop',
+  '/api/trading/strategies',
+  '/api/exchanges',
+  '/api/exchanges/credentials',
+  '/api/binance',
+  '/api/binance/futures/balance',
+  '/api/announcements',
+  '/api/news/unread',
+  '/api/news/preferences',
+  '/api/admin/signals',
+  '/api/admin/signals/dashboard',
+  '/api/admin/worker-health',
+  '/api/admin/diagnostics',
+  '/api/admin/exchanges',
+  '/api/admin/news',
+  '/api/admin/scanner-management',
+  '/api/admin/scanner-evaluation',
+  '/api/admin/scanner-pilot',
+  '/api/admin/scalping',
+  '/api/admin/market-research',
+  '/api/admin/market-data',
+  '/api/admin/alpha-intelligence',
+  '/api/admin/ai-providers',
+  '/api/admin/ai-providers/diagnostics',
+  '/api/admin/ai-supervisor',
+  '/api/admin/ai-usage',
+  '/api/admin/ai-agents',
+  '/api/admin/announcements',
+  '/api/admin/announcements/recipients',
+  '/api/admin/trade-performance/summary',
+  '/api/admin/trade-performance/executions',
+  '/api/admin/trade-performance/export',
+  '/api/admin/trade-performance/lifecycle',
+  '/api/admin/trade-performance/fresh-cycle-preview',
+  '/api/admin/trade-performance/cycles',
+  '/api/admin/signal-quality/analytics',
+  '/api/admin/signal-quality/settings',
 ]);
 const CUSTOMER_ENVIRONMENT_ROUTES = new Set([
   '/api/environment',
@@ -242,10 +358,13 @@ const worker = {
     }
     if (
       CUSTOMER_ROUTES.get(pathname)?.has(request.method) ||
-      (CUSTOMER_SIGNAL_DETAIL_ROUTE.test(pathname) && CUSTOMER_SIGNAL_DETAIL_METHODS.has(request.method))
+      (CUSTOMER_SIGNAL_DETAIL_ROUTE.test(pathname) && CUSTOMER_SIGNAL_DETAIL_METHODS.has(request.method)) ||
+      isDynamicDashboardRoute(pathname, request.method)
     ) {
       const customerDataRoute = CUSTOMER_AUTH_ROUTES.has(pathname) ||
-        CUSTOMER_DASHBOARD_ROUTES.has(pathname) || CUSTOMER_SIGNAL_DETAIL_ROUTE.test(pathname);
+        CUSTOMER_DASHBOARD_ROUTES.has(pathname) ||
+        CUSTOMER_SIGNAL_DETAIL_ROUTE.test(pathname) ||
+        isDynamicDashboardRoute(pathname, request.method);
       if (CUSTOMER_ENVIRONMENT_ROUTES.has(pathname)) {
         if (env.SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY === CUSTOMER_DATA_CAPABILITY) {
           return next.fetch(customerRequest(request), env, ctx);
@@ -274,7 +393,8 @@ const worker = {
         if (CUSTOMER_AUTH_ROUTES.has(pathname)) ready = isCustomerAuthReady(runtime);
         else if (
           CUSTOMER_DASHBOARD_ROUTES.has(pathname) ||
-          CUSTOMER_SIGNAL_DETAIL_ROUTE.test(pathname)
+          CUSTOMER_SIGNAL_DETAIL_ROUTE.test(pathname) ||
+          isDynamicDashboardRoute(pathname, request.method)
         ) ready = isCustomerDashboardReady(runtime);
         else ready = isCustomerRuntimeReady(runtime);
         if (ready) return next.fetch(customerRequest(request), env, ctx);

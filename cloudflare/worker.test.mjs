@@ -509,8 +509,9 @@ test('selected panel routes require verified customer readiness and reject write
       (await unavailable.worker.fetch(request(path), env, {})).status,
       503
     );
+    const disallowedMethod = (path === '/api/admin/users' || path === '/api/admin/subscriptions') ? 'DELETE' : 'POST';
     assert.equal(
-      (await available.worker.fetch(request(path, 'POST'), env, {})).status,
+      (await available.worker.fetch(request(path, disallowedMethod), env, {})).status,
       503
     );
   }
@@ -571,7 +572,7 @@ test('notification routes require customer readiness and preserve authenticated 
   }
 });
 
-test('Admin Square and notification reads require customer readiness; write routes stay closed', async () => {
+test('Admin Square and notification routes require customer and square readiness; auto-posting stays closed', async () => {
   const env = { SMARTEXIT_CF_CUSTOMER_DATA_CAPABILITY: dataCapability };
   const readRoutes = [
     '/api/admin/notifications',
@@ -592,16 +593,26 @@ test('Admin Square and notification reads require customer readiness; write rout
   }
   assert.equal(calls.forwarded.length, readRoutes.length);
 
-  for (const [path, method] of [
+  const openWriteRoutes = [
     ['/api/admin/notifications', 'PUT'],
     ['/api/admin/square/settings', 'PUT'],
     ['/api/admin/square/publish', 'POST'],
     ['/api/admin/square/schedule', 'POST'],
-    ['/api/admin/square/auto-posting', 'POST'],
-  ]) {
-    assert.equal((await worker.fetch(request(path, method), env, {})).status, 503, `${method} ${path}`);
+    ['/api/admin/square/approve', 'POST'],
+    ['/api/admin/square/cancel', 'POST'],
+    ['/api/admin/square/edit', 'POST'],
+    ['/api/admin/square/retry', 'POST'],
+    ['/api/admin/square/emergency-stop', 'POST'],
+    ['/api/admin/square/credentials', 'PUT'],
+    ['/api/admin/square/credentials', 'DELETE'],
+  ];
+  for (const [path, method] of openWriteRoutes) {
+    assert.equal((await worker.fetch(request(path, method), env, {})).status, 200, `${method} ${path}`);
   }
-  assert.equal(calls.forwarded.length, readRoutes.length);
+  assert.equal(calls.forwarded.length, readRoutes.length + openWriteRoutes.length);
+
+  assert.equal((await worker.fetch(request('/api/admin/square/auto-posting', 'POST'), env, {})).status, 503);
+  assert.equal(calls.forwarded.length, readRoutes.length + openWriteRoutes.length);
 
   const noCapability = createWorker(dashboardReady);
   assert.equal((await noCapability.worker.fetch(request(readRoutes[0]), {}, {})).status, 503);

@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { AuthError, requireAdmin } from '../../../../../lib/auth';
 import { validCsrf } from '../../../../../lib/http';
-import { pool } from '../../../../../lib/db';
+import * as db from '../../../../../lib/db';
+const pool = db.authPool ?? db.pool;
 import { encryptSquareCredential, maskSquareCredential } from '../../../../../lib/social-automation/credential-store';
 
 export const runtime = 'nodejs';

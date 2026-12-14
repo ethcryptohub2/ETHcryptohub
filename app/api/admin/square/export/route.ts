@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AuthError, requireAdmin } from '../../../../../lib/auth';
-import { query } from '../../../../../lib/db';
+import * as db from '../../../../../lib/db';
+const query = db.authQuery ?? db.query;
 
 function csvCell(value: unknown): string {
   let text = value === null || value === undefined ? '' : String(value);
