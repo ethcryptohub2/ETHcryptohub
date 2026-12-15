@@ -637,7 +637,7 @@ async function executeCoordinatedV2Cycle(options: {
               const diagnostics: MarketDataProviderDiagnostic[] = [];
               try {
                 const data = hasAlternativeShadowProvider
-                  ? await fetchScannerFailoverCandles(sym, timeframe, 210, (stage) => {
+                  ? await fetchScannerFailoverCandles(sym, timeframe, 250, (stage) => {
                       pendingStages.set(sym, stage);
                       updatePrefetchStage();
                     }, failoverPolicy.totalTimeoutMs, (diagnostic) => diagnostics.push(diagnostic))
