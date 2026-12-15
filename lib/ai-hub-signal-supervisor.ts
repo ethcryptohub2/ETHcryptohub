@@ -130,7 +130,8 @@ export function isAiHubSignalSupervisorRequested(env: NodeJS.ProcessEnv = proces
 
 export function isAiHubPaidUsageAuthorized(env: NodeJS.ProcessEnv = process.env): boolean {
   const budget = Number(env.SMARTEXIT_AI_HUB_DAILY_SPEND_LIMIT_USD);
-  return env.SMARTEXIT_AI_HUB_PAID_CALLS_AUTHORIZED === 'true' &&
+  return env.SMARTEXIT_AI_EXTERNAL_CALLS_ENABLED === 'true' &&
+    env.SMARTEXIT_AI_HUB_PAID_CALLS_AUTHORIZED === 'true' &&
     Number.isFinite(budget) && budget > 0;
 }
 
@@ -153,8 +154,52 @@ export function getAiHubHighRiskSignalId(candidate: HighRiskSupervisorCandidate)
   return `HIGH_RISK:${candidate.signalKey}`;
 }
 
-function waitAdvisory(reason: string): AiHubSignalAdvisory {
-  return { source: 'AI_HUB_GATE', status: 'WAIT', reason, shadow_mode: true };
+export type AiHubSupervisorTelemetrySnapshot = {
+  requested: boolean;
+  authorized: boolean;
+  requestsSent: number;
+  decisionsReceived: number;
+  failures: number;
+  lastRequestId: string | null;
+  lastLatencyMs: number | null;
+  lastProvider: string | null;
+  lastModel: string | null;
+  lastErrorCode: string | null;
+  fallbackStatus: 'OK' | 'AI_UNAVAILABLE' | 'GATE_DISABLED';
+  lastEvaluatedAt: string | null;
+};
+
+const supervisorTelemetry: AiHubSupervisorTelemetrySnapshot = {
+  requested: false,
+  authorized: false,
+  requestsSent: 0,
+  decisionsReceived: 0,
+  failures: 0,
+  lastRequestId: null,
+  lastLatencyMs: null,
+  lastProvider: null,
+  lastModel: null,
+  lastErrorCode: null,
+  fallbackStatus: 'GATE_DISABLED',
+  lastEvaluatedAt: null,
+};
+
+export function getAiHubSupervisorTelemetrySnapshot(): AiHubSupervisorTelemetrySnapshot {
+  return {
+    ...supervisorTelemetry,
+    requested: isAiHubSignalSupervisorRequested(),
+    authorized: isAiHubSupervisorCallAuthorized(),
+  };
+}
+
+function waitAdvisory(reason: string, latencyMs?: number): AiHubSignalAdvisory {
+  return {
+    source: 'AI_HUB_GATE',
+    status: 'WAIT',
+    reason,
+    shadow_mode: true,
+    ...(latencyMs !== undefined ? { latency_ms: latencyMs } : {}),
+  };
 }
 
 function finite(value: number | null | undefined): value is number {
@@ -447,6 +492,8 @@ async function requestPreparedSupervisorAdvisories(
           }
           const requestStartedAt = Date.now();
           lastGatewayRequestAt = requestStartedAt;
+          supervisorTelemetry.requestsSent += 1;
+          supervisorTelemetry.lastEvaluatedAt = new Date(requestStartedAt).toISOString();
           const response = await fetcher(`${endpoint.origin}/api/v1/signals/supervisor`, {
             method: 'POST',
             headers: {
@@ -470,16 +517,27 @@ async function requestPreparedSupervisorAdvisories(
             continue;
           }
           if (!response.ok) {
+            const failLatencyMs = Math.max(0, Date.now() - requestStartedAt);
+            const errCode = `AI_HUB_HTTP_${response.status}`;
+            supervisorTelemetry.failures += 1;
+            supervisorTelemetry.lastErrorCode = errCode;
+            supervisorTelemetry.lastLatencyMs = failLatencyMs;
+            supervisorTelemetry.fallbackStatus = 'AI_UNAVAILABLE';
             console.error(`[ai-hub-signal-supervisor] batch rejected with HTTP ${response.status}.`);
-            for (const id of activeIds) decisions.set(id, waitAdvisory(`AI_HUB_HTTP_${response.status}`));
+            for (const id of activeIds) decisions.set(id, waitAdvisory(errCode, failLatencyMs));
             completed = true;
             continue;
           }
 
           const parsed = responseSchema.safeParse(await response.json().catch(() => null));
           if (!parsed.success) {
+            const failLatencyMs = Math.max(0, Date.now() - requestStartedAt);
+            supervisorTelemetry.failures += 1;
+            supervisorTelemetry.lastErrorCode = 'AI_HUB_RESPONSE_INVALID';
+            supervisorTelemetry.lastLatencyMs = failLatencyMs;
+            supervisorTelemetry.fallbackStatus = 'AI_UNAVAILABLE';
             console.error('[ai-hub-signal-supervisor] response did not match the supervisor contract.');
-            for (const id of activeIds) decisions.set(id, waitAdvisory('AI_HUB_RESPONSE_INVALID'));
+            for (const id of activeIds) decisions.set(id, waitAdvisory('AI_HUB_RESPONSE_INVALID', failLatencyMs));
             completed = true;
             continue;
           }
@@ -498,6 +556,13 @@ async function requestPreparedSupervisorAdvisories(
 
           const latencyMs = Math.max(0, Date.now() - requestStartedAt);
           const hubLatencyMs = parsed.data.latency_ms ?? latencyMs;
+          supervisorTelemetry.decisionsReceived += parsed.data.decisions.length;
+          supervisorTelemetry.lastRequestId = parsed.data.request_id;
+          supervisorTelemetry.lastLatencyMs = hubLatencyMs;
+          supervisorTelemetry.lastProvider = parsed.data.provider ?? null;
+          supervisorTelemetry.lastModel = parsed.data.model ?? null;
+          supervisorTelemetry.lastErrorCode = null;
+          supervisorTelemetry.fallbackStatus = 'OK';
           const inputTokens = parsed.data.input_tokens;
           const outputTokens = parsed.data.output_tokens;
           const totalTokens = parsed.data.total_tokens ??

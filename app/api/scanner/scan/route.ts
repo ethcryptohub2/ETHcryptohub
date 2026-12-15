@@ -3,6 +3,7 @@ import { AuthError } from '../../../../lib/auth';
 import { requirePremiumUser, SubscriptionError } from '../../../../lib/subscriptions';
 import { getScannerConfiguration, SignalScanError } from '../../../../lib/signal-scan';
 import { runHighRiskScalpingScan } from '../../../../lib/high-risk-scalping';
+import { getAiHubSupervisorTelemetrySnapshot } from '../../../../lib/ai-hub-signal-supervisor';
 import { binanceRateLimiter } from '../../../../lib/binance-rate-limit';
 import { ensureBinanceCooldownHydrated } from '../../../../lib/binance-rate-limit-db';
 import { forwardRequestToBackend, shouldForwardToBackend } from '../../../../lib/backend-proxy';
@@ -192,6 +193,7 @@ export async function POST(request: NextRequest) {
       startedAt: v2State.startedAt,
       completedAt: v2State.completedAt,
       durationMs: v2State.durationMs ?? 0,
+      aiHubTelemetry: getAiHubSupervisorTelemetrySnapshot(),
       circuitBreaker: binanceRateLimiter.getStatus(),
       v2State,
     };

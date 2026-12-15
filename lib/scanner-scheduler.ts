@@ -544,7 +544,7 @@ async function executeCoordinatedV2Cycle(options: {
         ]
       : enabledSymbols;
     const maxSymbolsThisCycle = failoverActive
-      ? (!hasAlternativeShadowProvider ? 16 : (isWorkersRuntime ? 32 : orderedSymbols.length))
+      ? (isWorkersRuntime ? 10 : (!hasAlternativeShadowProvider ? 16 : orderedSymbols.length))
       : orderedSymbols.length;
     let failoverUsedCount = 0;
 
