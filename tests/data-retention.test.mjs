@@ -10,7 +10,13 @@ const originalLoad = Module._load;
 function compileModule(relativePath, mocks) {
   Module._load = function loadFixture(request, parent, isMain) {
     for (const [suffix, impl] of Object.entries(mocks)) {
-      if (request === suffix || request.endsWith(suffix)) return impl;
+      if (request === suffix || request.endsWith(suffix)) {
+        if (impl && typeof impl === 'object' && (suffix === './db' || suffix.endsWith('/db'))) {
+          if (typeof impl.query === 'function' && typeof impl.authQuery !== 'function') impl.authQuery = impl.query;
+          if (typeof impl.pool === 'function' && typeof impl.authPool !== 'function') impl.authPool = impl.pool;
+        }
+        return impl;
+      }
     }
     return originalLoad.call(this, request, parent, isMain);
   };
@@ -40,6 +46,9 @@ test('News ingestion skips >24h articles and rejects tombstoned deleted news eve
     async query(sql, values = []) {
       queries.push({ sql, values });
       if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
+      if (sql.includes('INSERT INTO public.app_settings') && sql.includes('RETURNING value_json')) {
+        return { rows: [{ value_json: { ownerId: 'test', leaseUntil: Date.now() + 60_000 } }] };
+      }
       if (sql.includes('FROM public.news_categories')) return { rows: [{ id: 1, category_key: 'market', is_enabled: true }] };
       if (sql.includes('SELECT COUNT(*)::TEXT AS total FROM public.news_articles')) return { rows: [{ total: '0' }] };
       if (sql.includes('FROM public.news_deleted_tombstones')) {
@@ -54,6 +63,7 @@ test('News ingestion skips >24h articles and rejects tombstoned deleted news eve
 
   const newsIngestion = compileModule('../lib/news-ingestion.ts', {
     './db': {
+      query: (sql, values) => mockClient.query(sql, values),
       pool: () => ({ async connect() { return mockClient; } }),
     },
     './news-store': {

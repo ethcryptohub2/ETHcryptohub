@@ -51,6 +51,12 @@ export function classifyScannerUniverseBucket(coin: {
   return 'UNSUPPORTED';
 }
 
+export function isCompleteExchangeInfoReplacement(discovered: number, existingRows: number): boolean {
+  if (!Number.isInteger(discovered) || discovered < 400) return false;
+  if (existingRows >= 200 && discovered < Math.floor(existingRows * 0.9)) return false;
+  return true;
+}
+
 export class ScannerSyncError extends Error {
   constructor(message: string) {
     super(message);
@@ -151,6 +157,9 @@ export async function syncBinanceScannerUniverse(
         WHERE exchange = 'BINANCE' AND quote_asset = 'USDT' AND contract_type = 'PERPETUAL'
         FOR UPDATE`,
     );
+    if (!isCompleteExchangeInfoReplacement(contracts.length, currentResult.rows.length)) {
+      throw new ScannerSyncError('Binance exchange information was incomplete; existing scanner settings were left unchanged.');
+    }
     const currentBySymbol = new Map(currentResult.rows.map((coin) => [coin.symbol, coin]));
     const contractPayload = contracts.map((contract) => ({
       symbol: contract.symbol,

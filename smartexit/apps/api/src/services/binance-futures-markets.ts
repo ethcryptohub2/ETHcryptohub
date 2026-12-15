@@ -144,16 +144,37 @@ export function parseBinanceUsdtPerpetuals(body: unknown): BinanceContractMetada
     }));
 }
 
+export function classifyExchangeInfoFailure(error: unknown, statusCode?: number): string {
+  const status = statusCode ? ` HTTP ${statusCode}` : '';
+  if (error instanceof BinanceMarketDataError) return error.message;
+  const name = error instanceof Error && error.name ? error.name : 'Error';
+  const message = error instanceof Error ? error.message : 'Unknown exchange information failure.';
+  return `Binance exchange information is temporarily unavailable${status} (${name}: ${message.replace(/[\r\n]/g, ' ').slice(0, 160)}).`;
+}
+
 export async function fetchBinanceUsdtPerpetuals(
   request: typeof fetch = globalThis.fetch,
 ): Promise<BinanceContractMetadata[]> {
-  try {
-    const response = await fetchWithBackoff(request, `${BINANCE_FUTURES_BASE_URL}/fapi/v1/exchangeInfo`);
-    return parseBinanceUsdtPerpetuals(await response.json());
-  } catch (error) {
-    if (error instanceof BinanceMarketDataError) throw error;
-    throw new BinanceMarketDataError('Binance exchange information is temporarily unavailable.');
+  let lastError: unknown;
+  let lastStatus: number | undefined;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await fetchWithBackoff(request, `${BINANCE_FUTURES_BASE_URL}/fapi/v1/exchangeInfo`);
+      if (!response.ok) {
+        lastStatus = response.status;
+        throw new BinanceMarketDataError(`Binance exchange information failed with HTTP ${response.status}.`);
+      }
+      return parseBinanceUsdtPerpetuals(await response.json());
+    } catch (error) {
+      lastError = error;
+      const cooldown = error instanceof Error && error.name === 'BinanceCooldownError';
+      if (cooldown || attempt === 2) break;
+      const backoffMs = 200 * (2 ** attempt) + Math.floor(Math.random() * 100);
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+    }
   }
+  if (lastError instanceof BinanceMarketDataError) throw lastError;
+  throw new BinanceMarketDataError(classifyExchangeInfoFailure(lastError, lastStatus));
 }
 
 export interface FuturesMarketSnapshot {

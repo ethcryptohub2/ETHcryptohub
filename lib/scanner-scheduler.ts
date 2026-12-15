@@ -49,6 +49,56 @@ import {
 import { summarizeScannerError } from './scanner-error-summary';
 
 export const FULL_SCAN_INTERVAL_MS = 300_000; // 5 minutes
+
+export function executionSideEffectsForPersistedSignals(
+  executableSignalIds: readonly string[],
+  failoverActive: boolean,
+): { squareSignalIds: string[]; demoSignalIds: string[] } {
+  const squareSignalIds = [...executableSignalIds];
+  return {
+    squareSignalIds,
+    demoSignalIds: failoverActive ? [] : squareSignalIds,
+  };
+}
+
+export function selectScannerCycleSymbols(
+  orderedSymbols: readonly string[],
+  previousCursor: number,
+  options: { failoverActive: boolean; maxSymbolsThisCycle: number },
+): { cycleSymbols: string[]; nextCursor: number } {
+  const length = orderedSymbols.length;
+  const startCursor = length > 0 && Number.isFinite(previousCursor) && previousCursor >= 0
+    ? previousCursor % length
+    : 0;
+  if (!options.failoverActive) {
+    const rotatedSymbols = startCursor > 0
+      ? [...orderedSymbols.slice(startCursor), ...orderedSymbols.slice(0, startCursor)]
+      : [...orderedSymbols];
+    return {
+      cycleSymbols: rotatedSymbols,
+      nextCursor: length > 0 ? (startCursor + rotatedSymbols.length) % length : 0,
+    };
+  }
+  const remaining = orderedSymbols.slice(startCursor);
+  const take = Math.min(options.maxSymbolsThisCycle, 6, remaining.length);
+  const cycleSymbols = remaining.slice(0, take);
+  const nextCursor = length > 0 && startCursor + cycleSymbols.length < length
+    ? startCursor + cycleSymbols.length
+    : 0;
+  return { cycleSymbols, nextCursor };
+}
+
+export function scannerCycleStateAfterRotation(
+  workState: ScannerV2LifecycleState,
+  failoverActive: boolean,
+  nextCursor: number,
+  scannedCount: number,
+): ScannerV2LifecycleState {
+  if (failoverActive && workState === 'COMPLETED' && !(nextCursor === 0 && scannedCount > 0)) {
+    return 'PARTIAL';
+  }
+  return workState;
+}
 export const DEFAULT_V2_BATCH_SIZE = 32;
 export function resolveScannerConcurrency(value: string | undefined): number {
   if (value === '2' || value === '4' || value === '6') {
@@ -622,18 +672,12 @@ async function executeCoordinatedV2Cycle(options: {
     const scannerConcurrency = options.concurrency ?? DEFAULT_V2_CONCURRENCY;
     const failoverPolicy = resolveScannerFailoverPolicy(scannerConcurrency);
     const prevCursor = Number((existing as { cycleCursor?: number }).cycleCursor ?? 0);
-    const startCursor = orderedSymbols.length > 0 && Number.isFinite(prevCursor) && prevCursor >= 0
-      ? prevCursor % orderedSymbols.length
-      : 0;
-    const rotatedSymbols = startCursor > 0
-      ? [...orderedSymbols.slice(startCursor), ...orderedSymbols.slice(0, startCursor)]
-      : orderedSymbols;
-    const cycleSymbols = failoverActive
-      ? rotatedSymbols.slice(0, Math.min(maxSymbolsThisCycle, 6))
-      : rotatedSymbols;
-    const nextCycleCursor = orderedSymbols.length > 0
-      ? (startCursor + cycleSymbols.length) % orderedSymbols.length
-      : 0;
+    const rotation = selectScannerCycleSymbols(orderedSymbols, prevCursor, {
+      failoverActive,
+      maxSymbolsThisCycle,
+    });
+    const cycleSymbols = rotation.cycleSymbols;
+    const nextCycleCursor = rotation.nextCursor;
     const runningState: ScannerV2PersistedState & { cycleCursor?: number } = {
       ...existing,
       version: 'Hybrid Parallel V2',
@@ -908,14 +952,15 @@ async function executeCoordinatedV2Cycle(options: {
         if ((options.deliverNotifications ?? true) && persisted.created > 0) {
           await flushSignalNotifications();
         }
-        if (persisted.executableSignalIds.length > 0) {
+        const sideEffects = executionSideEffectsForPersistedSignals(persisted.executableSignalIds, failoverActive);
+        if (sideEffects.squareSignalIds.length > 0) {
           triggerImmediateSquarePublishForSignals({
-            signalIds: persisted.executableSignalIds,
+            signalIds: sideEffects.squareSignalIds,
             reason: 'V2 Standard AI-Approved Final Signal',
           });
-          if (!failoverActive) {
-            await triggerImmediateDemoExecution(persisted.executableSignalIds, 'V2 Standard Auto-Execution');
-          }
+        }
+        if (sideEffects.demoSignalIds.length > 0) {
+          await triggerImmediateDemoExecution(sideEffects.demoSignalIds, 'V2 Standard Auto-Execution');
         }
 
         // Shared-cache High-Risk Strategy evaluation (zero extra REST candle requests)
@@ -1087,6 +1132,12 @@ async function executeCoordinatedV2Cycle(options: {
         : nextCycleCursor;
       finalState.coveragePercent = Number(((rotationCovered / enabledSymbols.length) * 100).toFixed(2));
     }
+    finalState.state = scannerCycleStateAfterRotation(
+      finalState.state,
+      failoverActive,
+      nextCycleCursor,
+      cycleSymbols.length,
+    );
 
     await saveScannerV2State(finalState);
     if (cycleDiagnostics.length > 0) {

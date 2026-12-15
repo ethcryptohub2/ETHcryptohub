@@ -7,6 +7,7 @@ import {
   PublicMarketProviderError,
   PublicFuturesMarketsService,
   parseBinanceUsdtPerpetuals,
+  fetchBinanceUsdtPerpetuals,
   type FuturesMarketSnapshot,
   type FuturesMarketsProvider,
 } from '../src/services/binance-futures-markets.js';
@@ -61,6 +62,14 @@ describe('public futures market providers', () => {
     expect(result.exchange).toBe('BINANCE');
     expect(result.symbols).toHaveLength(41);
     expect(result.symbols.every((contract) => contract.quoteAsset === 'USDT' && contract.contractType === 'PERPETUAL')).toBe(true);
+  });
+
+  it('retries a blocked exchangeInfo response and reports the HTTP status', async () => {
+    binanceRateLimiter.reset();
+    const request = vi.fn(async () => new Response('blocked', { status: 451 }));
+    await expect(fetchBinanceUsdtPerpetuals(request)).rejects.toThrow(/HTTP 451/);
+    expect(request).toHaveBeenCalledTimes(3);
+    binanceRateLimiter.reset();
   });
 
   it('loads only active USDT linear perpetuals and maps public tickers', async () => {

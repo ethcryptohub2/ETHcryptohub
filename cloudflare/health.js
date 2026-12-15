@@ -101,10 +101,30 @@ async function inspect(env) {
           || url.pathname !== '/smartexit_clean_staging') return false;
       if (url.username !== 'smartexit_cf_stage_reader') return false;
       const sql = neon(env.DATABASE_URL);
-      const [row] = await sql`SELECT current_database() AS db, current_user AS role, count(symbol)::int AS eligible FROM public.scanner_coin_configs`;
+      const [row] = await sql`SELECT current_database() AS db, current_user AS role,
+        count(symbol)::int AS reader_visible,
+        count(symbol) FILTER (WHERE is_enabled)::int AS reader_enabled,
+        count(symbol) FILTER (WHERE is_admin_disabled)::int AS reader_admin_disabled
+        FROM public.scanner_coin_configs`;
       if (row.db !== 'smartexit_clean_staging' || row.role !== 'smartexit_cf_stage_reader') return false;
-      checks.eligible = row.eligible;
-      return row.eligible > 0;
+      checks.readerVisibleSymbols = row.reader_visible;
+      checks.readerEnabledSymbols = row.reader_enabled;
+      checks.readerAdminDisabledSymbols = row.reader_admin_disabled;
+      try {
+        const [sync] = await sql`SELECT exchange_status, discovered_count, inactive_count FROM public.scanner_sync_state WHERE singleton = TRUE`;
+        checks.universeSyncStatus = sync?.exchange_status ?? 'missing';
+        checks.lastDiscoveredSymbols = sync?.discovered_count ?? null;
+        checks.lastInactiveSymbols = sync?.inactive_count ?? null;
+      } catch {
+        checks.universeSyncStatus = 'not-visible';
+      }
+      try {
+        const [scan] = await sql`SELECT value_json->>'totalEligible' AS scan_universe FROM public.app_settings WHERE key = 'scanner_v2_state'`;
+        checks.scanUniverse = scan?.scan_universe ?? null;
+      } catch {
+        checks.scanUniverse = null;
+      }
+      return row.reader_visible > 0;
     }),
     probe('authDatabase', async () => {
       if (!isStagingAuthDatabaseUri(env.AUTH_DATABASE_URL)) return false;
