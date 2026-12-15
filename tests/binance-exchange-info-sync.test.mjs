@@ -46,6 +46,19 @@ test('exchangeInfo classifies an HTTP block without inventing symbols', async ()
     () => fetchBinanceUsdtPerpetuals(request),
     /HTTP 451/,
   );
-  assert.equal(calls, 3);
+  assert.equal(calls, 1);
   assert.match(classifyExchangeInfoFailure(new Error('socket hang up')), /socket hang up/);
+});
+
+test('exchangeInfo does not retry an HTTP 403 block or invent symbols', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls += 1;
+    return new Response('forbidden', { status: 403 });
+  };
+  await assert.rejects(
+    () => fetchBinanceUsdtPerpetuals(request),
+    /HTTP 403.*left unchanged/,
+  );
+  assert.equal(calls, 1);
 });

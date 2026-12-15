@@ -162,13 +162,20 @@ export async function fetchBinanceUsdtPerpetuals(
       const response = await fetchWithBackoff(request, `${BINANCE_FUTURES_BASE_URL}/fapi/v1/exchangeInfo`);
       if (!response.ok) {
         lastStatus = response.status;
-        throw new BinanceMarketDataError(`Binance exchange information failed with HTTP ${response.status}.`);
+        const blocked = response.status === 401 || response.status === 403 || response.status === 451;
+        throw Object.assign(
+          new BinanceMarketDataError(
+            `Binance exchange information failed with HTTP ${response.status}. Existing scanner settings were left unchanged.`,
+          ),
+          { blocked },
+        );
       }
       return parseBinanceUsdtPerpetuals(await response.json());
     } catch (error) {
       lastError = error;
       const cooldown = error instanceof Error && error.name === 'BinanceCooldownError';
-      if (cooldown || attempt === 2) break;
+      const blocked = Boolean(error && typeof error === 'object' && 'blocked' in error && error.blocked);
+      if (cooldown || blocked || attempt === 2) break;
       const backoffMs = 200 * (2 ** attempt) + Math.floor(Math.random() * 100);
       await new Promise((resolve) => setTimeout(resolve, backoffMs));
     }

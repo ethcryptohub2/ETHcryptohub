@@ -2,9 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   classifyHealthError,
+  databaseRouteKind,
+  dependencyStatusFor,
   healthProbeDiagnostic,
+  healthResultTtlMs,
   isStagingAuthDatabaseUri,
   isStagingMongoUri,
+  isTransientHealthCategory,
+  runTransientProbe,
 } from './health.js';
 
 test('Mongo health requires the exact pinned staging host and database', () => {
@@ -57,6 +62,45 @@ test('Mongo health log details expose safe error codes but never raw messages', 
     topologyErrorCode: 'EHOSTUNREACH',
   });
   assert.doesNotMatch(JSON.stringify(diagnostic), /secret|private connection detail|mongodb:\/\//i);
+});
+
+test('a transient database timeout is retried and a later success is ready', async () => {
+  let calls = 0;
+  const value = await runTransientProbe(async () => {
+    calls += 1;
+    if (calls === 1) {
+      const error = new Error('connect ETIMEDOUT');
+      error.code = 'ETIMEDOUT';
+      throw error;
+    }
+    return true;
+  }, { attempts: 2, timeoutMs: 1000, sleep: async () => {} });
+  assert.equal(value, true);
+  assert.equal(calls, 2);
+});
+
+test('authentication failures are not retried and do not look transient', async () => {
+  let calls = 0;
+  await assert.rejects(() => runTransientProbe(async () => {
+    calls += 1;
+    const error = new Error('password authentication failed');
+    error.code = '28P01';
+    throw error;
+  }, { attempts: 3, timeoutMs: 1000, sleep: async () => {} }));
+  assert.equal(calls, 1);
+  assert.equal(isTransientHealthCategory('authentication'), false);
+  assert.equal(dependencyStatusFor({
+    ready: false,
+    checks: { authDatabase: 'timeout', customerDatabase: 'ok' },
+  }), 'degraded');
+  assert.equal(dependencyStatusFor({
+    ready: false,
+    checks: { authDatabase: 'permissions' },
+  }), 'unavailable');
+  assert.equal(healthResultTtlMs({ ready: true }), 60_000);
+  assert.equal(healthResultTtlMs({ ready: false, checks: { authDatabase: 'timeout' } }), 5_000);
+  assert.equal(databaseRouteKind('postgresql://role:secret@ep-twilight-rain-biwkxoyf-pooler.c-5.ap-southeast-1.aws.neon.tech/smartexit_clean_staging'), 'pooler');
+  assert.equal(databaseRouteKind('postgresql://role:secret@ep-twilight-rain-biwkxoyf.c-5.ap-southeast-1.aws.neon.tech/smartexit_clean_staging'), 'direct');
 });
 
 test('health deduplicates concurrent cold-start probes without leaking across calls', async () => {

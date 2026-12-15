@@ -47,6 +47,82 @@ export function classifyHealthError(err) {
     : 'connection';
 }
 
+const TRANSIENT_HEALTH_CATEGORIES = new Set([
+  'timeout',
+  'connection',
+  'socket closed',
+  'network',
+  'dns',
+  'refused',
+]);
+
+export function isTransientHealthCategory(category) {
+  return TRANSIENT_HEALTH_CATEGORIES.has(category);
+}
+
+export function databaseRouteKind(uri) {
+  try {
+    const host = new URL(uri).hostname;
+    if (host.includes('-pooler.')) return 'pooler';
+    if (host.startsWith('ep-')) return 'direct';
+  } catch {
+    return 'unknown';
+  }
+  return 'unknown';
+}
+
+export function healthResultTtlMs(result) {
+  if (result?.ready) return 60_000;
+  const categories = [
+    result?.checks?.database,
+    result?.checks?.authDatabase,
+    result?.checks?.customerDatabase,
+    result?.checks?.routeDatabase,
+  ];
+  return categories.some((category) => isTransientHealthCategory(category)) ? 5_000 : 30_000;
+}
+
+export function dependencyStatusFor(result) {
+  if (result?.ready) return 'ok';
+  const categories = [
+    result?.checks?.database,
+    result?.checks?.authDatabase,
+    result?.checks?.customerDatabase,
+    result?.checks?.routeDatabase,
+  ];
+  return categories.some((category) => isTransientHealthCategory(category)) ? 'degraded' : 'unavailable';
+}
+
+export async function runTransientProbe(check, options = {}) {
+  const attempts = options.attempts ?? 2;
+  const timeoutMs = options.timeoutMs ?? 8_000;
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await withProbeTimeout(check(), timeoutMs);
+    } catch (error) {
+      lastError = error;
+      if (!isTransientHealthCategory(classifyHealthError(error)) || attempt === attempts - 1) throw error;
+      await sleep(200 * (2 ** attempt));
+    }
+  }
+  throw lastError;
+}
+
+function withProbeTimeout(work, timeoutMs) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error('Database health probe timed out.');
+      error.name = 'TimeoutError';
+      error.code = 'ETIMEDOUT';
+      reject(error);
+    }, timeoutMs);
+  });
+  return Promise.race([Promise.resolve(work), timeout]).finally(() => clearTimeout(timer));
+}
+
 export function healthProbeDiagnostic(name, err) {
   const topologyError = err?.reason?.servers?.values?.().next?.()?.value?.error;
   const related = [
@@ -70,9 +146,11 @@ export function healthProbeDiagnostic(name, err) {
 async function inspect(env) {
   const checks = {};
   const routeDatabaseAccess = { scanner: false, admin: false, square: false };
-  async function probe(name, check) {
+  async function probe(name, check, options = {}) {
     try {
-      const result = await check();
+      const result = options.retryTransient
+        ? await runTransientProbe(check, options)
+        : await check();
       checks[name] = typeof result === 'number' || typeof result === 'string'
         ? result
         : result ? 'ok' : 'configuration';
@@ -80,7 +158,7 @@ async function inspect(env) {
     } catch (err) {
       const diagnostic = healthProbeDiagnostic(name, err);
       checks[name] = diagnostic.category;
-      if (name === 'mongo') console.warn('[health] Mongo probe failed', diagnostic);
+      if (name === 'mongo' || /database/i.test(name)) console.warn('[health] probe failed', diagnostic);
       return false;
     }
   }
@@ -100,6 +178,7 @@ async function inspect(env) {
       if (!/^ep-twilight-rain-biwkxoyf(-pooler)?\.c-5\.ap-southeast-1\.aws\.neon\.tech$/.test(url.hostname)
           || url.pathname !== '/smartexit_clean_staging') return false;
       if (url.username !== 'smartexit_cf_stage_reader') return false;
+      checks.readerDatabaseRoute = databaseRouteKind(env.DATABASE_URL);
       const sql = neon(env.DATABASE_URL);
       const [row] = await sql`SELECT current_database() AS db, current_user AS role,
         count(symbol)::int AS reader_visible,
@@ -125,9 +204,10 @@ async function inspect(env) {
         checks.scanUniverse = null;
       }
       return row.reader_visible > 0;
-    }),
+    }, { retryTransient: true, attempts: 2, timeoutMs: 8000 }),
     probe('authDatabase', async () => {
       if (!isStagingAuthDatabaseUri(env.AUTH_DATABASE_URL)) return false;
+      checks.authDatabaseRoute = databaseRouteKind(env.AUTH_DATABASE_URL);
       const sql = neon(env.AUTH_DATABASE_URL);
       const [row] = await sql`
         SELECT current_database() AS db, current_user AS role,
@@ -149,7 +229,7 @@ async function inspect(env) {
         row?.delete_session && row?.session_sequence && row?.insert_rate_limit &&
         row?.update_rate_limit;
       return ready ? true : 'permissions';
-    }),
+    }, { retryTransient: true, attempts: 2, timeoutMs: 8000 }),
     probe('customerDatabase', async () => {
       if (!isStagingAuthDatabaseUri(env.AUTH_DATABASE_URL)) return false;
       const sql = neon(env.AUTH_DATABASE_URL);
@@ -214,7 +294,7 @@ async function inspect(env) {
         row?.role === 'smartexit_cf_customer_staging' &&
         row?.customer_columns && row?.quality_function;
       return ready ? true : 'permissions';
-    }),
+    }, { retryTransient: true, attempts: 2, timeoutMs: 8000 }),
     probe('routeDatabase', async () => {
       if (!env.DATABASE_URL) return false;
       const url = new URL(env.DATABASE_URL);
@@ -261,7 +341,7 @@ async function inspect(env) {
       checks.adminDatabase = routeDatabaseAccess.admin ? 'ok' : 'permissions';
       checks.squareDatabase = routeDatabaseAccess.square ? 'ok' : 'permissions';
       return true;
-    }),
+    }, { retryTransient: true, attempts: 2, timeoutMs: 8000 }),
     probe('mongo', async () => {
       if (!isStagingMongoUri(env.MONGODB_URI, env.SMARTEXIT_STAGING_MONGODB_HOST)) return false;
       if (env.SMARTEXIT_DEPLOYMENT_ENV === 'staging' && env.SMARTEXIT_STAGING_ENABLE_MONGO_PROBE !== 'true') {
@@ -286,7 +366,7 @@ async function inspect(env) {
   const ready = database === true && authDatabase === true &&
     customerDatabase === true && routeDatabase === true && routeDatabaseAccess.scanner;
   checks.supabaseAuth = 'not-used';
-  return {
+  const result = {
     ready,
     database,
     authDatabase,
@@ -300,6 +380,8 @@ async function inspect(env) {
     checks,
     checkedAt: new Date().toISOString(),
   };
+  result.dependencyStatus = dependencyStatusFor(result);
+  return result;
 }
 
 let inflight = null;
@@ -311,14 +393,14 @@ export async function health(env) {
   if (isWorkersRuntime) {
     const result = await inspect(env);
     last = result;
-    expires = Date.now() + 60000;
+    expires = Date.now() + healthResultTtlMs(result);
     return result;
   }
   if (!inflight) {
     inflight = inspect(env)
       .then((result) => {
         last = result;
-        expires = Date.now() + 60000;
+        expires = Date.now() + healthResultTtlMs(result);
         return result;
       })
       .finally(() => {
