@@ -74,6 +74,19 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function normalizeHubSymbolIdentity(symbol: string): string {
+  const trimmed = symbol.trim().toUpperCase();
+  if (!trimmed) return '';
+  if (trimmed.endsWith('USD_PERP')) {
+    return trimmed.replace(/[^A-Z0-9_]/g, '');
+  }
+  return trimmed
+    .replace(/[-_.]?SWAP$/i, '')
+    .replace(/[-_.]?PERP$/i, '')
+    .replace(/:USDT$/i, '')
+    .replace(/[^A-Z0-9]/g, '');
+}
+
 function providerCacheKey(provider: string): string {
   const normalized = provider.trim().toUpperCase();
   if (normalized.includes('BINANCE')) return 'BINANCE';
@@ -270,7 +283,9 @@ export async function fetchHubCandlesWithBackup(
         ? endpointTimeoutMs
         : Math.min(endpointTimeoutMs, Math.max(1, Math.ceil(remainingBudgetMs / (endpoints.length - endpointIndex))));
       try {
-        const target = `${endpoint.url}/api/v1/market-data/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&limit=${limit}&crossValidate=true`;
+        const canonicalSymbol = normalizeHubSymbolIdentity(symbol);
+        const hubLimit = Math.min(300, Math.max(1, Math.floor(limit)) + 1);
+        const target = `${endpoint.url}/api/v1/market-data/candles?symbol=${encodeURIComponent(canonicalSymbol || symbol)}&timeframe=${encodeURIComponent(timeframe)}&limit=${hubLimit}&crossValidate=true`;
         let httpFailed = false;
         const body = await withRequestTimeout(requestTimeoutMs, async (signal) => {
           options.onEndpointAttempt?.(endpoint.source);
@@ -313,20 +328,21 @@ export async function fetchHubCandlesWithBackup(
         const intervalMs = timeframeToMs(timeframe);
         if (body.candles.some((candle) =>
           typeof candle.symbol !== 'string' ||
-          candle.symbol.toUpperCase() !== symbol.toUpperCase() ||
+          normalizeHubSymbolIdentity(candle.symbol) !== normalizeHubSymbolIdentity(symbol) ||
           candle.timeframe !== timeframe ||
           providerCacheKey(candle.provider) !== candleProvider ||
-          candle.isClosed !== true ||
+          typeof candle.isClosed !== 'boolean' ||
           !Number.isFinite(candle.openTime) ||
           candle.closeTime !== candle.openTime + intervalMs - 1 ||
           !Number.isFinite(candle.sourceTimestamp) ||
-          candle.sourceTimestamp > now ||
+          candle.sourceTimestamp > now + 10_000 ||
           now - candle.sourceTimestamp > Math.max(intervalMs * 3, 30 * 60_000)
         )) {
           options.onProviderDiagnostic?.({ provider: endpoint.source, outcome: 'invalid_response' });
           continue;
         }
-        const raw: RawCandle[] = body.candles.map((candle) => ({
+        const closedCandles = body.candles.filter((candle) => candle.isClosed === true);
+        const raw: RawCandle[] = closedCandles.map((candle) => ({
           openTime: candle.openTime,
           open: candle.open,
           high: candle.high,

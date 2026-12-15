@@ -402,3 +402,81 @@ test('BinanceMarketScannerService always populates dataProvider on analyzed and 
   assert.equal(missing?.status, 'DATA_UNAVAILABLE');
   assert.equal(missing?.dataProvider, 'UNAVAILABLE');
 });
+
+test('fetchHubCandlesWithBackup filters trailing open candle (isClosed: false) and preserves non-USDT symbol identity', async () => {
+  const tfMs = 900_000;
+  const baseOpen = Math.floor(Date.now() / tfMs) * tfMs;
+  const now = baseOpen + 60_000;
+  const closed = Array.from({ length: 210 }, (_, i) => {
+    const openTime = baseOpen - (210 - i) * tfMs;
+    return {
+      symbol: 'BTCUSDT',
+      timeframe: '15m',
+      provider: 'OKX',
+      openTime,
+      closeTime: openTime + tfMs - 1,
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100.5,
+      volume: 1000,
+      isClosed: true,
+      sourceTimestamp: now - 5_000,
+    };
+  });
+  const openTrailing = {
+    symbol: 'BTCUSDT',
+    timeframe: '15m',
+    provider: 'OKX',
+    openTime: baseOpen,
+    closeTime: baseOpen + tfMs - 1,
+    open: 100.5,
+    high: 102,
+    low: 100,
+    close: 101.5,
+    volume: 200,
+    isClosed: false,
+    sourceTimestamp: now + 500, // slight clock skew within 10s
+  };
+
+  let requestedUrl = '';
+  const okRes = await fetchHubCandlesWithBackup('BTC-USDT-SWAP', '15m', 210, {
+    primaryBaseUrl: 'https://hub.example.com',
+    apiKey: 'seh_test',
+    fetchImpl: async (url) => {
+      requestedUrl = String(url);
+      return new Response(JSON.stringify({
+        ok: true,
+        provider: 'OKX',
+        fromCache: false,
+        crossValidated: false,
+        deviationPct: null,
+        candles: [...closed, openTrailing],
+      }), { status: 200 });
+    },
+  }, { forceRefresh: true });
+  assert.ok(requestedUrl.includes('symbol=BTCUSDT'));
+  assert.ok(requestedUrl.includes('limit=211'));
+  assert.equal(okRes?.candles.length, 210);
+  assert.equal(okRes?.candles.at(-1)?.openTime, closed.at(-1)?.openTime);
+
+  // Non-USDT symbol (BTCUSDC) must not accept BTCUSDT candles
+  const mismatchDiags = [];
+  const mismatchRes = await fetchHubCandlesWithBackup('BTCUSDC', '15m', 210, {
+    primaryBaseUrl: 'https://hub.example.com',
+    apiKey: 'seh_test',
+    fetchImpl: async (url) => {
+      assert.ok(String(url).includes('symbol=BTCUSDC'));
+      return new Response(JSON.stringify({
+        ok: true,
+        provider: 'OKX',
+        fromCache: false,
+        crossValidated: false,
+        deviationPct: null,
+        candles: closed, // BTCUSDT instead of BTCUSDC
+      }), { status: 200 });
+    },
+  }, { forceRefresh: true, onProviderDiagnostic: (d) => mismatchDiags.push(d) });
+  assert.equal(mismatchRes, null);
+  assert.equal(mismatchDiags[0]?.outcome, 'invalid_response');
+});

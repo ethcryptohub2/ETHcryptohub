@@ -225,15 +225,24 @@ export function AdminSubscriptions() {
             <td><button type="button" className="button-secondary" disabled={busy} onClick={() => {
               const days = Number(window.prompt('Enter premium duration in days:', '30'));
               if (!Number.isInteger(days) || days < 1 || days > 3650) return;
-              const reason = window.prompt('Reason for this complimentary grant:');
-              if (!reason?.trim()) return;
+              const reason = window.prompt('Reason for this complimentary grant (min 3 characters):');
+              if (!reason || reason.trim().length < 3) {
+                if (reason !== null) setError('Reason must be at least 3 characters.');
+                return;
+              }
               void mutate({ action: 'grant_complimentary', userId: user.id, durationDays: days, planId: null, reason: reason.trim(), paymentReference: null }, `Complimentary premium granted to ${user.email}.`);
             }}>Grant complimentary</button> <button type="button" className="button-secondary" disabled={busy} onClick={() => {
               const days = Number(window.prompt('Enter premium extension in days:', '30'));
               if (!Number.isInteger(days) || days < 1 || days > 3650) return;
-              const reason = window.prompt('Reason for this extension:');
-              if (!reason?.trim()) return;
-              void mutate({ action: 'extend_premium', userId: user.id, durationDays: days, planId: user.plan_id ?? null, reason: reason.trim(), paymentReference: null }, `Premium extended for ${user.email}.`);
+              const reason = window.prompt('Reason for this extension (min 3 characters):');
+              if (!reason || reason.trim().length < 3) {
+                if (reason !== null) setError('Reason must be at least 3 characters.');
+                return;
+              }
+              const targetPlanId = user.plan_name === 'Free Trial' || user.subscription_status === 'FREE_TRIAL' || user.subscription_status === 'TRIAL_EXPIRED'
+                ? null
+                : (user.plan_id ?? null);
+              void mutate({ action: 'extend_premium', userId: user.id, durationDays: days, planId: targetPlanId, reason: reason.trim(), paymentReference: null }, `Premium extended for ${user.email}.`);
             }}>Extend</button></td>
           </tr>)}</tbody>
         </table></div>

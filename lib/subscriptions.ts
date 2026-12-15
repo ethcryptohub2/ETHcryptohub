@@ -573,8 +573,10 @@ export async function adjustPremiumAccess(input: {
   paymentReference: string | null;
 }) {
   const client = await pool().connect();
+  let transactionOpen = false;
   try {
     await client.query('BEGIN');
+    transactionOpen = true;
     const subscriptionResult = await client.query<{
       subscription_status: SubscriptionStatus;
       premium_started_at: string | null;
@@ -593,7 +595,7 @@ export async function adjustPremiumAccess(input: {
     const premiumIsActive = currentExpiry > nowMs;
     const previousExpiry = subscription.premium_expires_at;
     const newExpiry = calculatePremiumExpiry(nowMs, premiumIsActive ? currentExpiry : null, input.durationDays).toISOString();
-    const selectedPlanId = input.planId;
+    let selectedPlanId = input.planId;
     if (selectedPlanId) {
       const selectedPlan = await client.query(
         `SELECT id FROM public.subscription_plans
@@ -601,6 +603,14 @@ export async function adjustPremiumAccess(input: {
         [selectedPlanId],
       );
       if (!selectedPlan.rowCount) throw new SubscriptionError('PLAN_UNAVAILABLE', 'The selected premium plan is unavailable.', 422);
+    } else if (subscription.subscription_status === 'FREE_TRIAL' || subscription.subscription_status === 'TRIAL_EXPIRED') {
+      const defaultPlan = await client.query<{ id: string }>(
+        `SELECT id::text AS id FROM public.subscription_plans
+          WHERE is_active = TRUE AND plan_key <> 'FREE_TRIAL'
+          ORDER BY CASE WHEN plan_key = 'MONTHLY' THEN 0 ELSE 1 END, duration_days ASC, id ASC
+          LIMIT 1`,
+      );
+      selectedPlanId = defaultPlan.rows[0]?.id ?? null;
     }
     await client.query(
       `UPDATE public.subscriptions
@@ -634,9 +644,12 @@ export async function adjustPremiumAccess(input: {
       ],
     );
     await client.query('COMMIT');
+    transactionOpen = false;
     return await getSubscriptionEntitlement(input.userId);
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (transactionOpen) {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
     throw error;
   } finally {
     client.release();
