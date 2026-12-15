@@ -23,6 +23,7 @@ test('Scanner scheduler propagates runtime failoverActive and guards WebSockets 
   const schedulerSrc = await fs.readFile(new URL('../lib/scanner-scheduler.ts', import.meta.url), 'utf8');
 
   assert.match(schedulerSrc, /syncBinanceScannerUniverse\(null\)\.catch\(\(err\) => \{\s*\r?\n\s*if \(\(err instanceof BinanceCooldownError \|\| err instanceof BinanceMarketDataError\) && hasBackupLiveProvider\) \{\s*\r?\n\s*failoverActive = true;/);
+  assert.match(schedulerSrc, /loadMarketResearchProvider\(\)\.catch/);
 
   assert.match(schedulerSrc, /navigator\.userAgent === 'Cloudflare-Workers'/);
   assert.match(schedulerSrc, /!failoverActive && !isWorkersRuntime && binanceRateLimiter\.getStatus\(\)\.state !== 'OPEN'/);

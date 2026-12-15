@@ -472,7 +472,10 @@ async function executeCoordinatedV2Cycle(options: {
     const enabledSymbols = await getEnabledScannerSymbols();
     const settings = await getNotificationSystemSettings();
     const highRiskSettings = await getHighRiskScalpingSettings().catch(() => null);
-    const researchProvider = await loadMarketResearchProvider();
+    const researchProvider = await loadMarketResearchProvider().catch((err) => {
+      console.warn('[ScannerScheduler] Market research provider unavailable:', summarizeScannerError(err));
+      return undefined;
+    });
 
     const isWorkersRuntime =
       typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
