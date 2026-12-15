@@ -330,3 +330,75 @@ test('square-cron route rejects unauthorized public requests without internal he
   const res = await squareCronPost(req);
   assert.equal(res.status, 403);
 });
+
+import { BinanceMarketScannerService } from '../smartexit/apps/api/src/services/market-scanner.ts';
+
+test('BinanceMarketScannerService always populates dataProvider on analyzed and unavailable candidates', async () => {
+  const now = Date.now();
+  const candles = Array.from({ length: 220 }, (_, i) => ({
+    openTime: now - (220 - i) * 900_000,
+    closeTime: now - (219 - i) * 900_000 - 1,
+    open: 100,
+    high: 101,
+    low: 99,
+    close: 100.5,
+    volume: 1000,
+  }));
+  const scanner = new BinanceMarketScannerService(
+    {
+      list: async () => ({
+        exchange: 'BINANCE',
+        market: 'USDⓈ-M FUTURES',
+        source: 'ALT_SHADOW_PUBLIC_CEX',
+        updatedAt: new Date(now).toISOString(),
+        symbols: [
+          {
+            symbol: 'BTCUSDT',
+            contractType: 'PERPETUAL',
+            baseAsset: 'BTC',
+            quoteAsset: 'USDT',
+            lastPrice: 100.5,
+            priceChangePercent24h: 1.0,
+            quoteVolume24h: 100_000_000,
+            tradeCount24h: 1000,
+            dataProvider: 'OKX_PUBLIC',
+          },
+          {
+            symbol: 'MISSINGUSDT',
+            contractType: 'PERPETUAL',
+            baseAsset: 'MISSING',
+            quoteAsset: 'USDT',
+            lastPrice: 10,
+            priceChangePercent24h: 0,
+            quoteVolume24h: 50_000_000,
+            tradeCount24h: 500,
+            dataProvider: 'UNAVAILABLE',
+          },
+        ],
+      }),
+    },
+    globalThis.fetch,
+    () => now,
+    null,
+    async (sym) => {
+      if (sym === 'BTCUSDT') return candles;
+      throw new Error('unavailable');
+    },
+  );
+  const res = await scanner.scan({
+    quoteAsset: 'ALL',
+    timeframe: '15m',
+    symbols: ['BTCUSDT', 'MISSINGUSDT'],
+    minimumVolume: 5_000_000,
+    limit: 10,
+    atrPeriod: 10,
+    multiplier: 3,
+    maxAgeSeconds: 1800,
+    minimumScore: 60,
+  });
+  const btc = res.candidates.find((c) => c.symbol === 'BTCUSDT');
+  const missing = res.candidates.find((c) => c.symbol === 'MISSINGUSDT');
+  assert.equal(btc?.dataProvider, 'OKX_PUBLIC');
+  assert.equal(missing?.status, 'DATA_UNAVAILABLE');
+  assert.equal(missing?.dataProvider, 'UNAVAILABLE');
+});
