@@ -26,7 +26,7 @@ async function runBoundedQueries<T extends readonly (() => Promise<unknown>)[]>(
 export async function GET() {
   try {
     await requireAdmin();
-    const [settings, decisions, strategy, reasons, aiHubReasons, pnl, providers, advisory, hubUsage, providerUsage] = await runBoundedQueries([
+    const [settings, decisions, strategy, reasons, aiHubReasons, pnl, providers, advisory, hubUsage, providerUsage, signalAccuracy, executionSummary] = await runBoundedQueries([
       () => query('SELECT * FROM public.signal_quality_settings WHERE id=1'),
       () => query(`SELECT COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE decision_status = 'APPROVE')::int AS approved,
@@ -113,6 +113,29 @@ export async function GET() {
         WHERE e.created_at >= NOW() - INTERVAL '30 days'
         GROUP BY e.provider_id, p.provider_name
         ORDER BY p.provider_name NULLS LAST, e.provider_id`),
+      () => query(`SELECT
+        COUNT(*)::int AS total_signals,
+        COUNT(*) FILTER (WHERE scanner_type = 'STANDARD')::int AS standard_signals,
+        COUNT(*) FILTER (WHERE scanner_type = 'HIGH_RISK')::int AS high_risk_signals,
+        COUNT(*) FILTER (WHERE side = 'LONG')::int AS long_signals,
+        COUNT(*) FILTER (WHERE side = 'SHORT')::int AS short_signals,
+        COUNT(*) FILTER (WHERE status = 'MISSED' OR entry_status = 'MISSED')::int AS missed_entries,
+        COUNT(*) FILTER (WHERE status = 'EXPIRED')::int AS expired_signals,
+        COUNT(*) FILTER (WHERE status = 'STOP_LOSS_HIT')::int AS stop_loss_hit,
+        COUNT(*) FILTER (WHERE status = 'COMPLETED')::int AS completed_signals,
+        COUNT(*) FILTER (WHERE status = 'AMBIGUOUS')::int AS ambiguous_signals,
+        ROUND(AVG(EXTRACT(EPOCH FROM (generated_at - last_candle_close_at))) FILTER (WHERE last_candle_close_at IS NOT NULL)::numeric, 1)::float8 AS avg_gen_delay_sec,
+        ROUND((percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (generated_at - last_candle_close_at))) FILTER (WHERE last_candle_close_at IS NOT NULL))::numeric, 1)::float8 AS med_gen_delay_sec,
+        COUNT(simulated_pnl)::int AS simulated_pnl_count,
+        ROUND(AVG(simulated_pnl)::numeric, 4)::float8 AS avg_simulated_pnl
+        FROM public.market_signals`),
+      () => query(`SELECT
+        COUNT(*)::int AS total_executions,
+        COUNT(*) FILTER (WHERE reconciliation_status = 'RECONCILED')::int AS reconciled_executions,
+        COUNT(*) FILTER (WHERE reconciliation_status = 'PENDING')::int AS pending_reconciliation,
+        COUNT(*) FILTER (WHERE actual_fill_price IS NULL)::int AS missing_entry_fills,
+        COUNT(*) FILTER (WHERE exit_fill_price IS NULL)::int AS missing_exit_fills
+        FROM public.trade_executions`),
     ] as const, 3);
     const values = pnl.rows.map((row) => Number(row.net_realized_pnl));
     const wins = values.filter((value) => value > 0);
@@ -137,6 +160,8 @@ export async function GET() {
       reasons: reasons.rows,
       providers: providers.rows,
       providerUsage: providerUsage.rows,
+      signalAccuracy: signalAccuracy.rows[0] ?? null,
+      executionSummary: executionSummary.rows[0] ?? null,
       performance: {
         trades: values.length,
         netPnl: values.reduce((sum, value) => sum + value, 0),

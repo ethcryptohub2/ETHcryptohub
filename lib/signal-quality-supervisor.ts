@@ -66,6 +66,10 @@ export type SignalQualityDecision = {
   evidenceComplete: boolean;
   score: number;
   riskReward: number | null;
+  tp1RiskReward: number | null;
+  tp2RiskReward: number | null;
+  tp3RiskReward: number | null;
+  evaluatedTarget: 'TP3';
   reasons: string[];
   components: Record<string, number>;
   circuitBreakerState: CircuitBreakerState;
@@ -389,8 +393,22 @@ export function evaluateSignalQuality(
   const costs = computeSignalExecutionCosts(input.scannerType, input.quoteVolume24h);
   let risk = 0;
   let riskReward: number | null = null;
+  let tp1RiskReward: number | null = null;
+  let tp2RiskReward: number | null = null;
+  let tp3RiskReward: number | null = null;
   let riskPercent = Number.POSITIVE_INFINITY;
   let targetsOrdered = true;
+
+  const computeTargetNetRr = (targetPrice: number | null | undefined): number | null => {
+    if (!isFinitePositive(targetPrice) || !isFinitePositive(input.entryPrice) || risk <= 0) return null;
+    const targetDist = isLong ? targetPrice - input.entryPrice : input.entryPrice - targetPrice;
+    if (targetDist <= 0) return null;
+    const grossRiskPct = (risk / input.entryPrice) * 100;
+    const grossRewardPct = (targetDist / input.entryPrice) * 100;
+    const netRewardPct = grossRewardPct - costs.winCostBps / 100;
+    const netRiskPct = grossRiskPct + costs.lossCostBps / 100;
+    return netRiskPct > 0 && netRewardPct > 0 ? netRewardPct / netRiskPct : null;
+  };
 
   if (
     isFinitePositive(input.entryPrice) &&
@@ -428,6 +446,9 @@ export function evaluateSignalQuality(
       const netRewardPct = grossRewardPct - costs.winCostBps / 100;
       const netRiskPct = grossRiskPct + costs.lossCostBps / 100;
       riskReward = netRiskPct > 0 && netRewardPct > 0 ? netRewardPct / netRiskPct : null;
+      tp1RiskReward = computeTargetNetRr(input.tp1);
+      tp2RiskReward = computeTargetNetRr(input.tp2);
+      tp3RiskReward = riskReward;
       riskPercent = grossRiskPct;
     } else if (risk > 0) {
       riskPercent = (risk / input.entryPrice) * 100;
@@ -484,6 +505,14 @@ export function evaluateSignalQuality(
   }
   const structureValid = input.structureAligned === true && structureRoomOk;
 
+  const rrPoints =
+    riskReward !== null && riskReward >= policy.minimumRiskReward
+      ? riskReward >= 3.0 ? 15 : riskReward >= 2.5 ? 14 : 13
+      : 0;
+  const setupPoints =
+    input.setupScore !== null && Number.isFinite(input.setupScore) && input.setupScore >= 60
+      ? Math.max(1, Math.min(5, Math.round(input.setupScore / 20)))
+      : 0;
   const components = {
     trend: trendAligned ? 20 : 0,
     structure: structureValid ? 15 : 0,
@@ -491,8 +520,8 @@ export function evaluateSignalQuality(
     volatility: volatilityValid ? 10 : 0,
     btcRegime: btcAligned ? 10 : 0,
     freshness: fresh ? 10 : 0,
-    riskReward: riskReward !== null && riskReward >= policy.minimumRiskReward ? 15 : 0,
-    setup: input.setupScore !== null && Number.isFinite(input.setupScore) && input.setupScore >= 85 ? 5 : 0,
+    riskReward: rrPoints,
+    setup: setupPoints,
   };
   const score = Object.values(components).reduce((sum, value) => sum + value, 0);
   const reasons: string[] = [];
@@ -526,6 +555,10 @@ export function evaluateSignalQuality(
     evidenceComplete,
     score,
     riskReward,
+    tp1RiskReward,
+    tp2RiskReward,
+    tp3RiskReward,
+    evaluatedTarget: 'TP3',
     reasons,
     components,
     circuitBreakerState: circuitBreaker.state,

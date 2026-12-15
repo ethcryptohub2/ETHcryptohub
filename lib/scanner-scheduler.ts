@@ -69,7 +69,7 @@ export function resolveScannerFailoverPolicy(scannerConcurrency: number): {
     : DEFAULT_V2_CONCURRENCY;
   return {
     totalTimeoutMs: Math.max(4_000, Math.min(12_000, Math.floor(24_000 / concurrency))),
-    prefetchConcurrency: Math.max(1, Math.floor(4 / concurrency)),
+    prefetchConcurrency: Math.max(2, Math.floor(8 / concurrency)),
   };
 }
 
@@ -754,6 +754,16 @@ async function executeCoordinatedV2Cycle(options: {
           maxAgeSeconds,
           minimumScore: settings.minimumSetupScore,
         });
+        if (failoverActive && result.candidates.some((c) => c.status === 'DATA_UNAVAILABLE')) {
+          console.warn('[ScannerScheduler] failover candidate diagnostics', {
+            cycleId,
+            batchIndex,
+            sample: result.candidates
+              .filter((c) => c.status === 'DATA_UNAVAILABLE')
+              .slice(0, 3)
+              .map((c) => ({ symbol: c.symbol, warnings: c.warnings })),
+          });
+        }
         for (const candidate of result.candidates) {
           candidate.dataProvider = providerBySymbol.get(candidate.symbol) ??
             marketSnapshot.symbols.find((market) => market.symbol === candidate.symbol)?.dataProvider ??
