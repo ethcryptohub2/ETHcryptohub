@@ -144,7 +144,7 @@ async function fetchScannerFailoverCandles(
 const SCANNER_V2_STATE_KEY = 'scanner_v2_state';
 const SCANNER_V2_LOCK_KEY = 'scanner_v2_lock';
 const COINAPI_QUOTA_KEY = 'coinapi_daily_quota';
-const LOCK_TTL_MS = 480_000; // 8m lease for full cold-start warmups
+const LOCK_TTL_MS = 60_000; // 60s bounded lease so Worker crashes/timeouts recover promptly
 const AUTOMATION_TICK_INTERVAL_MS = 45_000;
 const globalForScheduler = globalThis as typeof globalThis & {
   __smartexitInstanceOwnerId?: string;
@@ -240,6 +240,7 @@ export interface ScannerV2PersistedState {
   standardStatus: 'ACTIVE' | 'COOLDOWN' | 'ERROR' | 'IDLE';
   highRiskStatus: 'ACTIVE' | 'COOLDOWN' | 'DISABLED' | 'IDLE';
   cacheEntries: number;
+  cycleCursor?: number;
 }
 
 const markets = new BinanceFuturesMarketsService();
@@ -335,6 +336,17 @@ export async function getScannerV2State(): Promise<ScannerV2PersistedState> {
   merged.usedWeight1m = cb.usedWeight1m;
   merged.weightLimit1m = cb.weightLimit1m;
   merged.cacheEntries = sharedCandleCache.size();
+
+  if (
+    merged.state === 'SCANNING' &&
+    !globalForScheduler.__smartexitActiveCyclePromise &&
+    (!merged.startedAt || now - Date.parse(merged.startedAt) > LOCK_TTL_MS)
+  ) {
+    merged.state = merged.lastSuccessfulScanAt ? 'COMPLETED' : 'INITIALIZING';
+    merged.activeWorkers = 0;
+    merged.standardStatus = 'IDLE';
+    merged.highRiskStatus = merged.highRiskStatus === 'DISABLED' ? 'DISABLED' : 'IDLE';
+  }
 
   if (cb.state === 'OPEN' && !hasBackupLiveProvider) {
     merged.state = 'RATE_LIMIT_COOLDOWN';
@@ -562,7 +574,20 @@ async function executeCoordinatedV2Cycle(options: {
 
     const scannerConcurrency = options.concurrency ?? DEFAULT_V2_CONCURRENCY;
     const failoverPolicy = resolveScannerFailoverPolicy(scannerConcurrency);
-    const runningState: ScannerV2PersistedState = {
+    const prevCursor = Number((existing as { cycleCursor?: number }).cycleCursor ?? 0);
+    const startCursor = orderedSymbols.length > 0 && Number.isFinite(prevCursor) && prevCursor >= 0
+      ? prevCursor % orderedSymbols.length
+      : 0;
+    const rotatedSymbols = startCursor > 0
+      ? [...orderedSymbols.slice(startCursor), ...orderedSymbols.slice(0, startCursor)]
+      : orderedSymbols;
+    const cycleSymbols = failoverActive
+      ? rotatedSymbols.slice(0, Math.min(maxSymbolsThisCycle, 8))
+      : rotatedSymbols;
+    const nextCycleCursor = orderedSymbols.length > 0
+      ? (startCursor + cycleSymbols.length) % orderedSymbols.length
+      : 0;
+    const runningState: ScannerV2PersistedState & { cycleCursor?: number } = {
       ...existing,
       version: 'Hybrid Parallel V2',
       state: 'SCANNING',
@@ -570,7 +595,7 @@ async function executeCoordinatedV2Cycle(options: {
       timeframe,
       concurrency: scannerConcurrency,
       totalEligible: enabledSymbols.length,
-      totalBatches: Math.ceil(enabledSymbols.length / (options.batchSize ?? DEFAULT_V2_BATCH_SIZE)),
+      totalBatches: Math.max(1, Math.ceil(cycleSymbols.length / (options.batchSize ?? DEFAULT_V2_BATCH_SIZE))),
       completedBatches: 0,
       activeWorkers: scannerConcurrency,
       successfulCount: 0,
@@ -587,13 +612,14 @@ async function executeCoordinatedV2Cycle(options: {
       cooldownReason: null,
       standardStatus: 'ACTIVE',
       highRiskStatus: highRiskSettings?.enabled ? 'ACTIVE' : 'DISABLED',
+      cycleCursor: nextCycleCursor,
     };
     await saveScannerV2State(runningState);
 
     let cycleCompleted = false;
     const summary = await runHybridParallelWorkPool({
       cycleId,
-      symbols: orderedSymbols,
+      symbols: cycleSymbols,
       batchSize: options.batchSize ?? DEFAULT_V2_BATCH_SIZE,
       concurrency: scannerConcurrency,
       allowFailoverMode: failoverActive,
@@ -720,7 +746,7 @@ async function executeCoordinatedV2Cycle(options: {
           batchMarketsProvider,
           globalThis.fetch,
           Date.now,
-          researchProvider,
+          failoverActive ? undefined : researchProvider,
           failoverActive
             ? async (sym, tf) => {
                 const prefetched = prefetchedCandles.get(sym);
