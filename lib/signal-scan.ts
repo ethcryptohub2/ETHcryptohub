@@ -213,7 +213,7 @@ export async function runSignalScan(
   });
   await processSignalLifecycle(marketSnapshot);
   if (options.executeAutomaticTrades !== false) {
-    await processNewAutomaticTrades(persisted.createdSignalIds);
+    await processNewAutomaticTrades(persisted.executableSignalIds);
   }
   if (options.deliverNotifications !== false) {
     await flushSignalNotifications();

@@ -56,6 +56,33 @@ export function assertBinanceExecutionProvider(dataProvider?: string): void {
   }
 }
 
+const RESEARCH_EXCHANGES = ['BYBIT', 'OKX', 'GATEIO', 'AI_HUB', 'PUBLIC'] as const;
+
+export function resolveSignalPersistenceTarget(dataProvider?: string): {
+  executable: boolean;
+  exchange: 'BINANCE' | (typeof RESEARCH_EXCHANGES)[number];
+  priceSource: string;
+} {
+  const provider = dataProvider?.trim().toUpperCase() ?? '';
+  if (!provider || provider === 'BINANCE') {
+    return {
+      executable: true,
+      exchange: 'BINANCE',
+      priceSource: 'BINANCE_USDM_TICKER_LAST_PRICE',
+    };
+  }
+  const exchange = provider.startsWith('BYBIT')
+    ? 'BYBIT'
+    : provider.startsWith('OKX')
+      ? 'OKX'
+      : provider.startsWith('GATE')
+        ? 'GATEIO'
+        : provider.includes('HUB')
+          ? 'AI_HUB'
+          : 'PUBLIC';
+  return { executable: false, exchange, priceSource: provider.slice(0, 64) };
+}
+
 export interface NotificationSystemSettings {
   enabled: boolean;
   validityMinutes: Record<ScannerConfiguration['timeframe'], number>;
@@ -299,8 +326,9 @@ async function insertSignalWithOutcome(
   candidate: MarketScannerCandidate,
   settings: NotificationSystemSettings,
   aiAdvisory?: AiHubSignalAdvisory,
-): Promise<{ id: string; approvedEvent: FinalApprovedSignalEvent } | null> {
-  assertBinanceExecutionProvider(candidate.dataProvider);
+): Promise<{ id: string; approvedEvent: FinalApprovedSignalEvent; executable: boolean } | null> {
+  const persistence = resolveSignalPersistenceTarget(candidate.dataProvider);
+  if (persistence.executable) assertBinanceExecutionProvider(candidate.dataProvider);
   if (
     candidate.status !== 'READY' ||
     (candidate.side !== 'LONG' && candidate.side !== 'SHORT') ||
@@ -372,10 +400,10 @@ async function insertSignalWithOutcome(
        initial_stop, tp1, tp2, tp3, latest_price, last_candle_close_at,
        expires_at, entry_expires_at, entry_status, source_metadata,
        quality_decision_id, quality_score, quality_approved
-     ) VALUES ($1, 'STANDARD', 'BINANCE', 'STANDARD_TECHNICAL', $2, $3, $4, $5, $6, $7, $8, $9, $10,
+     ) VALUES ($1, 'STANDARD', $19, 'STANDARD_TECHNICAL', $2, $3, $4, $5, $6, $7, $8, $9, $10,
                $11, $12, $13, $14, NOW() + ($15 * INTERVAL '1 minute'),
                NOW() + ($15 * INTERVAL '1 minute'), 'OPEN',
-               jsonb_build_object('priceSource', 'BINANCE_USDM_TICKER_LAST_PRICE'), $16, $17, $18)
+               jsonb_build_object('priceSource', $20::text, 'executionEligible', $21::boolean, 'dataProvider', $22::text), $16, $17, $18)
      ON CONFLICT (signal_key) DO NOTHING
      RETURNING id`,
     [
@@ -397,6 +425,10 @@ async function insertSignalWithOutcome(
       quality.decisionId,
       quality.score,
       quality.effectiveApproved,
+      persistence.exchange,
+      persistence.priceSource,
+      persistence.executable,
+      persistence.priceSource,
     ],
   );
   if (!inserted.rowCount) {
@@ -457,7 +489,7 @@ async function insertSignalWithOutcome(
       `${signalKey}:SIGNAL_GENERATED`,
       generatedPayload,
       candidate.setup.entryPrice,
-      JSON.stringify({ priceSource: 'BINANCE_USDM_TICKER_LAST_PRICE' }),
+      JSON.stringify({ priceSource: persistence.priceSource, executionEligible: persistence.executable }),
       `${signalKey}:ENTRY_OPEN`,
     ],
   );
@@ -472,7 +504,7 @@ async function insertSignalWithOutcome(
       JSON.stringify(candidate),
       JSON.stringify({ quoteVolume24h: candidate.quoteVolume24h ?? null }),
       JSON.stringify({ timeframe: candidate.timeframe, side: candidate.side, rationale: candidate.rationale }),
-      JSON.stringify(['BINANCE_USDM_TICKER_LAST_PRICE', 'BINANCE_USDM_KLINES']),
+      JSON.stringify([persistence.priceSource]),
     ],
   );
   return {
@@ -495,6 +527,7 @@ async function insertSignalWithOutcome(
       decisionId: quality.decisionId,
       approvedAt: new Date().toISOString(),
     },
+    executable: persistence.executable,
   };
 }
 
@@ -515,24 +548,18 @@ export async function persistSignalScan(
 ): Promise<{
   created: number;
   createdSignalIds: string[];
+  executableSignalIds: string[];
   approvedSignals: FinalApprovedSignalEvent[];
   signals: Record<string, { id: string; generatedAt: string; expiresAt: string; status: SignalStatus }>;
 }> {
-  const nonBinanceCandidates = candidates.filter(
-    (candidate) => candidate.dataProvider !== undefined &&
-      candidate.dataProvider.trim().toUpperCase() !== 'BINANCE',
-  );
-  if (nonBinanceCandidates.length > 0) {
-    console.warn('[SignalScan] shadow-only candidates excluded from Binance execution signals.', {
-      count: nonBinanceCandidates.length,
+  const researchCandidates = candidates.filter((candidate) => !resolveSignalPersistenceTarget(candidate.dataProvider).executable);
+  if (researchCandidates.length > 0) {
+    console.warn('[SignalScan] non-Binance candidates will be stored as research signals and cannot execute.', {
+      count: researchCandidates.length,
     });
-    candidates = candidates.filter(
-      (candidate) => candidate.dataProvider === undefined ||
-        candidate.dataProvider.trim().toUpperCase() === 'BINANCE',
-    );
   }
   if (candidates.length === 0) {
-    return { created: 0, createdSignalIds: [], approvedSignals: [], signals: {} };
+    return { created: 0, createdSignalIds: [], executableSignalIds: [], approvedSignals: [], signals: {} };
   }
 
   let aiAdvisories: Map<string, AiHubSignalAdvisory> | null = null;
@@ -553,10 +580,12 @@ export async function persistSignalScan(
   }
 
   let createdSignalIds: string[] = [];
+  let executableSignalIds: string[] = [];
   let approvedSignals: FinalApprovedSignalEvent[] = [];
   try {
     await retryDatabaseWrite(async () => {
       createdSignalIds = [];
+      executableSignalIds = [];
       approvedSignals = [];
       const client = await pool().connect();
       try {
@@ -571,6 +600,7 @@ export async function persistSignalScan(
           );
           if (outcome) {
             createdSignalIds.push(outcome.id);
+            if (outcome.executable) executableSignalIds.push(outcome.id);
             approvedSignals.push(outcome.approvedEvent);
           }
         }
@@ -612,6 +642,7 @@ export async function persistSignalScan(
   return {
     created: createdSignalIds.length,
     createdSignalIds,
+    executableSignalIds,
     approvedSignals,
     signals: await getPersistedSignalMetadata(candidates),
   };

@@ -908,13 +908,13 @@ async function executeCoordinatedV2Cycle(options: {
         if ((options.deliverNotifications ?? true) && persisted.created > 0) {
           await flushSignalNotifications();
         }
-        if (persisted.createdSignalIds.length > 0) {
+        if (persisted.executableSignalIds.length > 0) {
           triggerImmediateSquarePublishForSignals({
-            signalIds: persisted.createdSignalIds,
+            signalIds: persisted.executableSignalIds,
             reason: 'V2 Standard AI-Approved Final Signal',
           });
           if (!failoverActive) {
-            await triggerImmediateDemoExecution(persisted.createdSignalIds, 'V2 Standard Auto-Execution');
+            await triggerImmediateDemoExecution(persisted.executableSignalIds, 'V2 Standard Auto-Execution');
           }
         }
 
@@ -1081,6 +1081,12 @@ async function executeCoordinatedV2Cycle(options: {
       cacheEntries: sharedCandleCache.size(),
       cycleCursor: nextCycleCursor,
     };
+    if (failoverActive && enabledSymbols.length > 0) {
+      const rotationCovered = nextCycleCursor === 0 && cycleSymbols.length > 0
+        ? enabledSymbols.length
+        : nextCycleCursor;
+      finalState.coveragePercent = Number(((rotationCovered / enabledSymbols.length) * 100).toFixed(2));
+    }
 
     await saveScannerV2State(finalState);
     if (cycleDiagnostics.length > 0) {
