@@ -126,15 +126,19 @@ test('multi-universe classification separates crypto perpetuals, COIN-M, TradFi,
     'DELIVERY_FUTURES',
   );
 
-  // Eligibility: crypto perpetuals enabled -> true; TradFi / delivery / disabled -> false
+  // Eligibility: BINANCE USDT crypto perpetuals -> true; USDC / COIN-M / TradFi / delivery / disabled -> false
+  assert.equal(isEligibleScannerCoin({
+    symbol: 'BTCUSDT', base_asset: 'BTC', quote_asset: 'USDT', exchange: 'BINANCE',
+    contract_type: 'PERPETUAL', trading_status: 'TRADING', is_enabled: true, asset_class: 'CRYPTO',
+  }), true);
   assert.equal(isEligibleScannerCoin({
     symbol: 'BTCUSDC', base_asset: 'BTC', quote_asset: 'USDC', exchange: 'BINANCE',
     contract_type: 'PERPETUAL', trading_status: 'TRADING', is_enabled: true, asset_class: 'CRYPTO',
-  }), true);
+  }), false);
   assert.equal(isEligibleScannerCoin({
     symbol: 'BTCUSD_PERP', base_asset: 'BTC', quote_asset: 'USD', exchange: 'BINANCE_COINM',
     contract_type: 'PERPETUAL', trading_status: 'TRADING', is_enabled: true, asset_class: 'CRYPTO',
-  }), true);
+  }), false);
   assert.equal(isEligibleScannerCoin({
     symbol: 'BTCDOMUSDT', base_asset: 'BTCDOM', quote_asset: 'USDT', exchange: 'BINANCE',
     contract_type: 'PERPETUAL', trading_status: 'TRADING', is_enabled: true, asset_class: 'TRADFI_INDEX',

@@ -34,8 +34,8 @@ test('failover universe restricts to BINANCE USDT PERPETUAL TRADING without disa
   const tradfi = { ...base, exchange: 'BINANCE', symbol: 'AAPLUSDT', base_asset: 'AAPL', quote_asset: 'USDT', contract_type: 'TRADIFI_PERPETUAL', asset_class: 'TRADFI_EQUITY' };
 
   assert.equal(isEligibleScannerCoin(usdt), true);
-  assert.equal(isEligibleScannerCoin(usdc), true);
-  assert.equal(isEligibleScannerCoin(coinm), true);
+  assert.equal(isEligibleScannerCoin(usdc), false);
+  assert.equal(isEligibleScannerCoin(coinm), false);
 
   assert.equal(isFailoverEligibleScannerCoin(usdt), true);
   assert.equal(isFailoverEligibleScannerCoin(usdc), false);

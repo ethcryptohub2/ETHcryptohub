@@ -94,11 +94,16 @@ export type SignalGuardianDecision = {
 };
 
 export function normalizeSignalSymbol(symbol: string): string {
+  const hadPerpSuffix = /[-_.]?PERP$/i.test(symbol.trim());
   let normalized = symbol.trim().toUpperCase().replace(/[-_.]?PERP$/, '').replace(/:USDT$/, '');
   normalized = normalized.replace(/[^A-Z0-9]/g, '');
-  return normalized.length > 4 && normalized.endsWith('USDT')
-    ? normalized.slice(0, -4)
-    : normalized;
+  if (normalized.length > 4 && (normalized.endsWith('USDT') || normalized.endsWith('USDC') || normalized.endsWith('USD1'))) {
+    return normalized.slice(0, -4);
+  }
+  if (hadPerpSuffix && normalized.length > 3 && normalized.endsWith('USD')) {
+    return normalized.slice(0, -3);
+  }
+  return normalized;
 }
 
 export function evaluateSignalGuardian(input: SignalGuardianInput): SignalGuardianDecision {

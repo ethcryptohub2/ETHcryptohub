@@ -352,7 +352,8 @@ class BinanceRateLimitCoordinator {
       }
     }
     const isBan = statusCode === 418;
-    const baseMs = isBan ? 180_000 : 60_000; // 3m for 418 IP ban, 1m for 429 rate limit
+    const isAccessBlock = statusCode === 403 || statusCode === 451;
+    const baseMs = isBan ? 180_000 : isAccessBlock ? 120_000 : 60_000; // 3m 418 ban, 2m 403/451 block, 1m 429 rate limit
     const maxMs = 15 * 60_000; // cap at 15m
     const exponent = Math.min(4, this.consecutiveTrips - 1);
     const jitter = Math.floor(Math.random() * 5_000);
@@ -368,7 +369,9 @@ class BinanceRateLimitCoordinator {
     const safeReason = reason?.replace(/https?:\/\/\S+/gi, '[provider]').slice(0, 180);
     this.reason = safeReason ?? (isBan
       ? `Binance IP rate-limit ban (HTTP 418). Cooldown until ${new Date(this.cooldownUntil).toISOString()}.`
-      : `Binance rate limit exceeded (HTTP 429). Cooldown until ${new Date(this.cooldownUntil).toISOString()}.`);
+      : isAccessBlock
+        ? `Binance access restricted (HTTP ${statusCode}). Cooldown until ${new Date(this.cooldownUntil).toISOString()}.`
+        : `Binance rate limit exceeded (HTTP 429). Cooldown until ${new Date(this.cooldownUntil).toISOString()}.`);
     this.persistStatus(now);
 
     return new BinanceCooldownError(this.reason, statusCode, this.cooldownUntil, now);
@@ -437,7 +440,7 @@ export const binanceRateLimiter =
 export async function fetchBinanceRest(
   request: typeof fetch,
   url: string | URL,
-  options: { weight: number; timeoutMs?: number; now?: number } = { weight: 2 },
+  options: { weight: number; timeoutMs?: number; now?: number; tripOnAccessBlock?: boolean } = { weight: 2 },
 ): Promise<Response> {
   await binanceRateLimiter.hydrate(options.now ?? Date.now());
   if (options.now === undefined) {
@@ -475,6 +478,15 @@ export async function fetchBinanceRest(
       );
     }
 
+    if ((response.status === 403 || response.status === 451) && (options.tripOnAccessBlock || request === globalThis.fetch)) {
+      binanceRateLimiter.trip(
+        response.status,
+        response.headers.get('retry-after'),
+        `Binance API ${response.status}`,
+        Date.now(),
+      );
+      return response;
+    }
     if (response.ok && !binanceRateLimiter.recordSuccess(permit, Date.now())) {
       throw new Error('Late Binance response discarded after circuit state changed.');
     }

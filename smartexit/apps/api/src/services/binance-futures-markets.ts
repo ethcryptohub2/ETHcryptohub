@@ -5,7 +5,41 @@ import { recordDiagnosticEvent } from '../../../../../lib/system-diagnostics';
 const BINANCE_FUTURES_BASE_URL = 'https://fapi.binance.com';
 const BYBIT_BASE_URL = 'https://api.bybit.com';
 const CACHE_DURATION_MS = 60_000;
+const CATALOG_CACHE_TTL_MS = 15 * 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
+
+interface BinanceCatalogCacheEntry {
+  contracts: BinanceContractMetadata[];
+  fetchedAt: number;
+  expiresAt: number;
+}
+
+const inFlightExchangeInfoByFetch = new WeakMap<typeof fetch, Promise<BinanceContractMetadata[]>>();
+let liveCatalogCache: BinanceCatalogCacheEntry | null = null;
+
+export function getBinanceCatalogCacheStatus(now = Date.now()): {
+  cached: boolean;
+  fetchedAt: string | null;
+  ageMs: number | null;
+  isStale: boolean;
+  contractCount: number;
+} {
+  if (!liveCatalogCache) {
+    return { cached: false, fetchedAt: null, ageMs: null, isStale: true, contractCount: 0 };
+  }
+  const ageMs = Math.max(0, now - liveCatalogCache.fetchedAt);
+  return {
+    cached: true,
+    fetchedAt: new Date(liveCatalogCache.fetchedAt).toISOString(),
+    ageMs,
+    isStale: now >= liveCatalogCache.expiresAt,
+    contractCount: liveCatalogCache.contracts.length,
+  };
+}
+
+export function clearBinanceCatalogCache(): void {
+  liveCatalogCache = null;
+}
 
 export class PublicMarketProviderError extends Error {
   constructor(
@@ -204,61 +238,95 @@ export function classifyExchangeInfoFailure(error: unknown, statusCode?: number)
 
 export async function fetchBinanceUsdtPerpetuals(
   request: typeof fetch = globalThis.fetch,
+  options: { now?: number; forceRefresh?: boolean } = {},
 ): Promise<BinanceContractMetadata[]> {
-  let lastError: unknown;
-  let lastStatus: number | undefined;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      const response = await fetchWithBackoff(request, `${BINANCE_FUTURES_BASE_URL}/fapi/v1/exchangeInfo`);
-      if (!response.ok) {
-        lastStatus = response.status;
-        const body = await response.text().catch(() => '');
-        const kind = classifyBinanceExchangeInfoStatus(response.status);
-        throw Object.assign(
-          new BinanceMarketDataError(formatExchangeInfoHttpFailure({
-            status: response.status,
-            server: response.headers.get('server'),
-            cfRay: response.headers.get('cf-ray'),
-            body,
-          })),
-          { blocked: kind !== 'retryable', retryable: kind === 'retryable' },
-        );
+  const now = options.now ?? Date.now();
+  if (
+    request === globalThis.fetch &&
+    !options.forceRefresh &&
+    liveCatalogCache &&
+    now < liveCatalogCache.expiresAt
+  ) {
+    return liveCatalogCache.contracts;
+  }
+
+  const existingInFlight = inFlightExchangeInfoByFetch.get(request);
+  if (existingInFlight) return existingInFlight;
+
+  const task = (async (): Promise<BinanceContractMetadata[]> => {
+    let lastError: unknown;
+    let lastStatus: number | undefined;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const response = await fetchWithBackoff(request, `${BINANCE_FUTURES_BASE_URL}/fapi/v1/exchangeInfo`);
+        if (!response.ok) {
+          lastStatus = response.status;
+          const body = await response.text().catch(() => '');
+          const kind = classifyBinanceExchangeInfoStatus(response.status);
+          throw Object.assign(
+            new BinanceMarketDataError(formatExchangeInfoHttpFailure({
+              status: response.status,
+              server: response.headers.get('server'),
+              cfRay: response.headers.get('cf-ray'),
+              body,
+            })),
+            { blocked: kind !== 'retryable', retryable: kind === 'retryable' },
+          );
+        }
+        const contracts = parseBinanceUsdtPerpetuals(await response.json());
+        if (request === globalThis.fetch) {
+          const fetchedAt = options.now ?? Date.now();
+          liveCatalogCache = {
+            contracts,
+            fetchedAt,
+            expiresAt: fetchedAt + CATALOG_CACHE_TTL_MS,
+          };
+        }
+        return contracts;
+      } catch (error) {
+        lastError = error;
+        const cooldown = error instanceof Error && error.name === 'BinanceCooldownError';
+        const blocked = Boolean(error && typeof error === 'object' && 'blocked' in error && error.blocked);
+        if (cooldown || blocked || attempt === 2) break;
+        const backoffMs = 200 * (2 ** attempt) + Math.floor(Math.random() * 100);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
       }
-      return parseBinanceUsdtPerpetuals(await response.json());
-    } catch (error) {
-      lastError = error;
-      const cooldown = error instanceof Error && error.name === 'BinanceCooldownError';
-      const blocked = Boolean(error && typeof error === 'object' && 'blocked' in error && error.blocked);
-      if (cooldown || blocked || attempt === 2) break;
-      const backoffMs = 200 * (2 ** attempt) + Math.floor(Math.random() * 100);
-      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+    }
+    const failure = lastError instanceof BinanceMarketDataError
+      ? lastError
+      : new BinanceMarketDataError(classifyExchangeInfoFailure(lastError, lastStatus));
+    const message = failure.message;
+    recordDiagnosticEvent({
+      service: 'binance',
+      component: 'exchange-info',
+      operation: 'GET /fapi/v1/exchangeInfo',
+      severity: 'error',
+      status: 'failed',
+      request_host: 'fapi.binance.com',
+      request_path: '/fapi/v1/exchangeInfo',
+      http_status: lastStatus ?? null,
+      error_code: lastError instanceof Error ? lastError.name : 'Error',
+      sanitized_error_message: message,
+      response_classification: /html_block|server=cloudflare/i.test(message)
+        ? 'cloudflare_edge_block_html'
+        : /rate_limit|HTTP 429|HTTP 418/.test(message)
+          ? 'binance_rate_limit_json'
+          : classifyExchangeInfoBody(message),
+      retryable: classifyBinanceExchangeInfoStatus(lastStatus ?? 0) === 'retryable',
+      attempt_number: 1,
+      remediation_hint: 'Existing scanner settings were left unchanged.',
+    });
+    throw failure;
+  })();
+
+  inFlightExchangeInfoByFetch.set(request, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlightExchangeInfoByFetch.get(request) === task) {
+      inFlightExchangeInfoByFetch.delete(request);
     }
   }
-  const failure = lastError instanceof BinanceMarketDataError
-    ? lastError
-    : new BinanceMarketDataError(classifyExchangeInfoFailure(lastError, lastStatus));
-  const message = failure.message;
-  recordDiagnosticEvent({
-    service: 'binance',
-    component: 'exchange-info',
-    operation: 'GET /fapi/v1/exchangeInfo',
-    severity: 'error',
-    status: 'failed',
-    request_host: 'fapi.binance.com',
-    request_path: '/fapi/v1/exchangeInfo',
-    http_status: lastStatus ?? null,
-    error_code: lastError instanceof Error ? lastError.name : 'Error',
-    sanitized_error_message: message,
-    response_classification: /html_block|server=cloudflare/i.test(message)
-      ? 'cloudflare_edge_block_html'
-      : /rate_limit|HTTP 429|HTTP 418/.test(message)
-        ? 'binance_rate_limit_json'
-        : classifyExchangeInfoBody(message),
-    retryable: classifyBinanceExchangeInfoStatus(lastStatus ?? 0) === 'retryable',
-    attempt_number: 1,
-    remediation_hint: 'Existing scanner settings were left unchanged.',
-  });
-  throw failure;
 }
 
 export interface FuturesMarketSnapshot {
@@ -292,18 +360,13 @@ export class BinanceFuturesMarketsService implements FuturesMarketsProvider {
     if (this.cached && this.cached.expiresAt > this.now()) return this.cached.snapshot;
 
     try {
-      const [exchangeResponse, tickerResponse] = await Promise.all([
-        fetchWithBackoff(this.request, `${BINANCE_FUTURES_BASE_URL}/fapi/v1/exchangeInfo`),
+      const [allContracts, tickerResponse] = await Promise.all([
+        fetchBinanceUsdtPerpetuals(this.request, { now: this.now() }),
         fetchWithBackoff(this.request, `${BINANCE_FUTURES_BASE_URL}/fapi/v1/ticker/24hr`),
       ]);
 
-      const [exchangeBody, tickerBody] = await Promise.all([exchangeResponse.json(), tickerResponse.json()]);
-      let eligibleContracts: BinanceContractMetadata[];
-      try {
-        eligibleContracts = parseBinanceUsdtPerpetuals(exchangeBody).filter((contract) => contract.status === 'TRADING');
-      } catch {
-        throw new BinanceMarketDataError('Binance returned invalid public futures market data.');
-      }
+      const tickerBody = await tickerResponse.json();
+      const eligibleContracts = allContracts.filter((contract) => contract.status === 'TRADING');
       const tickerData = tickerSchema.safeParse(tickerBody);
       if (!tickerData.success) {
         throw new BinanceMarketDataError('Binance returned invalid public futures market data.');

@@ -86,11 +86,11 @@ export function isEligibleScannerCoin(coin: Pick<ScannerCoin,
   'symbol' | 'base_asset' | 'quote_asset' | 'exchange' | 'contract_type' | 'trading_status' | 'is_enabled'
 > & { asset_class?: string | null }): boolean {
   const bucket = classifyScannerUniverseBucket(coin);
-  return ALLOWED_EXCHANGES.has(coin.exchange) &&
-    (bucket === 'CRYPTO_USDM_PERPETUAL' || bucket === 'CRYPTO_COINM_PERPETUAL') &&
+  return coin.exchange === 'BINANCE' && coin.quote_asset === 'USDT' && coin.contract_type === 'PERPETUAL' &&
+    bucket === 'CRYPTO_USDM_PERPETUAL' &&
     coin.trading_status === 'TRADING' &&
     coin.is_enabled &&
-    /^[\p{L}\p{N}_]{2,30}$/u.test(coin.symbol) &&
+    /^[\p{L}\p{N}]{2,30}$/u.test(coin.symbol) && /^[\p{L}\p{N}]{1,20}$/u.test(coin.base_asset) &&
     coin.symbol.length >= 5;
 }
 
@@ -384,14 +384,54 @@ export async function getEnabledScannerSymbols(queryDb = query): Promise<string[
             c.first_listed_at, c.last_synced_at, c.updated_at, u.asset_class
        FROM public.scanner_coin_configs c
        LEFT JOIN public.futures_universe_contracts u ON u.symbol = c.symbol
-      WHERE c.exchange IN ('BINANCE', 'BINANCE_COINM')
+      WHERE c.exchange = 'BINANCE' AND c.quote_asset = 'USDT'
         AND c.contract_type = 'PERPETUAL'
         AND c.trading_status = 'TRADING'
         AND c.is_enabled = TRUE
         AND COALESCE(u.asset_class, 'CRYPTO') NOT LIKE 'TRADFI_%'
       ORDER BY c.symbol`,
   );
-  return coins.rows.filter(isEligibleScannerCoin).map((coin) => coin.symbol);
+  return deduplicateCanonicalScannerCoins(coins.rows).eligible.map((coin) => coin.symbol);
+}
+
+export function buildUnderlyingCoinKey(baseAsset: string, symbol?: string): string {
+  const cleanedBase = baseAsset.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (cleanedBase) return cleanedBase;
+  const raw = (symbol ?? '').trim().toUpperCase().replace(/[-_.]?PERP$/, '').replace(/:USDT$/, '').replace(/[^A-Z0-9]/g, '');
+  if (raw.length > 4 && (raw.endsWith('USDT') || raw.endsWith('USDC') || raw.endsWith('USD1'))) {
+    return raw.slice(0, -4);
+  }
+  if (raw.length > 3 && raw.endsWith('USD')) {
+    return raw.slice(0, -3);
+  }
+  return raw;
+}
+
+export function deduplicateCanonicalScannerCoins<
+  T extends Pick<ScannerCoin, 'symbol' | 'base_asset' | 'quote_asset' | 'exchange' | 'contract_type' | 'trading_status' | 'is_enabled'> & { asset_class?: string | null },
+>(coins: readonly T[]): {
+  eligible: T[];
+  excludedNonUsdt: T[];
+  duplicatesRemoved: T[];
+} {
+  const eligible: T[] = [];
+  const excludedNonUsdt: T[] = [];
+  const duplicatesRemoved: T[] = [];
+  const seenKeys = new Set<string>();
+  for (const coin of coins) {
+    if (!isEligibleScannerCoin(coin)) {
+      excludedNonUsdt.push(coin);
+      continue;
+    }
+    const key = buildUnderlyingCoinKey(coin.base_asset, coin.symbol);
+    if (!key || seenKeys.has(key)) {
+      duplicatesRemoved.push(coin);
+      continue;
+    }
+    seenKeys.add(key);
+    eligible.push(coin);
+  }
+  return { eligible, excludedNonUsdt, duplicatesRemoved };
 }
 
 export function isFailoverEligibleScannerCoin(coin: Pick<ScannerCoin,
@@ -421,7 +461,7 @@ export async function getEnabledFailoverScannerSymbols(queryDb = query): Promise
         AND COALESCE(u.asset_class, 'CRYPTO') NOT LIKE 'TRADFI_%'
       ORDER BY c.symbol`,
   );
-  return coins.rows.filter(isFailoverEligibleScannerCoin).map((coin) => coin.symbol);
+  return deduplicateCanonicalScannerCoins(coins.rows).eligible.map((coin) => coin.symbol);
 }
 
 export async function getScannerSyncState() {

@@ -34,6 +34,7 @@ import {
 } from './notifications';
 import { describeScannerCandidateProvenance, normalizeMarketDataProvider } from './scanner-provenance';
 import { isCanonicalUsdtPerpetualSymbol } from './market-data/alternative-instruments';
+import { normalizeSignalSymbol } from './signal-quality-supervisor';
 import { recordDiagnosticEvent, setDiagnosticCorrelation } from './system-diagnostics';
 import { installSystemDiagnosticPersistence } from './system-diagnostics-store';
 import { triggerImmediateSquarePublishForSignals } from './social-automation/instant-publish';
@@ -656,14 +657,22 @@ async function executeCoordinatedV2Cycle(options: {
       }
     }
 
-    const activeUniverseSymbols = failoverActive
+    const rawUniverseSymbols = failoverActive
       ? await (async () => {
           const failoverFiltered = await getEnabledFailoverScannerSymbols().catch(() => []);
           return failoverFiltered.length > 0
             ? failoverFiltered
             : enabledSymbols.filter(isCanonicalUsdtPerpetualSymbol);
         })()
-      : enabledSymbols;
+      : enabledSymbols.filter(isCanonicalUsdtPerpetualSymbol);
+    const seenUnderlying = new Set<string>();
+    const activeUniverseSymbols: string[] = [];
+    for (const sym of rawUniverseSymbols) {
+      const coinKey = normalizeSignalSymbol(sym);
+      if (!coinKey || seenUnderlying.has(coinKey)) continue;
+      seenUnderlying.add(coinKey);
+      activeUniverseSymbols.push(sym);
+    }
     const PRIORITY_CORE = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'DOTUSDT', 'SUIUSDT', 'APTUSDT', 'NEARUSDT', 'ARBUSDT', 'OPUSDT', 'LTCUSDT'];
     const orderedSymbols = failoverActive
       ? [

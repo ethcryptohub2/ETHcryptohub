@@ -5,7 +5,10 @@ import {
   classifyExchangeInfoFailure,
   fetchBinanceUsdtPerpetuals,
   formatExchangeInfoHttpFailure,
+  getBinanceCatalogCacheStatus,
+  clearBinanceCatalogCache,
 } from '../smartexit/apps/api/src/services/binance-futures-markets.ts';
+import { binanceRateLimiter, fetchBinanceRest } from '../lib/binance-rate-limit.ts';
 
 test('exchangeInfo retries a provider failure and keeps the original error', async () => {
   let calls = 0;
@@ -24,6 +27,53 @@ test('exchangeInfo retries a provider failure and keeps the original error', asy
     },
   );
   assert.equal(calls, 3);
+});
+
+test('concurrent exchangeInfo refresh requests are deduplicated via single-flight', async () => {
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const request = async () => {
+    calls += 1;
+    await gate;
+    return Response.json({
+      symbols: [
+        { symbol: 'BTCUSDT', status: 'TRADING', contractType: 'PERPETUAL', baseAsset: 'BTC', quoteAsset: 'USDT' },
+      ],
+    });
+  };
+  const first = fetchBinanceUsdtPerpetuals(request);
+  const second = fetchBinanceUsdtPerpetuals(request);
+  release();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(calls, 1);
+  assert.equal(a.length, 1);
+  assert.equal(b.length, 1);
+});
+
+test('HTTP 403 trips access-block cooldown distinctly from 418 and 429 and catalog cache tracks staleness', async () => {
+  binanceRateLimiter.reset();
+  clearBinanceCatalogCache();
+  assert.equal(getBinanceCatalogCacheStatus().isStale, true);
+
+  let calls = 0;
+  const res = await fetchBinanceRest(
+    async () => {
+      calls += 1;
+      return new Response('<html>blocked</html>', { status: 403 });
+    },
+    'https://fapi.binance.com/fapi/v1/exchangeInfo',
+    { weight: 1, tripOnAccessBlock: true, now: 1_000_000 },
+  );
+  assert.equal(res.status, 403);
+  assert.equal(calls, 1);
+  const status = binanceRateLimiter.getStatus(1_000_000);
+  assert.equal(status.state, 'OPEN');
+  assert.equal(status.statusCode, 403);
+  assert.ok(status.cooldownUntil >= 1_000_000 + 120_000);
+  binanceRateLimiter.reset();
 });
 
 test('exchangeInfo stops immediately on a Binance cooldown', async () => {
@@ -92,4 +142,51 @@ test('exchangeInfo retries only a retryable HTTP failure', async () => {
     /HTTP 503 \(retryable/,
   );
   assert.equal(calls, 3);
+});
+
+test('concurrent exchangeInfo refresh requests are deduplicated via single-flight', async () => {
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const request = async () => {
+    calls += 1;
+    await gate;
+    return Response.json({
+      symbols: [
+        { symbol: 'BTCUSDT', status: 'TRADING', contractType: 'PERPETUAL', baseAsset: 'BTC', quoteAsset: 'USDT' },
+      ],
+    });
+  };
+  const first = fetchBinanceUsdtPerpetuals(request);
+  const second = fetchBinanceUsdtPerpetuals(request);
+  release();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(calls, 1);
+  assert.equal(a.length, 1);
+  assert.equal(b.length, 1);
+});
+
+test('HTTP 403 trips access-block cooldown distinctly from 418 and 429 and catalog cache tracks staleness', async () => {
+  binanceRateLimiter.reset();
+  clearBinanceCatalogCache();
+  assert.equal(getBinanceCatalogCacheStatus().isStale, true);
+
+  let calls = 0;
+  const res = await fetchBinanceRest(
+    async () => {
+      calls += 1;
+      return new Response('<html>blocked</html>', { status: 403 });
+    },
+    'https://fapi.binance.com/fapi/v1/exchangeInfo',
+    { weight: 1, tripOnAccessBlock: true, now: 1_000_000 },
+  );
+  assert.equal(res.status, 403);
+  assert.equal(calls, 1);
+  const status = binanceRateLimiter.getStatus(1_000_000);
+  assert.equal(status.state, 'OPEN');
+  assert.equal(status.statusCode, 403);
+  assert.ok(status.cooldownUntil >= 1_000_000 + 120_000);
+  binanceRateLimiter.reset();
 });

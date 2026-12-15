@@ -223,6 +223,47 @@ export function classifyAssetClass(contract: BinanceRawContract): FuturesAssetCl
   return 'UNCLASSIFIED';
 }
 
+export function summarizeSectorCoverage(
+  coins: ReadonlyArray<{ symbol: string; baseAsset: string; assetClass?: FuturesAssetClass }>,
+  retrievedAt = new Date().toISOString(),
+): {
+  totalUnderlyingCoins: number;
+  classifiedCount: number;
+  unclassifiedCount: number;
+  sectorCounts: Record<string, number>;
+  coins: Array<{ underlyingCoinKey: string; symbol: string; sectors: string[] }>;
+} {
+  const seen = new Set<string>();
+  const sectorCounts: Record<string, number> = {};
+  const mapped: Array<{ underlyingCoinKey: string; symbol: string; sectors: string[] }> = [];
+  let classifiedCount = 0;
+  let unclassifiedCount = 0;
+
+  for (const coin of coins) {
+    const key = coin.baseAsset.trim().toUpperCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const evidence = classifyCryptoSectors(key, coin.assetClass ?? 'CRYPTO', retrievedAt);
+    const isUnclassified = evidence.verificationStatus !== 'VERIFIED' ||
+      (evidence.sectors.length === 1 && evidence.sectors[0] === 'UNVERIFIED');
+    const labels = isUnclassified ? ['Unclassified'] : evidence.sectors;
+    if (isUnclassified) unclassifiedCount += 1;
+    else classifiedCount += 1;
+    for (const label of labels) {
+      sectorCounts[label] = (sectorCounts[label] ?? 0) + 1;
+    }
+    mapped.push({ underlyingCoinKey: key, symbol: coin.symbol, sectors: labels });
+  }
+
+  return {
+    totalUnderlyingCoins: mapped.length,
+    classifiedCount,
+    unclassifiedCount,
+    sectorCounts,
+    coins: mapped,
+  };
+}
+
 export function classifyCryptoSectors(baseAsset: string, assetClass: FuturesAssetClass, retrievedAt: string): SectorEvidence {
   if (assetClass !== 'CRYPTO') {
     return {
