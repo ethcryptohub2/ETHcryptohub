@@ -590,6 +590,7 @@ async function executeCoordinatedV2Cycle(options: {
     };
     await saveScannerV2State(runningState);
 
+    let cycleCompleted = false;
     const summary = await runHybridParallelWorkPool({
       cycleId,
       symbols: orderedSymbols,
@@ -602,6 +603,7 @@ async function executeCoordinatedV2Cycle(options: {
         let activeBatchSymbols = batchSymbols;
         let preSkipped = 0;
         const providerBySymbol = new Map<string, string>();
+        const prefetchedCandles = new Map<string, CachedCandle[]>();
         if (failoverActive) {
           const remainingBudget = Math.max(0, maxSymbolsThisCycle - failoverUsedCount);
           if (remainingBudget === 0 || (!hasAlternativeShadowProvider && !coinapiTracker.isEligible())) {
@@ -653,6 +655,7 @@ async function executeCoordinatedV2Cycle(options: {
                     : [{ provider: 'all', outcome: 'invalid_candles' }]);
                 } else {
                   providerBySymbol.set(sym, data.provider);
+                  prefetchedCandles.set(sym, data.candles);
                 }
                 return { sym, data };
               } catch (error) {
@@ -720,6 +723,10 @@ async function executeCoordinatedV2Cycle(options: {
           researchProvider,
           failoverActive
             ? async (sym, tf) => {
+                const prefetched = prefetchedCandles.get(sym);
+                if (prefetched?.length) {
+                  return prefetched;
+                }
                 const data = await fetchScannerFailoverCandles(
                   sym,
                   tf,
@@ -865,7 +872,9 @@ async function executeCoordinatedV2Cycle(options: {
         };
       },
       onProgress: async (progress) => {
+        if (cycleCompleted) return;
         await acquireGlobalV2Lock().catch(() => false);
+        if (cycleCompleted) return;
         await saveScannerV2State({
           ...runningState,
           completedBatches: progress.completedBatches,
@@ -884,6 +893,7 @@ async function executeCoordinatedV2Cycle(options: {
       },
     });
 
+    cycleCompleted = true;
     // Independent lifecycle reconciliation. During Binance cooldown this uses
     // alternative public candles / time-based expiry only — never Binance REST.
     await processSignalLifecycle(marketSnapshot).catch((err) => {

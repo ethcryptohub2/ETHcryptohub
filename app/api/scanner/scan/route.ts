@@ -172,6 +172,7 @@ export async function POST(request: NextRequest) {
       version: v2State.version,
       timeframe: v2State.timeframe,
       scannerStatus: v2State.state,
+      provider: v2State.cooldownUntil ? null : (v2State.standardStatus === 'ACTIVE' ? 'ALT_SHADOW_PUBLIC_CEX' : 'BINANCE'),
       scannedCount: v2State.successfulCount + v2State.failedCount,
       successfulCount: v2State.successfulCount,
       failedCount: v2State.failedCount,
