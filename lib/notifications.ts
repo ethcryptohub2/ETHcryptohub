@@ -29,6 +29,8 @@ import {
   readyCandidateRejection,
   resolveSignalPersistenceTarget,
 } from './scanner-provenance';
+import { recordDiagnosticEvent } from './system-diagnostics';
+import { installSystemDiagnosticPersistence } from './system-diagnostics-store';
 
 const TIMEFRAMES: ScannerConfiguration['timeframe'][] = ['5m', '15m', '1h', '4h'];
 const DEFAULT_VALIDITY: Record<ScannerConfiguration['timeframe'], number> = {
@@ -624,6 +626,21 @@ export async function persistSignalScan(
     console.warn('[SignalScan] persistence rejected', {
       rejection: classified.code,
       detail: classified.detail,
+    });
+    installSystemDiagnosticPersistence();
+    recordDiagnosticEvent({
+      service: 'signals',
+      component: 'persistence',
+      operation: 'INSERT market_signals',
+      severity: 'error',
+      status: 'failed',
+      error_code: classified.code,
+      sanitized_error_message: classified.detail,
+      response_classification: classified.code === 'schema_privilege' ? 'schema_privilege' : classified.code,
+      retryable: false,
+      remediation_hint: classified.code === 'schema_privilege'
+        ? 'Database permission failure. Do not grant privileges without approval.'
+        : 'Signal persistence failed closed. No signal was invented.',
     });
     const recorded = new Error(`rejection=${classified.code} detail=${classified.detail}`);
     await recordSignalPersistenceFailure('STANDARD', 'persistSignalScan', recorded);

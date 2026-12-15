@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { fetchBinanceRest } from '../../../../../lib/binance-rate-limit.js';
+import { recordDiagnosticEvent } from '../../../../../lib/system-diagnostics';
 
 const BINANCE_FUTURES_BASE_URL = 'https://fapi.binance.com';
 const BYBIT_BASE_URL = 'https://api.bybit.com';
@@ -233,8 +234,31 @@ export async function fetchBinanceUsdtPerpetuals(
       await new Promise((resolve) => setTimeout(resolve, backoffMs));
     }
   }
-  if (lastError instanceof BinanceMarketDataError) throw lastError;
-  throw new BinanceMarketDataError(classifyExchangeInfoFailure(lastError, lastStatus));
+  const failure = lastError instanceof BinanceMarketDataError
+    ? lastError
+    : new BinanceMarketDataError(classifyExchangeInfoFailure(lastError, lastStatus));
+  const message = failure.message;
+  recordDiagnosticEvent({
+    service: 'binance',
+    component: 'exchange-info',
+    operation: 'GET /fapi/v1/exchangeInfo',
+    severity: 'error',
+    status: 'failed',
+    request_host: 'fapi.binance.com',
+    request_path: '/fapi/v1/exchangeInfo',
+    http_status: lastStatus ?? null,
+    error_code: lastError instanceof Error ? lastError.name : 'Error',
+    sanitized_error_message: message,
+    response_classification: /html_block|server=cloudflare/i.test(message)
+      ? 'cloudflare_edge_block_html'
+      : /rate_limit|HTTP 429|HTTP 418/.test(message)
+        ? 'binance_rate_limit_json'
+        : classifyExchangeInfoBody(message),
+    retryable: classifyBinanceExchangeInfoStatus(lastStatus ?? 0) === 'retryable',
+    attempt_number: 1,
+    remediation_hint: 'Existing scanner settings were left unchanged.',
+  });
+  throw failure;
 }
 
 export interface FuturesMarketSnapshot {

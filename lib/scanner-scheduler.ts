@@ -32,9 +32,13 @@ import {
   persistSignalScan,
   processSignalLifecycle,
 } from './notifications';
-import { describeScannerCandidateProvenance } from './scanner-provenance';
+import { describeScannerCandidateProvenance, normalizeMarketDataProvider } from './scanner-provenance';
+import { isCanonicalUsdtPerpetualSymbol } from './market-data/alternative-instruments';
+import { recordDiagnosticEvent, setDiagnosticCorrelation } from './system-diagnostics';
+import { installSystemDiagnosticPersistence } from './system-diagnostics-store';
 import { triggerImmediateSquarePublishForSignals } from './social-automation/instant-publish';
 import {
+  getEnabledFailoverScannerSymbols,
   getEnabledScannerSymbols,
   getScannerSyncState,
   saveScannerCandidates,
@@ -136,6 +140,10 @@ async function fetchScannerFailoverCandles(
   timeoutMs = 8_000,
   onProviderDiagnostic?: (diagnostic: MarketDataProviderDiagnostic) => void,
 ): Promise<{ candles: CachedCandle[]; provider: string } | null> {
+  if (!isCanonicalUsdtPerpetualSymbol(symbol)) {
+    onProviderDiagnostic?.({ provider: 'failover_universe', outcome: 'unsupported' });
+    return null;
+  }
   reportStage?.('cache-check');
   const now = Date.now();
   const maxAgeMs = recommendedMaxAgeSeconds(timeframe) * 1000;
@@ -500,6 +508,8 @@ async function executeCoordinatedV2Cycle(options: {
   const startedMs = Date.now();
   const startedAt = new Date(startedMs).toISOString();
   const cycleId = `V2-${startedMs}`;
+  installSystemDiagnosticPersistence();
+  setDiagnosticCorrelation(cycleId);
 
   const cb = await ensureBinanceCooldownHydrated(startedMs);
   await hydrateCoinApiQuotaFromDb();
@@ -646,13 +656,21 @@ async function executeCoordinatedV2Cycle(options: {
       }
     }
 
+    const activeUniverseSymbols = failoverActive
+      ? await (async () => {
+          const failoverFiltered = await getEnabledFailoverScannerSymbols().catch(() => []);
+          return failoverFiltered.length > 0
+            ? failoverFiltered
+            : enabledSymbols.filter(isCanonicalUsdtPerpetualSymbol);
+        })()
+      : enabledSymbols;
     const PRIORITY_CORE = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'DOTUSDT', 'SUIUSDT', 'APTUSDT', 'NEARUSDT', 'ARBUSDT', 'OPUSDT', 'LTCUSDT'];
     const orderedSymbols = failoverActive
       ? [
-          ...PRIORITY_CORE.filter((s) => enabledSymbols.includes(s)),
-          ...enabledSymbols.filter((s) => !PRIORITY_CORE.includes(s)),
+          ...PRIORITY_CORE.filter((s) => activeUniverseSymbols.includes(s)),
+          ...activeUniverseSymbols.filter((s) => !PRIORITY_CORE.includes(s)),
         ]
-      : enabledSymbols;
+      : activeUniverseSymbols;
     const maxSymbolsThisCycle = failoverActive
       ? (isWorkersRuntime ? 10 : (!hasAlternativeShadowProvider ? 16 : orderedSymbols.length))
       : orderedSymbols.length;
@@ -686,7 +704,7 @@ async function executeCoordinatedV2Cycle(options: {
       cycleId,
       timeframe,
       concurrency: scannerConcurrency,
-      totalEligible: enabledSymbols.length,
+      totalEligible: activeUniverseSymbols.length,
       totalBatches: Math.max(1, Math.ceil(cycleSymbols.length / (options.batchSize ?? DEFAULT_V2_BATCH_SIZE))),
       completedBatches: 0,
       activeWorkers: scannerConcurrency,
@@ -778,7 +796,7 @@ async function executeCoordinatedV2Cycle(options: {
                     ? diagnostics
                     : [{ provider: 'all', outcome: 'invalid_candles' }]);
                 } else {
-                  providerBySymbol.set(sym, data.provider);
+                  providerBySymbol.set(sym, normalizeMarketDataProvider(data.provider));
                   prefetchedCandles.set(sym, data.candles);
                 }
                 return { sym, data };
@@ -877,7 +895,7 @@ async function executeCoordinatedV2Cycle(options: {
                   failoverPolicy.totalTimeoutMs,
                 );
                 if (data?.candles.length) {
-                  providerBySymbol.set(sym, data.provider);
+                  providerBySymbol.set(sym, normalizeMarketDataProvider(data.provider));
                   return data.candles;
                 }
                 throw new Error('Market candle unavailable from failover provider.');
@@ -938,7 +956,9 @@ async function executeCoordinatedV2Cycle(options: {
           cycleDiagnostics.push({
             symbol: sym,
             cycleId,
-            provider: providerBySymbol.get(sym) ?? lastAttempt?.provider ?? (failoverActive ? 'UNAVAILABLE' : 'BINANCE'),
+            provider: normalizeMarketDataProvider(
+              providerBySymbol.get(sym) ?? lastAttempt?.provider ?? (failoverActive ? 'UNAVAILABLE' : 'BINANCE'),
+            ),
             httpStatus: isFailed ? (lastAttempt?.statusCode ?? null) : 200,
             errorCode: isFailed ? (lastAttempt?.outcome ?? 'data_unavailable') : null,
             errorMessage: isFailed ? (cand?.warnings[0] ?? 'Market candle unavailable from failover providers.') : null,
@@ -1077,8 +1097,8 @@ async function executeCoordinatedV2Cycle(options: {
             skippedCount: progress.skippedCount,
             qualifiedCount: progress.qualifiedCount,
             newSignals: progress.newSignals,
-            coveragePercent: enabledSymbols.length > 0
-              ? Number(((progress.successfulCount / enabledSymbols.length) * 100).toFixed(2))
+            coveragePercent: activeUniverseSymbols.length > 0
+              ? Number(((progress.successfulCount / activeUniverseSymbols.length) * 100).toFixed(2))
               : 0,
             usedWeight1m: binanceRateLimiter.getStatus().usedWeight1m,
             cacheEntries: sharedCandleCache.size(),
@@ -1109,7 +1129,7 @@ async function executeCoordinatedV2Cycle(options: {
       cycleId: summary.cycleId,
       timeframe,
       concurrency: summary.concurrency,
-      totalEligible: enabledSymbols.length,
+      totalEligible: activeUniverseSymbols.length,
       totalBatches: summary.totalBatches,
       completedBatches: summary.completedBatches,
       activeWorkers: 0,
@@ -1134,11 +1154,11 @@ async function executeCoordinatedV2Cycle(options: {
       cacheEntries: sharedCandleCache.size(),
       cycleCursor: nextCycleCursor,
     };
-    if (failoverActive && enabledSymbols.length > 0) {
+    if (failoverActive && activeUniverseSymbols.length > 0) {
       const rotationCovered = nextCycleCursor === 0 && cycleSymbols.length > 0
-        ? enabledSymbols.length
+        ? activeUniverseSymbols.length
         : nextCycleCursor;
-      finalState.coveragePercent = Number(((rotationCovered / enabledSymbols.length) * 100).toFixed(2));
+      finalState.coveragePercent = Number(((rotationCovered / activeUniverseSymbols.length) * 100).toFixed(2));
     }
     finalState.state = scannerCycleStateAfterRotation(
       finalState.state,
@@ -1170,6 +1190,39 @@ async function executeCoordinatedV2Cycle(options: {
         })],
       );
     }
+    for (const diagnostic of cycleDiagnostics.filter((item) => item.finalOutcome === 'FAILED').slice(0, 6)) {
+      recordDiagnosticEvent({
+        correlation_id: cycleId,
+        service: 'scanner',
+        component: 'symbol',
+        operation: `scan ${diagnostic.symbol}`,
+        severity: 'warning',
+        status: 'failed',
+        http_status: diagnostic.httpStatus,
+        error_code: diagnostic.errorCode ?? 'symbol_failed',
+        sanitized_error_message: diagnostic.errorMessage ?? diagnostic.candleValidationResult,
+        response_classification: diagnostic.provider,
+        retryable: diagnostic.candleValidationResult === 'TIMEOUT',
+        attempt_number: diagnostic.retryCount || 1,
+        duration_ms: diagnostic.durationMs,
+        remediation_hint: 'Fallback provider provenance is diagnostic only and cannot authorize Binance execution.',
+      });
+    }
+    const prevRotationRes = await safeDbQuery<{ value_json: { lastCompletedFullRotationAt?: string | null } }>(
+      `SELECT value_json FROM public.app_settings WHERE key = 'scanner_rotation_state' LIMIT 1`,
+    );
+    const prevLastCompletedRotationAt = prevRotationRes.rows[0]?.value_json?.lastCompletedFullRotationAt ?? null;
+    const completedFullRotation = nextCycleCursor === 0 && cycleSymbols.length > 0;
+    const lastCompletedFullRotationAt = completedFullRotation ? summary.completedAt : prevLastCompletedRotationAt;
+    const evaluatedCount = failoverActive
+      ? (completedFullRotation ? activeUniverseSymbols.length : nextCycleCursor)
+      : summary.successfulCount + summary.failedCount;
+    const remainingCount = Math.max(0, activeUniverseSymbols.length - evaluatedCount);
+    const providerDistribution: Record<string, number> = {};
+    for (const diag of cycleDiagnostics) {
+      const key = normalizeMarketDataProvider(diag.provider);
+      providerDistribution[key] = (providerDistribution[key] ?? 0) + 1;
+    }
     await safeDbQuery(
       `INSERT INTO public.app_settings (key, value_json, updated_at)
        VALUES ('scanner_rotation_state', $1::jsonb, NOW())
@@ -1177,7 +1230,13 @@ async function executeCoordinatedV2Cycle(options: {
       [JSON.stringify({
         cursor: nextCycleCursor,
         cycleId: summary.cycleId,
-        totalEligible: enabledSymbols.length,
+        totalEligible: activeUniverseSymbols.length,
+        eligibleCount: activeUniverseSymbols.length,
+        evaluatedCount,
+        remainingCount,
+        failedCount: summary.failedCount,
+        providerDistribution,
+        lastCompletedFullRotationAt,
         lastScannedAt: summary.startedAt,
         lastCompletedAt: summary.completedAt,
         lastDurationMs: summary.durationMs,

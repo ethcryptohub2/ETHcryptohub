@@ -7,6 +7,7 @@ import {
   type CandleTimeframe,
 } from './candle-cache';
 import {
+  isProviderCompatibleSymbol,
   resolveAlternativeInstrument,
   type AlternativeMarketProvider,
 } from './market-data/alternative-instruments';
@@ -458,6 +459,10 @@ export async function fetchAlternativePublicCandles(
     });
 
   for (const [providerIndex, provider] of providers.entries()) {
+    if (!isProviderCompatibleSymbol(provider, canonical)) {
+      onProviderDiagnostic?.({ provider, outcome: 'unsupported' });
+      continue;
+    }
     const blockedUntil = cooldownByProvider.get(provider) ?? 0;
     if (blockedUntil > Date.now()) {
       onProviderDiagnostic?.({ provider, outcome: 'http_error', statusCode: 403 });

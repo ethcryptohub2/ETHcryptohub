@@ -27,6 +27,14 @@ export function resolveSignalPersistenceTarget(dataProvider?: string): {
   };
 }
 
+export function normalizeMarketDataProvider(dataProvider?: string): string {
+  const normalized = dataProvider?.trim().toUpperCase() || 'UNSPECIFIED';
+  if (normalized === 'OKX') return 'OKX_PUBLIC';
+  if (normalized === 'BYBIT') return 'BYBIT_PUBLIC';
+  if (normalized === 'GATE' || normalized === 'GATEIO') return 'GATEIO_PUBLIC';
+  return normalized;
+}
+
 export function describeScannerCandidateProvenance(dataProvider?: string): {
   executionVenue: 'BINANCE';
   marketDataProvider: string;

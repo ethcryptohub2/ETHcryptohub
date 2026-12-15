@@ -9,6 +9,7 @@ import {
 } from '../smartexit/apps/api/src/services/binance-futures-markets';
 import type { MarketScannerCandidate } from '../smartexit/apps/api/src/services/market-scanner';
 import { describeScannerCandidateProvenance } from './scanner-provenance';
+import { installSystemDiagnosticPersistence } from './system-diagnostics-store';
 import type { ScannerCoverage, ScannerInstrument, ScannerRank } from './scanner-universe';
 import watchlist from '../deploy/market-worker/soak-watchlist.json' with { type: 'json' };
 
@@ -103,6 +104,7 @@ export async function syncBinanceScannerUniverse(
   request: typeof fetch = globalThis.fetch,
 ) {
   let contracts: BinanceContractMetadata[];
+  installSystemDiagnosticPersistence();
   try {
     contracts = await fetchBinanceUsdtPerpetuals(request);
   } catch (error) {
@@ -390,6 +392,36 @@ export async function getEnabledScannerSymbols(queryDb = query): Promise<string[
       ORDER BY c.symbol`,
   );
   return coins.rows.filter(isEligibleScannerCoin).map((coin) => coin.symbol);
+}
+
+export function isFailoverEligibleScannerCoin(coin: Pick<ScannerCoin,
+  'symbol' | 'base_asset' | 'quote_asset' | 'exchange' | 'contract_type' | 'trading_status' | 'is_enabled'
+> & { asset_class?: string | null }): boolean {
+  return coin.exchange === 'BINANCE' &&
+    coin.quote_asset === 'USDT' &&
+    coin.contract_type === 'PERPETUAL' &&
+    coin.trading_status === 'TRADING' &&
+    coin.is_enabled &&
+    classifyScannerUniverseBucket(coin) === 'CRYPTO_USDM_PERPETUAL' &&
+    isEligibleScannerCoin(coin);
+}
+
+export async function getEnabledFailoverScannerSymbols(queryDb = query): Promise<string[]> {
+  const coins = await queryDb<ScannerCoin & { asset_class?: string | null }>(
+    `SELECT c.id::text, c.symbol, c.base_asset, c.quote_asset, c.exchange, c.contract_type,
+            c.trading_status, c.is_enabled, c.is_admin_disabled, c.disable_reason,
+            c.first_listed_at, c.last_synced_at, c.updated_at, u.asset_class
+       FROM public.scanner_coin_configs c
+       LEFT JOIN public.futures_universe_contracts u ON u.symbol = c.symbol
+      WHERE c.exchange = 'BINANCE'
+        AND c.quote_asset = 'USDT'
+        AND c.contract_type = 'PERPETUAL'
+        AND c.trading_status = 'TRADING'
+        AND c.is_enabled = TRUE
+        AND COALESCE(u.asset_class, 'CRYPTO') NOT LIKE 'TRADFI_%'
+      ORDER BY c.symbol`,
+  );
+  return coins.rows.filter(isFailoverEligibleScannerCoin).map((coin) => coin.symbol);
 }
 
 export async function getScannerSyncState() {

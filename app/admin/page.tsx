@@ -64,6 +64,9 @@ export default async function AdminPage() {
           <a href="#system-diagnostics" className="button-secondary" style={{ padding: '6px 12px', fontSize: 12 }}>
             Diagnostics
           </a>
+          <Link href="/admin/system-diagnostics" className="button-secondary" style={{ padding: '6px 12px', fontSize: 12, border: '1px solid #ef4444', color: '#ef4444', fontWeight: 600 }}>
+            System Diagnostics
+          </Link>
           <a href="#scanner-management" className="button-secondary" style={{ padding: '6px 12px', fontSize: 12 }}>
             Scanner Coins
           </a>

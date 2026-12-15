@@ -238,6 +238,33 @@ async function loadInstrumentRecords(
   }
 }
 
+export function isCanonicalUsdtPerpetualSymbol(canonicalSymbol: string): boolean {
+  const symbol = canonicalSymbol.trim().toUpperCase();
+  if (!symbol || symbol.endsWith('USD_PERP') || symbol.endsWith('USD1') || symbol.endsWith('USDC')) {
+    return false;
+  }
+  if (!symbol.endsWith('USDT') || symbol.length <= 4) return false;
+  const base = symbol.slice(0, -4);
+  return /^[\p{L}\p{N}]{1,20}$/u.test(base);
+}
+
+export function isProviderCompatibleSymbol(
+  provider: AlternativeMarketProvider,
+  canonicalSymbol: string,
+): boolean {
+  const symbol = canonicalSymbol.trim().toUpperCase();
+  if (!symbol || symbol.endsWith('USD_PERP') || symbol.endsWith('USD1')) {
+    return false;
+  }
+  if (symbol.endsWith('U') && !symbol.endsWith('USDT') && !symbol.endsWith('USDC')) {
+    return false;
+  }
+  if (provider === 'GATEIO_PUBLIC') {
+    return isCanonicalUsdtPerpetualSymbol(symbol);
+  }
+  return isCanonicalUsdtPerpetualSymbol(symbol) || (symbol.endsWith('USDC') && symbol.length > 4);
+}
+
 export async function resolveAlternativeInstrument(
   provider: AlternativeMarketProvider,
   canonicalSymbol: string,
@@ -245,6 +272,9 @@ export async function resolveAlternativeInstrument(
   timeoutMs = 3_000,
 ): Promise<AlternativeInstrument | null> {
   const symbol = canonicalSymbol.trim().toUpperCase();
+  if (!isProviderCompatibleSymbol(provider, symbol)) {
+    return null;
+  }
   let targetBase: string;
   let targetQuote: string;
   if (symbol.endsWith('USD_PERP')) {
