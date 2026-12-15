@@ -75,7 +75,17 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function parseUnitBase(baseAsset: string): { root: string; units: number } {
   const base = baseAsset.trim().toUpperCase();
-  return VERIFIED_UNIT_ALIASES.get(base) ?? { root: base, units: 1 };
+  const aliased = VERIFIED_UNIT_ALIASES.get(base);
+  if (aliased) return aliased;
+  const numericPrefix = /^(1000000|10000|1000|100|10)([A-Z]{2,})$/.exec(base);
+  if (numericPrefix) {
+    return { root: numericPrefix[2], units: Number(numericPrefix[1]) };
+  }
+  const millionPrefix = /^1M([A-Z]{2,})$/.exec(base);
+  if (millionPrefix) {
+    return { root: millionPrefix[1], units: 1_000_000 };
+  }
+  return { root: base, units: 1 };
 }
 
 function positiveNumber(value: unknown): number | null {
@@ -102,14 +112,14 @@ async function discoverBybit(request: typeof fetch, timeoutMs: number): Promise<
       if (
         item?.status !== 'Trading' ||
         item.contractType !== 'LinearPerpetual' ||
-        item.quoteCoin !== 'USDT' ||
+        (item.quoteCoin !== 'USDT' && item.quoteCoin !== 'USDC') ||
         typeof item.symbol !== 'string' ||
         typeof item.baseCoin !== 'string'
       ) continue;
       records.push({
         providerSymbol: item.symbol,
         baseAsset: item.baseCoin,
-        quoteAsset: 'USDT',
+        quoteAsset: item.quoteCoin,
         status: 'TRADING',
         contractMultiplier: positiveNumber(item.contractSize),
       });

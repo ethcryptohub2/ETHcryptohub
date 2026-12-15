@@ -143,7 +143,23 @@ async function fetchScannerFailoverCandles(
 }
 const SCANNER_V2_STATE_KEY = 'scanner_v2_state';
 const SCANNER_V2_LOCK_KEY = 'scanner_v2_lock';
+const SCANNER_SYMBOL_DIAGNOSTICS_KEY = 'scanner_symbol_diagnostics';
 const COINAPI_QUOTA_KEY = 'coinapi_daily_quota';
+
+export interface ScannerSymbolDiagnostic {
+  symbol: string;
+  cycleId: string;
+  provider: string;
+  httpStatus: number | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  retryCount: number;
+  cooldownState: string;
+  candleValidationResult: 'VALID' | 'DATA_UNAVAILABLE' | 'INVALID_CANDLES' | 'TIMEOUT' | 'UNSUPPORTED';
+  durationMs: number;
+  finalOutcome: 'READY' | 'WAIT' | 'FAILED' | 'SKIPPED';
+  recordedAt: string;
+}
 const LOCK_TTL_MS = 60_000; // 60s bounded lease so Worker crashes/timeouts recover promptly
 const AUTOMATION_TICK_INTERVAL_MS = 45_000;
 const globalForScheduler = globalThis as typeof globalThis & {
@@ -494,6 +510,7 @@ async function executeCoordinatedV2Cycle(options: {
 
   let cycleCompleted = false;
   let inFlightProgress: Promise<void> | null = null;
+  const cycleDiagnostics: ScannerSymbolDiagnostic[] = [];
   try {
     let failoverActive = cb.state === 'OPEN' && hasBackupLiveProvider;
 
@@ -660,6 +677,9 @@ async function executeCoordinatedV2Cycle(options: {
         const providerBySymbol = new Map<string, string>();
         const prefetchedCandles = new Map<string, CachedCandle[]>();
         const prefetchFailed = new Set<string>();
+        const symbolTimings = new Map<string, number>();
+        const symbolAttempts = new Map<string, MarketDataProviderDiagnostic[]>();
+        const failedPrefetches = new Map<string, MarketDataProviderDiagnostic[]>();
         if (failoverActive) {
           const remainingBudget = Math.max(0, maxSymbolsThisCycle - failoverUsedCount);
           if (remainingBudget === 0 || (!hasAlternativeShadowProvider && !coinapiTracker.isEligible())) {
@@ -682,12 +702,12 @@ async function executeCoordinatedV2Cycle(options: {
             const prefetchChunkIndex = Math.floor(offset / prefetchConcurrency) + 1;
             const symbols = activeBatchSymbols.slice(offset, offset + prefetchConcurrency);
             const pendingStages = new Map<string, string>();
-            const failedPrefetches = new Map<string, MarketDataProviderDiagnostic[]>();
             const updatePrefetchStage = () => {
               const pending = Array.from(pendingStages, ([symbol, stage]) => `${symbol}:${stage}`).join(',');
               setBatchStage(`failover-prefetch ${prefetchChunkIndex}/${prefetchChunkCount} ${pending}`);
             };
             const results = await Promise.all(symbols.map(async (sym) => {
+              const symStartedAt = Date.now();
               pendingStages.set(sym, 'starting');
               updatePrefetchStage();
               const diagnostics: MarketDataProviderDiagnostic[] = [];
@@ -705,6 +725,8 @@ async function executeCoordinatedV2Cycle(options: {
                     }).then((response) => response
                       ? { candles: response.candles as CachedCandle[], provider: response.provider }
                       : null);
+                symbolAttempts.set(sym, diagnostics);
+                symbolTimings.set(sym, Date.now() - symStartedAt);
                 if (!data) {
                   prefetchFailed.add(sym);
                   failedPrefetches.set(sym, diagnostics.length
@@ -717,6 +739,8 @@ async function executeCoordinatedV2Cycle(options: {
                 return { sym, data };
               } catch (error) {
                 prefetchFailed.add(sym);
+                symbolAttempts.set(sym, diagnostics);
+                symbolTimings.set(sym, Date.now() - symStartedAt);
                 failedPrefetches.set(sym, diagnostics.length
                   ? diagnostics
                   : [{
@@ -817,7 +841,7 @@ async function executeCoordinatedV2Cycle(options: {
         );
 
         const result = await batchScanner.scan({
-          quoteAsset: 'USDT',
+          quoteAsset: 'ALL',
           timeframe,
           symbols: activeBatchSymbols,
           minimumVolume: 5_000_000,
@@ -841,6 +865,38 @@ async function executeCoordinatedV2Cycle(options: {
           candidate.dataProvider = providerBySymbol.get(candidate.symbol) ??
             marketSnapshot.symbols.find((market) => market.symbol === candidate.symbol)?.dataProvider ??
             (failoverActive ? 'UNAVAILABLE' : 'BINANCE');
+        }
+        const cbNow = binanceRateLimiter.getStatus().state;
+        const candidateBySymbol = new Map(result.candidates.map((c) => [c.symbol, c]));
+        for (const sym of activeBatchSymbols) {
+          const cand = candidateBySymbol.get(sym);
+          const attempts = symbolAttempts.get(sym) ?? failedPrefetches.get(sym) ?? [];
+          const lastAttempt = attempts.at(-1);
+          const isSkipped = cand?.warnings.some((w) => w.includes('Skipped due to Binance cooldown')) ?? false;
+          const isFailed = !cand || (cand.status === 'DATA_UNAVAILABLE' && !isSkipped);
+          const candleValidationResult: ScannerSymbolDiagnostic['candleValidationResult'] = !isFailed
+            ? 'VALID'
+            : lastAttempt?.outcome === 'timeout'
+              ? 'TIMEOUT'
+              : lastAttempt?.outcome === 'unsupported'
+                ? 'UNSUPPORTED'
+                : lastAttempt?.outcome === 'invalid_candles'
+                  ? 'INVALID_CANDLES'
+                  : 'DATA_UNAVAILABLE';
+          cycleDiagnostics.push({
+            symbol: sym,
+            cycleId,
+            provider: providerBySymbol.get(sym) ?? lastAttempt?.provider ?? (failoverActive ? 'UNAVAILABLE' : 'BINANCE'),
+            httpStatus: isFailed ? (lastAttempt?.statusCode ?? null) : 200,
+            errorCode: isFailed ? (lastAttempt?.outcome ?? 'data_unavailable') : null,
+            errorMessage: isFailed ? (cand?.warnings[0] ?? 'Market candle unavailable from failover providers.') : null,
+            retryCount: attempts.length,
+            cooldownState: cbNow,
+            candleValidationResult,
+            durationMs: symbolTimings.get(sym) ?? 0,
+            finalOutcome: isSkipped ? 'SKIPPED' : isFailed ? 'FAILED' : (cand?.status === 'READY' ? 'READY' : 'WAIT'),
+            recordedAt: new Date().toISOString(),
+          });
         }
 
         setBatchStage('candidate-persistence');
@@ -1027,6 +1083,28 @@ async function executeCoordinatedV2Cycle(options: {
     };
 
     await saveScannerV2State(finalState);
+    if (cycleDiagnostics.length > 0) {
+      const existingDiagRes = await safeDbQuery<{ value_json: { recentFailures?: ScannerSymbolDiagnostic[] } }>(
+        `SELECT value_json FROM public.app_settings WHERE key = $1 LIMIT 1`,
+        [SCANNER_SYMBOL_DIAGNOSTICS_KEY],
+      );
+      const prevFailures = Array.isArray(existingDiagRes.rows[0]?.value_json?.recentFailures)
+        ? existingDiagRes.rows[0].value_json.recentFailures
+        : [];
+      const newFailures = cycleDiagnostics.filter((d) => d.finalOutcome === 'FAILED');
+      const recentFailures = [...newFailures, ...prevFailures].slice(0, 30);
+      await safeDbQuery(
+        `INSERT INTO public.app_settings (key, value_json, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+        [SCANNER_SYMBOL_DIAGNOSTICS_KEY, JSON.stringify({
+          cycleId: summary.cycleId,
+          recordedAt: summary.completedAt,
+          latestCycle: cycleDiagnostics,
+          recentFailures,
+        })],
+      );
+    }
     await safeDbQuery(
       `INSERT INTO public.app_settings (key, value_json, updated_at)
        VALUES ('scanner_rotation_state', $1::jsonb, NOW())

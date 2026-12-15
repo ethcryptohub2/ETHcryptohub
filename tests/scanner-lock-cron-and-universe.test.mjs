@@ -159,3 +159,145 @@ test('wrangler.jsonc configures cron trigger and worker.js exposes scheduled() w
   assert.match(workerSrc, /\/api\/internal\/scanner-cron/);
   assert.doesNotMatch(workerSrc, /\['\/api\/internal\/scanner-cron'/);
 });
+
+import { resolveAlternativeInstrument } from '../lib/market-data/alternative-instruments.ts';
+import { fetchAlternativePublicCandles } from '../lib/market-data-hub-client.ts';
+import { requestAiHubSignalAdvisories } from '../lib/ai-hub-signal-supervisor.ts';
+import { POST as scannerCronPost } from '../app/api/internal/scanner-cron/route.ts';
+
+test('resolveAlternativeInstrument supports 1000* prefixes and USDC linear perpetuals on Bybit/OKX', async () => {
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('api.bybit.com/v5/market/instruments-info')) {
+      return new Response(JSON.stringify({
+        retCode: 0,
+        result: {
+          list: [
+            { symbol: '1000BONKUSDT', baseCoin: '1000BONK', quoteCoin: 'USDT', status: 'Trading', contractType: 'LinearPerpetual', contractSize: '1' },
+            { symbol: '1000PEPEUSDC', baseCoin: '1000PEPE', quoteCoin: 'USDC', status: 'Trading', contractType: 'LinearPerpetual', contractSize: '1' },
+          ],
+          nextPageCursor: '',
+        },
+      }), { status: 200 });
+    }
+    if (u.includes('www.okx.com/api/v5/public/instruments')) {
+      return new Response(JSON.stringify({
+        code: '0',
+        data: [
+          { instId: 'BONK-USDC-SWAP', state: 'live', ctValCcy: 'BONK', ctVal: '1000' },
+        ],
+      }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const bybitUsdc = await resolveAlternativeInstrument('BYBIT_PUBLIC', '1000PEPEUSDC', mockFetch);
+  assert.equal(bybitUsdc?.providerSymbol, '1000PEPEUSDC');
+  assert.equal(bybitUsdc?.quoteAsset, 'USDC');
+
+  const okxBonkUsdc = await resolveAlternativeInstrument('OKX_PUBLIC', '1000BONKUSDC', mockFetch);
+  assert.equal(okxBonkUsdc?.providerSymbol, 'BONK-USDC-SWAP');
+  assert.equal(okxBonkUsdc?.priceMultiplier, 1000);
+});
+
+test('fetchAlternativePublicCandles cools down 403 provider and fails cleanly when all providers fail', async () => {
+  let bybitCalls = 0;
+  const allFailFetch = async (url) => {
+    if (String(url).includes('api.bybit.com')) {
+      bybitCalls += 1;
+      return new Response('Forbidden', { status: 403 });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+  const diag1 = [];
+  const res1 = await fetchAlternativePublicCandles('NONEXISTENTUSDT', '15m', 210, allFailFetch, 3000, undefined, (d) => diag1.push(d));
+  assert.equal(res1, null);
+  assert.ok(diag1.some((d) => d.provider === 'BYBIT_PUBLIC' && d.statusCode === 403));
+
+  const diag2 = [];
+  await fetchAlternativePublicCandles('NONEXISTENT2USDT', '15m', 210, allFailFetch, 3000, undefined, (d) => diag2.push(d));
+  // Second call skips Bybit because it is in 60s 403 cooldown
+  assert.equal(bybitCalls, 1);
+  assert.ok(diag2.some((d) => d.provider === 'BYBIT_PUBLIC' && d.statusCode === 403));
+});
+
+test('AI Hub advisory handles deterministic mock APPROVE and falls back cleanly on 503', async () => {
+  const now = Date.now();
+  const baseCandles = Array.from({ length: 220 }, (_, i) => ({
+    openTime: now - (220 - i) * 900_000,
+    closeTime: now - (219 - i) * 900_000 - 1,
+    open: 100 + i * 0.1,
+    high: 101 + i * 0.1,
+    low: 99.5 + i * 0.1,
+    close: 100.5 + i * 0.1,
+    volume: 10000,
+    quoteVolume: 1_000_000,
+  }));
+  const mockCandidate = {
+    symbol: 'BTCUSDT',
+    timeframe: '15m',
+    status: 'READY',
+    side: 'LONG',
+    price: 122,
+    priceChangePercent24h: 2.5,
+    quoteVolume24h: 500_000_000,
+    relativeVolume: 1.8,
+    btcDirection: 'BULLISH',
+    lastCandleCloseAt: new Date(now - 60_000).toISOString(),
+    warnings: [],
+    score: { value: 95 },
+    ema: { direction: 'BULLISH', ema9: 121.5, ema20: 120.8, ema50: 119.5, ema100: 118, ema200: 115 },
+    supertrend: { direction: 'BULLISH', atr: 1.5 },
+    indicators: { rsi14: 58, macdLine: 0.8, macdSignal: 0.4, macdHistogram: 0.4, adx14: 28, rollingVwap20: 121 },
+    supportResistance: { support: 119, resistance: 128 },
+    setup: {
+      side: 'LONG',
+      entryPrice: 122,
+      entryZoneLow: 121.5,
+      entryZoneHigh: 122.5,
+      initialStop: 120,
+      tp1: 126,
+      tp2: 128,
+      tp3: 130,
+    },
+  };
+
+  const env = {
+    SMARTEXIT_DEPLOYMENT_ENV: 'staging',
+    SMARTEXIT_AI_HUB_SIGNAL_SUPERVISOR_ENABLED: 'true',
+    SMARTEXIT_AI_FREE_USE_AUTHORIZED: 'true',
+    AI_GATEWAY_API_KEY: 'test-key',
+    AI_GATEWAY_URL: 'https://smartexit-ai-hub.vercel.app',
+  };
+
+  const approveMap = await requestAiHubSignalAdvisories([mockCandidate], 'BULLISH', {
+    env,
+    now: () => now,
+    fetcher: async () => new Response(JSON.stringify({
+      request_id: 'req-1',
+      shadow_mode: true,
+      decisions: [{
+        id: `BTCUSDT:15m:LONG:${Date.parse(mockCandidate.lastCandleCloseAt)}`,
+        decision: 'APPROVE',
+        quality_score: 94,
+        evidence: ['Strong trend'],
+        risks: [],
+      }],
+    }), { status: 200 }),
+  });
+  assert.equal(approveMap?.size, 1);
+
+  const unavailableMap = await requestAiHubSignalAdvisories([mockCandidate], 'BULLISH', {
+    env,
+    now: () => now,
+    fetcher: async () => new Response('Service Unavailable', { status: 503 }),
+  });
+  const firstAdvisory = unavailableMap ? Array.from(unavailableMap.values())[0] : null;
+  assert.equal(firstAdvisory?.status, 'WAIT');
+});
+
+test('scanner-cron route rejects unauthorized public requests without internal header', async () => {
+  const req = new Request('https://example.com/api/internal/scanner-cron', { method: 'POST' });
+  const res = await scannerCronPost(req);
+  assert.equal(res.status, 403);
+});
