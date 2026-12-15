@@ -271,6 +271,7 @@ export async function fetchHubCandlesWithBackup(
         : Math.min(endpointTimeoutMs, Math.max(1, Math.ceil(remainingBudgetMs / (endpoints.length - endpointIndex))));
       try {
         const target = `${endpoint.url}/api/v1/market-data/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&limit=${limit}&crossValidate=true`;
+        let httpFailed = false;
         const body = await withRequestTimeout(requestTimeoutMs, async (signal) => {
           options.onEndpointAttempt?.(endpoint.source);
           const res = await fetchFn(target, {
@@ -282,6 +283,7 @@ export async function fetchHubCandlesWithBackup(
             cache: 'no-store',
           });
           if (!res.ok) {
+            httpFailed = true;
             options.onProviderDiagnostic?.({
               provider: endpoint.source,
               outcome: 'http_error',
@@ -291,6 +293,9 @@ export async function fetchHubCandlesWithBackup(
           }
           return await res.json() as HubCandleResponse;
         });
+        if (httpFailed) {
+          continue;
+        }
         if (
           !body?.ok ||
           !Array.isArray(body.candles) ||
@@ -303,9 +308,6 @@ export async function fetchHubCandlesWithBackup(
         }
 
         const candleProvider = providerCacheKey(body.provider);
-        if (cbStatus.state === 'OPEN' && candleProvider === 'BINANCE') {
-          continue;
-        }
 
         const now = Date.now();
         const intervalMs = timeframeToMs(timeframe);

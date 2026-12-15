@@ -1352,6 +1352,25 @@ export async function runSquarePublisherWorker() {
   }
 }
 
+export async function tickSquareWorker(options: { maxJobs?: number; runCleanup?: boolean } = {}) {
+  const maxJobs = Math.max(1, Math.min(20, options.maxJobs ?? 5));
+  await updateHeartbeat('ONLINE');
+  let processed = 0;
+  for (let i = 0; i < maxJobs; i += 1) {
+    const didWork = await processOneSquareJob();
+    if (!didWork) break;
+    processed += 1;
+  }
+  if (options.runCleanup) {
+    try {
+      await cleanupExpiredUnpublishedDrafts({ maxAgeHours: 24, batchSize: 500, dryRun: false });
+    } catch (cleanupError) {
+      console.warn('Square unpublished draft cleanup skipped:', cleanupError instanceof Error ? cleanupError.message : cleanupError);
+    }
+  }
+  return { ok: true, processed };
+}
+
 export function ensureSquareWorkerStarted() {
   const globalState = globalThis as Record<string, unknown>;
   globalState.__smartexitSquareKickRunner = ensureSquareWorkerStarted;

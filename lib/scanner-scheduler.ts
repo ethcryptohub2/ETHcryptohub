@@ -108,7 +108,7 @@ async function fetchScannerFailoverCandles(
   }
 
   const deadline = Date.now() + timeoutMs;
-  const alternativeBudget = Math.max(1, Math.floor(timeoutMs * 0.75));
+  const alternativeBudget = Math.max(1, Math.floor(timeoutMs * 0.65));
   reportStage?.('alternative-public-provider');
   const alternative = await fetchAlternativePublicCandles(
     symbol,

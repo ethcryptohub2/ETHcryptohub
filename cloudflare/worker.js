@@ -441,30 +441,57 @@ const worker = {
     return new Response('Staging service unavailable during migration.', { status: 503, headers });
   },
   async scheduled(controller, env, ctx) {
-    if (env.VERCEL === '1' || env.DISABLE_BACKGROUND_SCANNER === 'true') {
+    if (env.VERCEL === '1') {
       return;
     }
     const cronExpr = typeof controller?.cron === 'string' && controller.cron ? controller.cron : '*/2 * * * *';
     const scheduledTime = String(controller?.scheduledTime ?? Date.now());
-    const request = new Request('https://internal.smartexit/api/internal/scanner-cron', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-smartexit-cron': cronExpr,
-        'x-smartexit-cron-time': scheduledTime,
-        'x-smartexit-internal-cron': 'cloudflare-worker',
-      },
-      body: JSON.stringify({ cron: cronExpr, scheduledTime }),
-    });
-    ctx.waitUntil(
-      next.fetch(request, env, ctx).then(async (res) => {
-        if (!res.ok) {
-          console.error('[WorkerCron] Scheduled scanner returned non-OK status:', res.status);
-        }
-      }).catch((error) => {
-        console.error('[WorkerCron] Scheduled scanner failed:', error instanceof Error ? error.message : String(error));
-      }),
-    );
+    const tasks = [];
+    if (env.DISABLE_BACKGROUND_SCANNER !== 'true') {
+      const scannerRequest = new Request('https://internal.smartexit/api/internal/scanner-cron', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-smartexit-cron': cronExpr,
+          'x-smartexit-cron-time': scheduledTime,
+          'x-smartexit-internal-cron': 'cloudflare-worker',
+        },
+        body: JSON.stringify({ cron: cronExpr, scheduledTime }),
+      });
+      tasks.push(
+        next.fetch(scannerRequest, env, ctx).then(async (res) => {
+          if (!res.ok) {
+            console.error('[WorkerCron] Scheduled scanner returned non-OK status:', res.status);
+          }
+        }).catch((error) => {
+          console.error('[WorkerCron] Scheduled scanner failed:', error instanceof Error ? error.message : String(error));
+        }),
+      );
+    }
+    if (env.DISABLE_SQUARE_WORKER !== 'true') {
+      const squareRequest = new Request('https://internal.smartexit/api/internal/square-cron', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-smartexit-cron': cronExpr,
+          'x-smartexit-cron-time': scheduledTime,
+          'x-smartexit-internal-cron': 'cloudflare-worker',
+        },
+        body: JSON.stringify({ cron: cronExpr, scheduledTime }),
+      });
+      tasks.push(
+        next.fetch(squareRequest, env, ctx).then(async (res) => {
+          if (!res.ok) {
+            console.error('[WorkerCron] Scheduled Square worker returned non-OK status:', res.status);
+          }
+        }).catch((error) => {
+          console.error('[WorkerCron] Scheduled Square worker failed:', error instanceof Error ? error.message : String(error));
+        }),
+      );
+    }
+    if (tasks.length > 0) {
+      ctx.waitUntil(Promise.allSettled(tasks));
+    }
   }
 };
 export default worker;

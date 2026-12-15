@@ -514,6 +514,7 @@ function unavailableCandidate(
     lastPrice: number | null;
     priceChangePercent24h: number | null;
     quoteVolume24h: number;
+    dataProvider?: string;
   },
   config: ScannerConfiguration,
   marketRank: MarketRank[],
@@ -524,6 +525,7 @@ function unavailableCandidate(
     baseAsset: market.baseAsset,
     quoteAsset: market.quoteAsset,
     marketRank,
+    dataProvider: market.dataProvider,
     price: market.lastPrice,
     priceChangePercent24h: market.priceChangePercent24h,
     quoteVolume24h: market.quoteVolume24h,
@@ -885,6 +887,7 @@ export class BinanceMarketScannerService implements MarketScannerProvider {
       lastPrice: number | null;
       priceChangePercent24h: number | null;
       quoteVolume24h: number;
+      dataProvider?: string;
     },
     marketUpdatedAt: string,
     config: ScannerConfiguration,
@@ -1076,6 +1079,7 @@ export class BinanceMarketScannerService implements MarketScannerProvider {
       baseAsset: market.baseAsset,
       quoteAsset: market.quoteAsset,
       marketRank,
+      dataProvider: market.dataProvider ?? exchange,
       price: market.lastPrice,
       priceChangePercent24h: market.priceChangePercent24h,
       quoteVolume24h: market.quoteVolume24h,

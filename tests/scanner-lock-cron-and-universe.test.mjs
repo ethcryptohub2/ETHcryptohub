@@ -301,3 +301,32 @@ test('scanner-cron route rejects unauthorized public requests without internal h
   const res = await scannerCronPost(req);
   assert.equal(res.status, 403);
 });
+
+import { fetchHubCandlesWithBackup } from '../lib/market-data-hub-client.ts';
+import { POST as squareCronPost } from '../app/api/internal/square-cron/route.ts';
+
+test('fetchHubCandlesWithBackup preserves HTTP 503 statusCode diagnostic instead of overwriting with invalid_response', async () => {
+  const diagnostics = [];
+  const res = await fetchHubCandlesWithBackup(
+    'ATOMUSDT',
+    '15m',
+    210,
+    {
+      primaryBaseUrl: 'https://hub.example.com',
+      apiKey: 'test-key',
+      fetchImpl: async () => new Response(JSON.stringify({ ok: false, error: 'Market data unavailable.' }), { status: 503 }),
+    },
+    { forceRefresh: true, onProviderDiagnostic: (d) => diagnostics.push(d) },
+  );
+  assert.equal(res, null);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].provider, 'HUB_PRIMARY');
+  assert.equal(diagnostics[0].outcome, 'http_error');
+  assert.equal(diagnostics[0].statusCode, 503);
+});
+
+test('square-cron route rejects unauthorized public requests without internal header', async () => {
+  const req = new Request('https://example.com/api/internal/square-cron', { method: 'POST' });
+  const res = await squareCronPost(req);
+  assert.equal(res.status, 403);
+});
