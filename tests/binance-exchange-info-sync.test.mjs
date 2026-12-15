@@ -76,6 +76,31 @@ test('HTTP 403 trips access-block cooldown distinctly from 418 and 429 and catal
   binanceRateLimiter.reset();
 });
 
+test('durable catalog freshness reads Neon scanner_sync_state across isolates and flags stale catalog', async () => {
+  const { getDurableCatalogFreshness } = await import('../lib/scanner-coins.ts');
+  const now = Date.UTC(2026, 11, 15, 21, 0, 0);
+  const fresh = await getDurableCatalogFreshness(15 * 60_000, now, async () => ({
+    rows: [{
+      last_success_at: new Date(now - 5 * 60_000).toISOString(),
+      last_attempt_at: new Date(now - 5 * 60_000).toISOString(),
+      exchange_status: 'OK',
+    }],
+  }));
+  assert.equal(fresh.isStale, false);
+  assert.equal(fresh.ageMs, 5 * 60_000);
+  assert.equal(fresh.exchangeStatus, 'OK');
+
+  const stale = await getDurableCatalogFreshness(15 * 60_000, now, async () => ({
+    rows: [{
+      last_success_at: new Date(now - 60 * 60_000).toISOString(),
+      last_attempt_at: new Date(now - 2 * 60_000).toISOString(),
+      exchange_status: 'ERROR',
+    }],
+  }));
+  assert.equal(stale.isStale, true);
+  assert.equal(stale.exchangeStatus, 'ERROR');
+});
+
 test('exchangeInfo stops immediately on a Binance cooldown', async () => {
   let calls = 0;
   const request = async () => {
@@ -189,4 +214,29 @@ test('HTTP 403 trips access-block cooldown distinctly from 418 and 429 and catal
   assert.equal(status.statusCode, 403);
   assert.ok(status.cooldownUntil >= 1_000_000 + 120_000);
   binanceRateLimiter.reset();
+});
+
+test('durable catalog freshness reads Neon scanner_sync_state across isolates and flags stale catalog', async () => {
+  const { getDurableCatalogFreshness } = await import('../lib/scanner-coins.ts');
+  const now = Date.UTC(2026, 11, 15, 21, 0, 0);
+  const fresh = await getDurableCatalogFreshness(15 * 60_000, now, async () => ({
+    rows: [{
+      last_success_at: new Date(now - 5 * 60_000).toISOString(),
+      last_attempt_at: new Date(now - 5 * 60_000).toISOString(),
+      exchange_status: 'OK',
+    }],
+  }));
+  assert.equal(fresh.isStale, false);
+  assert.equal(fresh.ageMs, 5 * 60_000);
+  assert.equal(fresh.exchangeStatus, 'OK');
+
+  const stale = await getDurableCatalogFreshness(15 * 60_000, now, async () => ({
+    rows: [{
+      last_success_at: new Date(now - 60 * 60_000).toISOString(),
+      last_attempt_at: new Date(now - 2 * 60_000).toISOString(),
+      exchange_status: 'ERROR',
+    }],
+  }));
+  assert.equal(stale.isStale, true);
+  assert.equal(stale.exchangeStatus, 'ERROR');
 });

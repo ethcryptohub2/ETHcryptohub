@@ -1305,6 +1305,7 @@ async function executeCoordinatedV2Cycle(options: {
     if (inFlightProgress) {
       await Promise.resolve(inFlightProgress).catch(() => {});
     }
+    await binanceRateLimiter.flushPersistence().catch(() => {});
     await releaseGlobalV2Lock();
   }
 }

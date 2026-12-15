@@ -464,6 +464,41 @@ export async function getEnabledFailoverScannerSymbols(queryDb = query): Promise
   return deduplicateCanonicalScannerCoins(coins.rows).eligible.map((coin) => coin.symbol);
 }
 
+export async function getDurableCatalogFreshness(
+  maxAgeMs = 15 * 60_000,
+  now = Date.now(),
+  queryDb = query,
+): Promise<{
+  lastSuccessAt: string | null;
+  lastAttemptAt: string | null;
+  ageMs: number | null;
+  isStale: boolean;
+  exchangeStatus: string;
+}> {
+  const result = await queryDb<{
+    last_success_at: string | null;
+    last_attempt_at: string | null;
+    exchange_status: string | null;
+  }>(
+    `SELECT last_success_at, last_attempt_at, exchange_status
+       FROM public.scanner_sync_state
+      WHERE singleton = TRUE
+      LIMIT 1`,
+  );
+  const row = result.rows[0];
+  const lastSuccessAt = row?.last_success_at ?? null;
+  const lastAttemptAt = row?.last_attempt_at ?? null;
+  const parsedSuccess = lastSuccessAt ? Date.parse(lastSuccessAt) : NaN;
+  const ageMs = Number.isFinite(parsedSuccess) ? Math.max(0, now - parsedSuccess) : null;
+  return {
+    lastSuccessAt,
+    lastAttemptAt,
+    ageMs,
+    isStale: ageMs === null || ageMs >= maxAgeMs,
+    exchangeStatus: row?.exchange_status ?? 'UNKNOWN',
+  };
+}
+
 export async function getScannerSyncState() {
   const result = await query(
     `SELECT last_attempt_at, last_success_at, discovered_count, newly_added_count,

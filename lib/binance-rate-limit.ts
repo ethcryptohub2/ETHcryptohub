@@ -327,6 +327,10 @@ class BinanceRateLimitCoordinator {
     this.persistStatus(now, permit.probeToken ?? undefined);
   }
 
+  async flushPersistence(): Promise<void> {
+    await this.persistenceTail;
+  }
+
   private persistStatus(now: number, expectedProbeToken?: string): void {
     if (!this.persistence) return;
     const snapshot = this.getStatus(now);
