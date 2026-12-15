@@ -56,11 +56,9 @@ export function assertBinanceExecutionProvider(dataProvider?: string): void {
   }
 }
 
-const RESEARCH_EXCHANGES = ['BYBIT', 'OKX', 'GATEIO', 'AI_HUB', 'PUBLIC'] as const;
-
 export function resolveSignalPersistenceTarget(dataProvider?: string): {
   executable: boolean;
-  exchange: 'BINANCE' | (typeof RESEARCH_EXCHANGES)[number];
+  exchange: 'BINANCE' | 'BYBIT' | 'OKX' | 'GATEIO' | 'AI_HUB' | 'PUBLIC';
   priceSource: string;
 } {
   const provider = dataProvider?.trim().toUpperCase() ?? '';
