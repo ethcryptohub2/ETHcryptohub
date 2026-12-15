@@ -144,6 +144,55 @@ export function parseBinanceUsdtPerpetuals(body: unknown): BinanceContractMetada
     }));
 }
 
+export function classifyBinanceExchangeInfoStatus(status: number): 'rate_limit' | 'access_restricted' | 'retryable' | 'client_error' {
+  if (status === 418 || status === 429) return 'rate_limit';
+  if (status === 401 || status === 403 || status === 451) return 'access_restricted';
+  if (status === 408 || status >= 500) return 'retryable';
+  return 'client_error';
+}
+
+export function classifyExchangeInfoBody(body: string): string {
+  const text = body.toLowerCase();
+  if (text.includes('restricted location')) return 'restricted_location';
+  if (text.includes('error 1020') || text.includes('error 1010') || text.includes('attention required')) return 'edge_block';
+  if (text.includes('cloudflare') && text.includes('<html')) return 'edge_block';
+  if (text.includes('way too many') || text.includes('"-1003"') || text.includes('-1003')) return 'rate_limit_body';
+  if (text.includes('<html')) return 'html_block';
+  if (text.includes('"code"') || text.includes('"msg"')) return 'binance_json';
+  if (!text.trim()) return 'empty';
+  return 'unclassified';
+}
+
+export function sanitizeExchangeInfoDiagnostic(value: string): string {
+  return value
+    .replace(/https?:\/\/\S+/gi, '[url]')
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
+}
+
+export function formatExchangeInfoHttpFailure(input: {
+  status: number;
+  server: string | null;
+  cfRay: string | null;
+  body: string;
+}): string {
+  const kind = classifyBinanceExchangeInfoStatus(input.status);
+  const bodyClass = classifyExchangeInfoBody(input.body);
+  const server = sanitizeExchangeInfoDiagnostic(input.server ?? '');
+  const ray = sanitizeExchangeInfoDiagnostic(input.cfRay ?? '').slice(0, 32);
+  const excerpt = sanitizeExchangeInfoDiagnostic(input.body);
+  const origin = [
+    kind,
+    bodyClass,
+    server ? `server=${server}` : '',
+    ray ? `cf-ray=${ray}` : '',
+  ].filter(Boolean).join(', ');
+  const bodyText = excerpt ? ` body=${excerpt}` : '';
+  return `Binance exchange information failed with HTTP ${input.status} (${origin}). Existing scanner settings were left unchanged.${bodyText}`.slice(0, 380);
+}
+
 export function classifyExchangeInfoFailure(error: unknown, statusCode?: number): string {
   const status = statusCode ? ` HTTP ${statusCode}` : '';
   if (error instanceof BinanceMarketDataError) return error.message;
@@ -162,12 +211,16 @@ export async function fetchBinanceUsdtPerpetuals(
       const response = await fetchWithBackoff(request, `${BINANCE_FUTURES_BASE_URL}/fapi/v1/exchangeInfo`);
       if (!response.ok) {
         lastStatus = response.status;
-        const blocked = response.status === 401 || response.status === 403 || response.status === 451;
+        const body = await response.text().catch(() => '');
+        const kind = classifyBinanceExchangeInfoStatus(response.status);
         throw Object.assign(
-          new BinanceMarketDataError(
-            `Binance exchange information failed with HTTP ${response.status}. Existing scanner settings were left unchanged.`,
-          ),
-          { blocked },
+          new BinanceMarketDataError(formatExchangeInfoHttpFailure({
+            status: response.status,
+            server: response.headers.get('server'),
+            cfRay: response.headers.get('cf-ray'),
+            body,
+          })),
+          { blocked: kind !== 'retryable', retryable: kind === 'retryable' },
         );
       }
       return parseBinanceUsdtPerpetuals(await response.json());
@@ -246,6 +299,7 @@ export class BinanceFuturesMarketsService implements FuturesMarketsProvider {
               priceChangePercent24h: null,
               quoteVolume24h: 0,
               tradeCount24h: 0,
+              dataProvider: 'BINANCE',
             };
           }
           return {
@@ -257,6 +311,7 @@ export class BinanceFuturesMarketsService implements FuturesMarketsProvider {
             priceChangePercent24h: Number(ticker.priceChangePercent),
             quoteVolume24h: Number(ticker.quoteVolume),
             tradeCount24h: ticker.count,
+            dataProvider: 'BINANCE',
           };
         })
         .sort(

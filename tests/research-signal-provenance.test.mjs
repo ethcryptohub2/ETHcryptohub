@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveSignalPersistenceTarget } from '../lib/notifications.ts';
+import { describeScannerCandidateProvenance, resolveSignalPersistenceTarget } from '../lib/notifications.ts';
 
 test('failover providers persist as non-executable research signals', () => {
   assert.deepEqual(resolveSignalPersistenceTarget('BINANCE'), {
@@ -8,7 +8,8 @@ test('failover providers persist as non-executable research signals', () => {
     exchange: 'BINANCE',
     priceSource: 'BINANCE_USDM_TICKER_LAST_PRICE',
   });
-  assert.equal(resolveSignalPersistenceTarget(undefined).executable, true);
+  assert.equal(resolveSignalPersistenceTarget(undefined).executable, false);
+  assert.equal(resolveSignalPersistenceTarget('').priceSource, 'UNSPECIFIED');
   const bybit = resolveSignalPersistenceTarget('BYBIT_PUBLIC');
   assert.equal(bybit.executable, false);
   assert.equal(bybit.exchange, 'BYBIT');
@@ -21,6 +22,31 @@ test('failover providers persist as non-executable research signals', () => {
     assert.equal(target.executable, false, provider);
     assert.notEqual(target.exchange, 'BINANCE', provider);
   }
+});
+
+test('a ZECUSDT OKX READY candidate stays research-only and does not claim Binance market data', () => {
+  const provenance = describeScannerCandidateProvenance('OKX');
+  assert.deepEqual(provenance, {
+    executionVenue: 'BINANCE',
+    marketDataProvider: 'OKX',
+    executionEligible: false,
+  });
+  for (const provider of ['BYBIT_PUBLIC', 'GATEIO_PUBLIC', 'HUB_PRIMARY', undefined]) {
+    const candidate = describeScannerCandidateProvenance(provider);
+    assert.equal(candidate.executionVenue, 'BINANCE');
+    assert.equal(candidate.executionEligible, false, String(provider));
+    assert.notEqual(candidate.marketDataProvider, 'BINANCE', String(provider));
+  }
+  assert.equal(describeScannerCandidateProvenance('BINANCE').executionEligible, true);
+});
+
+test('signal write failures identify the normalize function privilege without inventing a signal', async () => {
+  const { classifySignalWriteFailure } = await import('../lib/scanner-provenance.ts');
+  assert.deepEqual(
+    classifySignalWriteFailure(new Error('permission denied for function normalize_signal_symbol')),
+    { code: 'schema_privilege', detail: 'normalize_signal_symbol' },
+  );
+  assert.equal(classifySignalWriteFailure(new Error('duplicate key value violates unique constraint')).code, 'duplicate');
 });
 
 test('incomplete Binance exchangeInfo cannot replace the saved universe', async () => {

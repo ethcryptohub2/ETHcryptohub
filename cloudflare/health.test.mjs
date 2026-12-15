@@ -4,6 +4,7 @@ import {
   classifyHealthError,
   databaseRouteKind,
   dependencyStatusFor,
+  healthDeadlineResult,
   healthProbeDiagnostic,
   healthResultTtlMs,
   isStagingAuthDatabaseUri,
@@ -99,6 +100,12 @@ test('authentication failures are not retried and do not look transient', async 
   }), 'unavailable');
   assert.equal(healthResultTtlMs({ ready: true }), 60_000);
   assert.equal(healthResultTtlMs({ ready: false, checks: { authDatabase: 'timeout' } }), 5_000);
+  const deadline = healthDeadlineResult('2026-12-15T15:46:00.000Z');
+  assert.equal(deadline.ready, false);
+  assert.equal(deadline.dependencyStatus, 'degraded');
+  assert.equal(deadline.checks.healthDeadline, 'timeout');
+  assert.equal(healthResultTtlMs(deadline), 5_000);
+  assert.equal(dependencyStatusFor(deadline), 'degraded');
   assert.equal(databaseRouteKind('postgresql://role:secret@ep-twilight-rain-biwkxoyf-pooler.c-5.ap-southeast-1.aws.neon.tech/smartexit_clean_staging'), 'pooler');
   assert.equal(databaseRouteKind('postgresql://role:secret@ep-twilight-rain-biwkxoyf.c-5.ap-southeast-1.aws.neon.tech/smartexit_clean_staging'), 'direct');
 });

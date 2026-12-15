@@ -8,6 +8,7 @@ import {
   type BinanceContractMetadata,
 } from '../smartexit/apps/api/src/services/binance-futures-markets';
 import type { MarketScannerCandidate } from '../smartexit/apps/api/src/services/market-scanner';
+import { describeScannerCandidateProvenance } from './scanner-provenance';
 import type { ScannerCoverage, ScannerInstrument, ScannerRank } from './scanner-universe';
 import watchlist from '../deploy/market-worker/soak-watchlist.json' with { type: 'json' };
 
@@ -537,6 +538,11 @@ export async function upsertScannerCandidates(client: PoolClient, candidates: Ma
   const timeframes: string[] = [];
   const payloads: string[] = [];
   for (const candidate of candidates) {
+    const provenance = describeScannerCandidateProvenance(candidate.dataProvider);
+    candidate.dataProvider = provenance.marketDataProvider;
+    candidate.executionVenue = provenance.executionVenue;
+    candidate.marketDataProvider = provenance.marketDataProvider;
+    candidate.executionEligible = provenance.executionEligible;
     symbols.push(candidate.symbol);
     timeframes.push(candidate.timeframe);
     payloads.push(JSON.stringify(candidate));

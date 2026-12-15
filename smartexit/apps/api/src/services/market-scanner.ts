@@ -97,6 +97,9 @@ export type MarketRank = 'TOP_VOLUME' | 'TOP_GAINER' | 'TOP_LOSER';
 export interface MarketScannerCandidate {
   symbol: string;
   dataProvider?: string;
+  executionVenue?: 'BINANCE';
+  marketDataProvider?: string;
+  executionEligible?: boolean;
   scannedAt?: string;
   baseAsset: string;
   quoteAsset: string;
@@ -1079,7 +1082,7 @@ export class BinanceMarketScannerService implements MarketScannerProvider {
       baseAsset: market.baseAsset,
       quoteAsset: market.quoteAsset,
       marketRank,
-      dataProvider: market.dataProvider ?? exchange,
+      dataProvider: market.dataProvider ?? 'UNSPECIFIED',
       price: market.lastPrice,
       priceChangePercent24h: market.priceChangePercent24h,
       quoteVolume24h: market.quoteVolume24h,

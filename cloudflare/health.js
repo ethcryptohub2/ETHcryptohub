@@ -73,6 +73,7 @@ export function databaseRouteKind(uri) {
 
 export function healthResultTtlMs(result) {
   if (result?.ready) return 60_000;
+  if (result?.checks?.healthDeadline === 'timeout') return 5_000;
   const categories = [
     result?.checks?.database,
     result?.checks?.authDatabase,
@@ -82,8 +83,27 @@ export function healthResultTtlMs(result) {
   return categories.some((category) => isTransientHealthCategory(category)) ? 5_000 : 30_000;
 }
 
+export function healthDeadlineResult(checkedAt = new Date().toISOString()) {
+  return {
+    ready: false,
+    database: false,
+    authDatabase: false,
+    customerDatabase: false,
+    scannerDatabase: false,
+    adminDatabase: false,
+    squareDatabase: false,
+    mongo: false,
+    supabaseAuth: 'not-used',
+    aiHub: false,
+    checks: { healthDeadline: 'timeout', database: 'timeout' },
+    checkedAt,
+    dependencyStatus: 'degraded',
+  };
+}
+
 export function dependencyStatusFor(result) {
   if (result?.ready) return 'ok';
+  if (result?.checks?.healthDeadline === 'timeout') return 'degraded';
   const categories = [
     result?.checks?.database,
     result?.checks?.authDatabase,
@@ -288,8 +308,10 @@ async function inspect(env) {
                 ('public.users','id'),('public.users','email')
               ) AS required(relation_name, column_name)
           ), false) AS customer_columns,
-          has_function_privilege(current_user, 'public.signal_quality_allows(bigint)', 'EXECUTE') AS quality_function
+          has_function_privilege(current_user, 'public.signal_quality_allows(bigint)', 'EXECUTE') AS quality_function,
+          has_function_privilege(current_user, 'public.normalize_signal_symbol(text)', 'EXECUTE') AS normalize_signal_symbol
       `;
+      checks.signalPersistencePrivilege = row?.normalize_signal_symbol === true ? 'ok' : 'permissions';
       const ready = row?.db === 'smartexit_clean_staging' &&
         row?.role === 'smartexit_cf_customer_staging' &&
         row?.customer_columns && row?.quality_function;
@@ -391,7 +413,13 @@ export async function health(env) {
   if (Date.now() < expires && last) return last;
   const isWorkersRuntime = typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
   if (isWorkersRuntime) {
-    const result = await inspect(env);
+    let result;
+    try {
+      result = await withProbeTimeout(inspect(env), 20_000);
+    } catch (error) {
+      if (classifyHealthError(error) !== 'timeout') throw error;
+      result = healthDeadlineResult();
+    }
     last = result;
     expires = Date.now() + healthResultTtlMs(result);
     return result;

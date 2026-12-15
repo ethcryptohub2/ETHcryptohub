@@ -32,6 +32,7 @@ import {
   persistSignalScan,
   processSignalLifecycle,
 } from './notifications';
+import { describeScannerCandidateProvenance } from './scanner-provenance';
 import { triggerImmediateSquarePublishForSignals } from './social-automation/instant-publish';
 import {
   getEnabledScannerSymbols,
@@ -906,9 +907,16 @@ async function executeCoordinatedV2Cycle(options: {
           });
         }
         for (const candidate of result.candidates) {
-          candidate.dataProvider = providerBySymbol.get(candidate.symbol) ??
+          const observedProvider = providerBySymbol.get(candidate.symbol) ??
             marketSnapshot.symbols.find((market) => market.symbol === candidate.symbol)?.dataProvider ??
-            (failoverActive ? 'UNAVAILABLE' : 'BINANCE');
+            candidate.dataProvider;
+          const provenance = describeScannerCandidateProvenance(
+            observedProvider ?? (failoverActive ? 'UNAVAILABLE' : undefined),
+          );
+          candidate.dataProvider = provenance.marketDataProvider;
+          candidate.executionVenue = provenance.executionVenue;
+          candidate.marketDataProvider = provenance.marketDataProvider;
+          candidate.executionEligible = provenance.executionEligible;
         }
         const cbNow = binanceRateLimiter.getStatus().state;
         const candidateBySymbol = new Map(result.candidates.map((c) => [c.symbol, c]));

@@ -23,6 +23,12 @@ import type {
   ScannerConfiguration,
 } from '../smartexit/apps/api/src/services/market-scanner';
 import type { FuturesMarketSnapshot } from '../smartexit/apps/api/src/services/binance-futures-markets';
+import {
+  classifySignalWriteFailure,
+  describeScannerCandidateProvenance,
+  readyCandidateRejection,
+  resolveSignalPersistenceTarget,
+} from './scanner-provenance';
 
 const TIMEFRAMES: ScannerConfiguration['timeframe'][] = ['5m', '15m', '1h', '4h'];
 const DEFAULT_VALIDITY: Record<ScannerConfiguration['timeframe'], number> = {
@@ -56,30 +62,12 @@ export function assertBinanceExecutionProvider(dataProvider?: string): void {
   }
 }
 
-export function resolveSignalPersistenceTarget(dataProvider?: string): {
-  executable: boolean;
-  exchange: 'BINANCE' | 'BYBIT' | 'OKX' | 'GATEIO' | 'AI_HUB' | 'PUBLIC';
-  priceSource: string;
-} {
-  const provider = dataProvider?.trim().toUpperCase() ?? '';
-  if (!provider || provider === 'BINANCE') {
-    return {
-      executable: true,
-      exchange: 'BINANCE',
-      priceSource: 'BINANCE_USDM_TICKER_LAST_PRICE',
-    };
-  }
-  const exchange = provider.startsWith('BYBIT')
-    ? 'BYBIT'
-    : provider.startsWith('OKX')
-      ? 'OKX'
-      : provider.startsWith('GATE')
-        ? 'GATEIO'
-        : provider.includes('HUB')
-          ? 'AI_HUB'
-          : 'PUBLIC';
-  return { executable: false, exchange, priceSource: provider.slice(0, 64) };
-}
+export {
+  classifySignalWriteFailure,
+  describeScannerCandidateProvenance,
+  readyCandidateRejection,
+  resolveSignalPersistenceTarget,
+};
 
 export interface NotificationSystemSettings {
   enabled: boolean;
@@ -327,22 +315,28 @@ async function insertSignalWithOutcome(
 ): Promise<{ id: string; approvedEvent: FinalApprovedSignalEvent; executable: boolean } | null> {
   const persistence = resolveSignalPersistenceTarget(candidate.dataProvider);
   if (persistence.executable) assertBinanceExecutionProvider(candidate.dataProvider);
+  if (candidate.status !== 'READY') return null;
+  const rejection = readyCandidateRejection(candidate, settings.minimumSetupScore);
+  if (rejection) {
+    if (candidate.status === 'READY') {
+      const provenance = resolveSignalPersistenceTarget(candidate.dataProvider);
+      console.warn('[SignalScan] ready candidate rejected', {
+        symbol: candidate.symbol,
+        timeframe: candidate.timeframe,
+        side: candidate.side,
+        rejection,
+        marketDataProvider: candidate.dataProvider ?? 'UNSPECIFIED',
+        executionVenue: 'BINANCE',
+        executionEligible: provenance.executable,
+      });
+    }
+    return null;
+  }
   if (
-    candidate.status !== 'READY' ||
-    (candidate.side !== 'LONG' && candidate.side !== 'SHORT') ||
+    candidate.side !== 'LONG' && candidate.side !== 'SHORT' ||
     !candidate.setup ||
     candidate.score.value === null ||
-    candidate.score.value < settings.minimumSetupScore ||
     !candidate.lastCandleCloseAt ||
-    ![
-      candidate.setup.entryPrice,
-      candidate.setup.initialStop,
-      candidate.setup.tp1,
-      candidate.setup.tp2,
-      candidate.setup.tp3,
-      candidate.price ?? candidate.setup.entryPrice,
-    ].every((value) => Number.isFinite(value) && value > 0) ||
-    !Number.isFinite(candidate.supertrend.atr) ||
     !candidate.supertrend.atr
   ) return null;
 
@@ -389,7 +383,18 @@ async function insertSignalWithOutcome(
     duplicate: false,
     inputSnapshot: candidate,
   });
-  if (!quality.effectiveApproved) return null;
+  if (!quality.effectiveApproved) {
+    console.warn('[SignalScan] ready candidate rejected', {
+      symbol: candidate.symbol,
+      timeframe: candidate.timeframe,
+      side: candidate.side,
+      rejection: 'quality_gate',
+      marketDataProvider: candidate.dataProvider ?? 'UNSPECIFIED',
+      executionVenue: 'BINANCE',
+      executionEligible: persistence.executable,
+    });
+    return null;
+  }
   const validityMinutes = settings.validityMinutes[candidate.timeframe] ?? DEFAULT_VALIDITY[candidate.timeframe];
   const inserted = await client.query<{ id: string }>(
     `INSERT INTO public.market_signals (
@@ -615,7 +620,13 @@ export async function persistSignalScan(
       }
     });
   } catch (error) {
-    await recordSignalPersistenceFailure('STANDARD', 'persistSignalScan', error);
+    const classified = classifySignalWriteFailure(error);
+    console.warn('[SignalScan] persistence rejected', {
+      rejection: classified.code,
+      detail: classified.detail,
+    });
+    const recorded = new Error(`rejection=${classified.code} detail=${classified.detail}`);
+    await recordSignalPersistenceFailure('STANDARD', 'persistSignalScan', recorded);
     throw error;
   }
 
