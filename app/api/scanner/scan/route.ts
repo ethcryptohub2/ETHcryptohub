@@ -8,6 +8,7 @@ import { binanceRateLimiter } from '../../../../lib/binance-rate-limit';
 import { ensureBinanceCooldownHydrated } from '../../../../lib/binance-rate-limit-db';
 import { forwardRequestToBackend, shouldForwardToBackend } from '../../../../lib/backend-proxy';
 import { triggerCoordinatedV2Scan } from '../../../../lib/scanner-scheduler';
+import { acquireExecutionLock, releaseExecutionLock } from '../../../../lib/scanner-lock';
 import { guardedPost } from '../../../../lib/http';
 import { z } from 'zod';
 
@@ -22,43 +23,6 @@ const scanRequestSchema = z.object({
 }).strict();
 
 const noStore = { 'Cache-Control': 'no-store' };
-
-async function checkAndAcquireScanLock(): Promise<{ acquired: boolean; lastResult?: unknown }> {
-  try {
-    const { authQuery } = await import('../../../../lib/db');
-    const res = await authQuery<{ value_json: { lockedAt: number; status: string; lastResult?: unknown } }>(
-      `SELECT value_json FROM public.app_settings WHERE key = 'scanner_execution_lock'`,
-    );
-    const lock = res.rows[0]?.value_json;
-    const now = Date.now();
-    if (lock && lock.status === 'RUNNING' && typeof lock.lockedAt === 'number' && now - lock.lockedAt < 60_000) {
-      return { acquired: false, lastResult: lock.lastResult };
-    }
-    await authQuery(
-      `INSERT INTO public.app_settings (key, value_json, updated_at)
-       VALUES ('scanner_execution_lock', $1::jsonb, NOW())
-       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
-      [JSON.stringify({ lockedAt: now, status: 'RUNNING', startedAt: new Date().toISOString() })],
-    );
-    return { acquired: true };
-  } catch {
-    return { acquired: true };
-  }
-}
-
-async function releaseScanLock(resultData?: unknown): Promise<void> {
-  try {
-    const { authQuery } = await import('../../../../lib/db');
-    await authQuery(
-      `UPDATE public.app_settings
-       SET value_json = $1::jsonb, updated_at = NOW()
-       WHERE key = 'scanner_execution_lock'`,
-      [JSON.stringify({ lockedAt: Date.now(), status: 'IDLE', lastResult: resultData, completedAt: new Date().toISOString() })],
-    );
-  } catch {
-    // Non-blocking cleanup
-  }
-}
 
 export async function POST(request: NextRequest) {
   const csrfBlocked = guardedPost(request);
@@ -110,7 +74,7 @@ export async function POST(request: NextRequest) {
   }
 
   await ensureBinanceCooldownHydrated();
-  const lockStatus = await checkAndAcquireScanLock();
+  const lockStatus = await acquireExecutionLock();
   if (!lockStatus.acquired) {
     if (lockStatus.lastResult) {
       return NextResponse.json({
@@ -126,6 +90,7 @@ export async function POST(request: NextRequest) {
     }, { status: 429, headers: noStore });
   }
 
+  let lockReleaseResult: unknown = null;
   try {
     if (strategy === 'HIGH_RISK') {
       const scanStart = Date.now();
@@ -143,7 +108,7 @@ export async function POST(request: NextRequest) {
         completedAt: result.scannedAt,
         durationMs,
       };
-      await releaseScanLock(responseData);
+      lockReleaseResult = responseData;
       return NextResponse.json({
         ok: true,
         data: responseData,
@@ -157,7 +122,7 @@ export async function POST(request: NextRequest) {
     });
 
     if (v2State.state === 'RATE_LIMIT_COOLDOWN' && v2State.cooldownUntil) {
-      await releaseScanLock(v2State);
+      lockReleaseResult = { state: v2State.state, cooldownUntil: v2State.cooldownUntil };
       return NextResponse.json({
         ok: false,
         cooldown: true,
@@ -197,7 +162,14 @@ export async function POST(request: NextRequest) {
       circuitBreaker: binanceRateLimiter.getStatus(),
       v2State,
     };
-    await releaseScanLock(responseData);
+    lockReleaseResult = {
+      strategy: responseData.strategy,
+      cycleId: responseData.cycleId,
+      scannerStatus: responseData.scannerStatus,
+      successfulCount: responseData.successfulCount,
+      failedCount: responseData.failedCount,
+      completedAt: responseData.completedAt,
+    };
 
     return NextResponse.json({
       ok: true,
@@ -205,7 +177,6 @@ export async function POST(request: NextRequest) {
       data: responseData,
     }, { headers: noStore });
   } catch (error) {
-    await releaseScanLock(null);
     console.error('On-demand scan error:', error);
     const message = error instanceof SignalScanError
       ? error.message
@@ -213,6 +184,8 @@ export async function POST(request: NextRequest) {
         ? error.message
         : 'Scan cycle encountered an unexpected error.';
     return NextResponse.json({ error: message }, { status: 500, headers: noStore });
+  } finally {
+    await releaseExecutionLock(lockStatus.ownerId, lockReleaseResult);
   }
 }
 

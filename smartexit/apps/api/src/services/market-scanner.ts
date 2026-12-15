@@ -674,14 +674,18 @@ export class BinanceMarketScannerService implements MarketScannerProvider {
 
   async scan(config: ScannerConfiguration): Promise<MarketScannerResponse> {
     const snapshot = await this.markets.list();
+    const targetSymbols = config.symbols ? new Set(config.symbols) : null;
     const eligibleMarkets = snapshot.symbols
       .filter(
         (market) =>
-          market.quoteAsset === config.quoteAsset &&
+          (market.quoteAsset === config.quoteAsset ||
+            config.quoteAsset === 'ALL' ||
+            (targetSymbols !== null && targetSymbols.has(market.symbol))) &&
           market.contractType === 'PERPETUAL' &&
-          /^[\p{L}\p{N}]{2,30}$/u.test(market.symbol) &&
+          /^[\p{L}\p{N}_]{2,30}$/u.test(market.symbol) &&
           /^[\p{L}\p{N}]{1,20}$/u.test(market.baseAsset) &&
-          market.symbol === `${market.baseAsset}${market.quoteAsset}` &&
+          (market.symbol === `${market.baseAsset}${market.quoteAsset}` ||
+            market.symbol === `${market.baseAsset}${market.quoteAsset}_PERP`) &&
           market.lastPrice !== null &&
           market.lastPrice > 0,
       )
@@ -693,7 +697,6 @@ export class BinanceMarketScannerService implements MarketScannerProvider {
       string,
       { market: (typeof eligibleMarkets)[number]; ranks: Set<MarketRank> }
     >();
-    const targetSymbols = config.symbols ? new Set(config.symbols) : null;
     const addRankedMarkets = (markets: (typeof eligibleMarkets)[number][], rank: MarketRank): void => {
       for (const market of markets) {
         if (targetSymbols && !targetSymbols.has(market.symbol)) continue;

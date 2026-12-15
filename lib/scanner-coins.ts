@@ -12,7 +12,44 @@ import type { ScannerCoverage, ScannerInstrument, ScannerRank } from './scanner-
 import watchlist from '../deploy/market-worker/soak-watchlist.json' with { type: 'json' };
 
 const EXCHANGE = 'BINANCE';
+const ALLOWED_EXCHANGES = new Set(['BINANCE', 'BINANCE_COINM']);
 const CONTRACT = 'PERPETUAL';
+const SUPPORTED_USDM_QUOTES = new Set(['USDT', 'USDC', 'USD1', 'U']);
+
+export type ScannerUniverseBucket =
+  | 'CRYPTO_USDM_PERPETUAL'
+  | 'CRYPTO_COINM_PERPETUAL'
+  | 'TRADFI_FUTURES'
+  | 'DELIVERY_FUTURES'
+  | 'UNSUPPORTED';
+
+export function classifyScannerUniverseBucket(coin: {
+  symbol: string;
+  quote_asset: string;
+  contract_type: string;
+  asset_class?: string | null;
+}): ScannerUniverseBucket {
+  const assetClass = (coin.asset_class ?? '').toUpperCase();
+  const contractType = coin.contract_type.toUpperCase();
+  const quoteAsset = coin.quote_asset.toUpperCase();
+  const symbol = coin.symbol.toUpperCase();
+
+  if (assetClass.startsWith('TRADFI_') || contractType === 'TRADIFI_PERPETUAL') {
+    return 'TRADFI_FUTURES';
+  }
+  if (contractType === 'CURRENT_QUARTER' || contractType === 'NEXT_QUARTER') {
+    return 'DELIVERY_FUTURES';
+  }
+  if (contractType === CONTRACT) {
+    if (SUPPORTED_USDM_QUOTES.has(quoteAsset) && symbol.endsWith(quoteAsset)) {
+      return 'CRYPTO_USDM_PERPETUAL';
+    }
+    if ((quoteAsset === 'USD' && symbol.endsWith('USD_PERP')) || quoteAsset === 'BTC') {
+      return 'CRYPTO_COINM_PERPETUAL';
+    }
+  }
+  return 'UNSUPPORTED';
+}
 
 export class ScannerSyncError extends Error {
   constructor(message: string) {
@@ -39,14 +76,13 @@ export interface ScannerCoin {
 
 export function isEligibleScannerCoin(coin: Pick<ScannerCoin,
   'symbol' | 'base_asset' | 'quote_asset' | 'exchange' | 'contract_type' | 'trading_status' | 'is_enabled'
->): boolean {
-  return coin.exchange === EXCHANGE &&
-    coin.quote_asset === 'USDT' &&
-    coin.contract_type === CONTRACT &&
+> & { asset_class?: string | null }): boolean {
+  const bucket = classifyScannerUniverseBucket(coin);
+  return ALLOWED_EXCHANGES.has(coin.exchange) &&
+    (bucket === 'CRYPTO_USDM_PERPETUAL' || bucket === 'CRYPTO_COINM_PERPETUAL') &&
     coin.trading_status === 'TRADING' &&
     coin.is_enabled &&
-    /^[\p{L}\p{N}]{2,30}$/u.test(coin.symbol) &&
-    coin.symbol.endsWith('USDT') &&
+    /^[\p{L}\p{N}_]{2,30}$/u.test(coin.symbol) &&
     coin.symbol.length >= 5;
 }
 
@@ -330,15 +366,18 @@ export async function getScannerCoinUniverse(): Promise<ScannerCoin[]> {
 }
 
 export async function getEnabledScannerSymbols(queryDb = query): Promise<string[]> {
-  const coins = await queryDb<ScannerCoin>(
-    `SELECT id::text, symbol, base_asset, quote_asset, exchange, contract_type,
-            trading_status, is_enabled, is_admin_disabled, disable_reason,
-            first_listed_at, last_synced_at, updated_at
-       FROM public.scanner_coin_configs
-      WHERE exchange = 'BINANCE' AND quote_asset = 'USDT'
-        AND contract_type = 'PERPETUAL' AND trading_status = 'TRADING'
-        AND is_enabled = TRUE
-      ORDER BY symbol`,
+  const coins = await queryDb<ScannerCoin & { asset_class?: string | null }>(
+    `SELECT c.id::text, c.symbol, c.base_asset, c.quote_asset, c.exchange, c.contract_type,
+            c.trading_status, c.is_enabled, c.is_admin_disabled, c.disable_reason,
+            c.first_listed_at, c.last_synced_at, c.updated_at, u.asset_class
+       FROM public.scanner_coin_configs c
+       LEFT JOIN public.futures_universe_contracts u ON u.symbol = c.symbol
+      WHERE c.exchange IN ('BINANCE', 'BINANCE_COINM')
+        AND c.contract_type = 'PERPETUAL'
+        AND c.trading_status = 'TRADING'
+        AND c.is_enabled = TRUE
+        AND COALESCE(u.asset_class, 'CRYPTO') NOT LIKE 'TRADFI_%'
+      ORDER BY c.symbol`,
   );
   return coins.rows.filter(isEligibleScannerCoin).map((coin) => coin.symbol);
 }

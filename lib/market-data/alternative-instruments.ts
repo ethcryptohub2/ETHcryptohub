@@ -3,7 +3,7 @@ export type AlternativeMarketProvider = 'BYBIT_PUBLIC' | 'OKX_PUBLIC' | 'GATEIO_
 export interface AlternativeInstrument {
   providerSymbol: string;
   baseAsset: string;
-  quoteAsset: 'USDT';
+  quoteAsset: string;
   priceMultiplier: number;
   contractMultiplier: number | null;
 }
@@ -131,18 +131,17 @@ async function discoverOkx(request: typeof fetch, timeoutMs: number): Promise<Pr
   const records: ProviderInstrumentRecord[] = [];
   for (const value of body.data) {
     const item = asRecord(value);
-    if (
-      item?.state !== 'live' ||
-      item.settleCcy !== 'USDT' ||
-      typeof item.instId !== 'string'
-    ) continue;
-    const baseAsset = typeof item.ctValCcy === 'string'
+    if (item?.state !== 'live' || typeof item.instId !== 'string') continue;
+    const parts = item.instId.split('-');
+    const instQuote = parts[1]?.toUpperCase();
+    if (instQuote !== 'USDT' && instQuote !== 'USDC' && instQuote !== 'USD') continue;
+    const baseAsset = typeof item.ctValCcy === 'string' && instQuote !== 'USD'
       ? item.ctValCcy
-      : item.instId.split('-')[0];
+      : parts[0];
     records.push({
       providerSymbol: item.instId,
       baseAsset,
-      quoteAsset: 'USDT',
+      quoteAsset: instQuote,
       status: 'TRADING',
       contractMultiplier: positiveNumber(item.ctVal),
     });
@@ -236,20 +235,39 @@ export async function resolveAlternativeInstrument(
   timeoutMs = 3_000,
 ): Promise<AlternativeInstrument | null> {
   const symbol = canonicalSymbol.trim().toUpperCase();
-  if (!symbol.endsWith('USDT')) return null;
-  const targetBase = symbol.slice(0, -4);
+  let targetBase: string;
+  let targetQuote: string;
+  if (symbol.endsWith('USD_PERP')) {
+    targetBase = symbol.slice(0, -8);
+    targetQuote = 'USD';
+  } else if (symbol.endsWith('USDT')) {
+    targetBase = symbol.slice(0, -4);
+    targetQuote = 'USDT';
+  } else if (symbol.endsWith('USDC')) {
+    targetBase = symbol.slice(0, -4);
+    targetQuote = 'USDC';
+  } else if (symbol.endsWith('USD1')) {
+    targetBase = symbol.slice(0, -4);
+    targetQuote = 'USD1';
+  } else if (symbol.endsWith('U') && symbol.length >= 4) {
+    targetBase = symbol.slice(0, -1);
+    targetQuote = 'U';
+  } else {
+    return null;
+  }
   const targetUnits = parseUnitBase(targetBase);
   const records = await loadInstrumentRecords(provider, request, timeoutMs);
+  const canonicalMatchTarget = targetQuote === 'USD' ? `${targetBase}USD` : symbol;
   const matches = records
     .filter((record) => {
-      if (record.quoteAsset !== 'USDT') return false;
+      if (record.quoteAsset !== targetQuote) return false;
       const normalizedProviderSymbol = record.providerSymbol.replace(/[-_]/g, '').replace(/SWAP$/i, '').toUpperCase();
-      if (normalizedProviderSymbol === symbol) return true;
+      if (normalizedProviderSymbol === canonicalMatchTarget) return true;
       return parseUnitBase(record.baseAsset).root === targetUnits.root;
     })
     .sort((left, right) => {
-      const leftExact = left.providerSymbol.replace(/[-_]/g, '').replace(/SWAP$/i, '').toUpperCase() === symbol;
-      const rightExact = right.providerSymbol.replace(/[-_]/g, '').replace(/SWAP$/i, '').toUpperCase() === symbol;
+      const leftExact = left.providerSymbol.replace(/[-_]/g, '').replace(/SWAP$/i, '').toUpperCase() === canonicalMatchTarget;
+      const rightExact = right.providerSymbol.replace(/[-_]/g, '').replace(/SWAP$/i, '').toUpperCase() === canonicalMatchTarget;
       if (leftExact !== rightExact) return leftExact ? -1 : 1;
       const leftUnits = parseUnitBase(left.baseAsset).units;
       const rightUnits = parseUnitBase(right.baseAsset).units;
@@ -263,7 +281,7 @@ export async function resolveAlternativeInstrument(
   return {
     providerSymbol: match.providerSymbol,
     baseAsset: match.baseAsset,
-    quoteAsset: 'USDT',
+    quoteAsset: targetQuote,
     priceMultiplier,
     contractMultiplier: match.contractMultiplier,
   };

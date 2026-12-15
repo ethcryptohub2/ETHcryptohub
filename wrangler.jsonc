@@ -8,6 +8,11 @@
   ],
   "workers_dev": true,
   "preview_urls": false,
+  "triggers": {
+    "crons": [
+      "*/2 * * * *"
+    ]
+  },
   "assets": {
     "directory": ".open-next/assets",
     "binding": "ASSETS",

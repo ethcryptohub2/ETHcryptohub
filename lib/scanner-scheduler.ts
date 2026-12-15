@@ -182,7 +182,7 @@ async function persistCoinApiQuotaToDb(): Promise<void> {
 
 async function acquireGlobalV2Lock(now = Date.now()): Promise<boolean> {
   try {
-    const res = await safeDbQuery<{ value_json: { ownerId: string; leaseUntil: number } }>(
+    const res = await safeDbQuery<{ value_json: { ownerId: string; leaseUntil: number; startedAt?: string; heartbeatAt?: number } }>(
       `INSERT INTO public.app_settings (key, value_json, updated_at)
        VALUES ($1, $2::jsonb, NOW())
        ON CONFLICT (key) DO UPDATE
@@ -192,7 +192,12 @@ async function acquireGlobalV2Lock(now = Date.now()): Promise<boolean> {
        RETURNING value_json`,
       [
         SCANNER_V2_LOCK_KEY,
-        JSON.stringify({ ownerId: INSTANCE_OWNER_ID, leaseUntil: now + LOCK_TTL_MS }),
+        JSON.stringify({
+          ownerId: INSTANCE_OWNER_ID,
+          startedAt: new Date(now).toISOString(),
+          heartbeatAt: now,
+          leaseUntil: now + LOCK_TTL_MS,
+        }),
         now,
         INSTANCE_OWNER_ID,
       ],
@@ -203,12 +208,35 @@ async function acquireGlobalV2Lock(now = Date.now()): Promise<boolean> {
   }
 }
 
+async function renewGlobalV2Lock(now = Date.now()): Promise<boolean> {
+  try {
+    const res = await safeDbQuery<{ key: string }>(
+      `UPDATE public.app_settings
+       SET value_json = value_json || jsonb_build_object('heartbeatAt', $3::bigint, 'leaseUntil', $4::bigint),
+           updated_at = NOW()
+       WHERE key = $1
+         AND value_json->>'ownerId' = $2
+       RETURNING key`,
+      [SCANNER_V2_LOCK_KEY, INSTANCE_OWNER_ID, now, now + LOCK_TTL_MS],
+    );
+    return res.rows.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 async function releaseGlobalV2Lock(): Promise<void> {
-  await safeDbQuery(
-    `DELETE FROM public.app_settings
-      WHERE key = $1 AND value_json->>'ownerId' = $2`,
-    [SCANNER_V2_LOCK_KEY, INSTANCE_OWNER_ID],
-  );
+  try {
+    const db = await import('./db');
+    const query = db.authQuery ?? db.query;
+    await query(
+      `DELETE FROM public.app_settings
+        WHERE key = $1 AND value_json->>'ownerId' = $2`,
+      [SCANNER_V2_LOCK_KEY, INSTANCE_OWNER_ID],
+    );
+  } catch (error) {
+    console.warn('[ScannerScheduler] Failed to release scanner_v2_lock:', summarizeScannerError(error));
+  }
 }
 
 export interface ScannerV2PersistedState {
@@ -464,6 +492,8 @@ async function executeCoordinatedV2Cycle(options: {
     historicalCacheEnabled: mdSettings.historicalCacheEnabled,
   };
 
+  let cycleCompleted = false;
+  let inFlightProgress: Promise<void> | null = null;
   try {
     let failoverActive = cb.state === 'OPEN' && hasBackupLiveProvider;
 
@@ -582,7 +612,7 @@ async function executeCoordinatedV2Cycle(options: {
       ? [...orderedSymbols.slice(startCursor), ...orderedSymbols.slice(0, startCursor)]
       : orderedSymbols;
     const cycleSymbols = failoverActive
-      ? rotatedSymbols.slice(0, Math.min(maxSymbolsThisCycle, 8))
+      ? rotatedSymbols.slice(0, Math.min(maxSymbolsThisCycle, 6))
       : rotatedSymbols;
     const nextCycleCursor = orderedSymbols.length > 0
       ? (startCursor + cycleSymbols.length) % orderedSymbols.length
@@ -616,7 +646,6 @@ async function executeCoordinatedV2Cycle(options: {
     };
     await saveScannerV2State(runningState);
 
-    let cycleCompleted = false;
     const summary = await runHybridParallelWorkPool({
       cycleId,
       symbols: cycleSymbols,
@@ -630,6 +659,7 @@ async function executeCoordinatedV2Cycle(options: {
         let preSkipped = 0;
         const providerBySymbol = new Map<string, string>();
         const prefetchedCandles = new Map<string, CachedCandle[]>();
+        const prefetchFailed = new Set<string>();
         if (failoverActive) {
           const remainingBudget = Math.max(0, maxSymbolsThisCycle - failoverUsedCount);
           if (remainingBudget === 0 || (!hasAlternativeShadowProvider && !coinapiTracker.isEligible())) {
@@ -676,6 +706,7 @@ async function executeCoordinatedV2Cycle(options: {
                       ? { candles: response.candles as CachedCandle[], provider: response.provider }
                       : null);
                 if (!data) {
+                  prefetchFailed.add(sym);
                   failedPrefetches.set(sym, diagnostics.length
                     ? diagnostics
                     : [{ provider: 'all', outcome: 'invalid_candles' }]);
@@ -685,6 +716,7 @@ async function executeCoordinatedV2Cycle(options: {
                 }
                 return { sym, data };
               } catch (error) {
+                prefetchFailed.add(sym);
                 failedPrefetches.set(sym, diagnostics.length
                   ? diagnostics
                   : [{
@@ -708,11 +740,23 @@ async function executeCoordinatedV2Cycle(options: {
                 ? ((latest.close - first24h.close) / first24h.close) * 100
                 : 0;
               if (!marketSnapshot.symbols.some((m) => m.symbol === sym)) {
+                const quoteAsset = sym.endsWith('USD_PERP')
+                  ? 'USD'
+                  : sym.endsWith('USDC')
+                    ? 'USDC'
+                    : sym.endsWith('USD1')
+                      ? 'USD1'
+                      : sym.endsWith('BTC')
+                        ? 'BTC'
+                        : 'USDT';
+                const baseAsset = sym.endsWith('USD_PERP')
+                  ? sym.slice(0, -8)
+                  : sym.slice(0, -quoteAsset.length);
                 marketSnapshot.symbols.push({
                   symbol: sym,
                   contractType: 'PERPETUAL',
-                  baseAsset: sym.replace(/USDT$/, ''),
-                  quoteAsset: 'USDT',
+                  baseAsset,
+                  quoteAsset,
                   lastPrice: latest.close,
                   priceChangePercent24h: pct,
                   quoteVolume24h: quoteVol,
@@ -752,6 +796,9 @@ async function executeCoordinatedV2Cycle(options: {
                 const prefetched = prefetchedCandles.get(sym);
                 if (prefetched?.length) {
                   return prefetched;
+                }
+                if (prefetchFailed.has(sym)) {
+                  throw new Error('Market candle unavailable from failover provider.');
                 }
                 const data = await fetchScannerFailoverCandles(
                   sym,
@@ -909,23 +956,31 @@ async function executeCoordinatedV2Cycle(options: {
       },
       onProgress: async (progress) => {
         if (cycleCompleted) return;
-        await acquireGlobalV2Lock().catch(() => false);
-        if (cycleCompleted) return;
-        await saveScannerV2State({
-          ...runningState,
-          completedBatches: progress.completedBatches,
-          activeWorkers: progress.activeWorkers,
-          successfulCount: progress.successfulCount,
-          failedCount: progress.failedCount,
-          skippedCount: progress.skippedCount,
-          qualifiedCount: progress.qualifiedCount,
-          newSignals: progress.newSignals,
-          coveragePercent: enabledSymbols.length > 0
-            ? Number(((progress.successfulCount / enabledSymbols.length) * 100).toFixed(2))
-            : 0,
-          usedWeight1m: binanceRateLimiter.getStatus().usedWeight1m,
-          cacheEntries: sharedCandleCache.size(),
-        });
+        const task = (async () => {
+          await renewGlobalV2Lock().catch(() => false);
+          if (cycleCompleted) return;
+          await saveScannerV2State({
+            ...runningState,
+            completedBatches: progress.completedBatches,
+            activeWorkers: progress.activeWorkers,
+            successfulCount: progress.successfulCount,
+            failedCount: progress.failedCount,
+            skippedCount: progress.skippedCount,
+            qualifiedCount: progress.qualifiedCount,
+            newSignals: progress.newSignals,
+            coveragePercent: enabledSymbols.length > 0
+              ? Number(((progress.successfulCount / enabledSymbols.length) * 100).toFixed(2))
+              : 0,
+            usedWeight1m: binanceRateLimiter.getStatus().usedWeight1m,
+            cacheEntries: sharedCandleCache.size(),
+          });
+        })();
+        inFlightProgress = task;
+        try {
+          await task;
+        } finally {
+          if (inFlightProgress === task) inFlightProgress = null;
+        }
       },
     });
 
@@ -945,7 +1000,7 @@ async function executeCoordinatedV2Cycle(options: {
       cycleId: summary.cycleId,
       timeframe,
       concurrency: summary.concurrency,
-      totalEligible: summary.totalEligible,
+      totalEligible: enabledSymbols.length,
       totalBatches: summary.totalBatches,
       completedBatches: summary.completedBatches,
       activeWorkers: 0,
@@ -968,9 +1023,29 @@ async function executeCoordinatedV2Cycle(options: {
       standardStatus: globalCooldown ? 'COOLDOWN' : 'ACTIVE',
       highRiskStatus: globalCooldown ? 'COOLDOWN' : (highRiskSettings?.enabled ? 'ACTIVE' : 'DISABLED'),
       cacheEntries: sharedCandleCache.size(),
+      cycleCursor: nextCycleCursor,
     };
 
     await saveScannerV2State(finalState);
+    await safeDbQuery(
+      `INSERT INTO public.app_settings (key, value_json, updated_at)
+       VALUES ('scanner_rotation_state', $1::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+      [JSON.stringify({
+        cursor: nextCycleCursor,
+        cycleId: summary.cycleId,
+        totalEligible: enabledSymbols.length,
+        lastScannedAt: summary.startedAt,
+        lastCompletedAt: summary.completedAt,
+        lastDurationMs: summary.durationMs,
+        lastScannedCount: summary.successfulCount + summary.failedCount,
+        lastSuccessfulCount: summary.successfulCount,
+        lastFailedCount: summary.failedCount,
+        lastSkippedCount: summary.skippedCount,
+        lastBatchIndex: summary.completedBatches,
+        lastTotalBatches: summary.totalBatches,
+      })],
+    );
     try {
       const { persistSmartExitIntelligence, currentSmartExitIntelligence } = await import('./smart-exit-intelligence');
       await persistSmartExitIntelligence(currentSmartExitIntelligence());
@@ -1015,6 +1090,10 @@ async function executeCoordinatedV2Cycle(options: {
     await saveScannerV2State(errorState);
     return errorState;
   } finally {
+    cycleCompleted = true;
+    if (inFlightProgress) {
+      await Promise.resolve(inFlightProgress).catch(() => {});
+    }
     await releaseGlobalV2Lock();
   }
 }

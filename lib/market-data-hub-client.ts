@@ -50,6 +50,8 @@ type HubCandlesResult = {
 
 const inFlightHubCandleRequests = new Map<string, Promise<HubCandlesResult>>();
 const providerLatencyByFetch = new WeakMap<typeof fetch, Map<AlternativeMarketProvider, number>>();
+const providerCooldownUntilByFetch = new WeakMap<typeof fetch, Map<AlternativeMarketProvider, number>>();
+const PROVIDER_COOLDOWN_MS = 60_000;
 export type MarketDataProviderDiagnostic = {
   provider: string;
   outcome: 'unsupported' | 'timeout' | 'http_error' | 'invalid_response' | 'invalid_candles';
@@ -403,6 +405,11 @@ export async function fetchAlternativePublicCandles(
     ]);
     providerLatencyByFetch.set(fetchImpl, latencyByProvider);
   }
+  let cooldownByProvider = providerCooldownUntilByFetch.get(fetchImpl);
+  if (!cooldownByProvider) {
+    cooldownByProvider = new Map<AlternativeMarketProvider, number>();
+    providerCooldownUntilByFetch.set(fetchImpl, cooldownByProvider);
+  }
   const reportFailure = (
     provider: AlternativeMarketProvider,
     error: unknown,
@@ -411,6 +418,9 @@ export async function fetchAlternativePublicCandles(
     const statusCode = error instanceof Error && /^http_\d{3}$/.test(error.message)
       ? Number(error.message.slice(5))
       : undefined;
+    if (statusCode === 403 || statusCode === 451 || statusCode === 429) {
+      cooldownByProvider!.set(provider, Date.now() + PROVIDER_COOLDOWN_MS);
+    }
     onProviderDiagnostic?.({
       provider,
       outcome: statusCode === 404 || statusCode === 400 ? 'unsupported' : outcome,
@@ -430,6 +440,11 @@ export async function fetchAlternativePublicCandles(
     });
 
   for (const [providerIndex, provider] of providers.entries()) {
+    const blockedUntil = cooldownByProvider.get(provider) ?? 0;
+    if (blockedUntil > Date.now()) {
+      onProviderDiagnostic?.({ provider, outcome: 'http_error', statusCode: 403 });
+      continue;
+    }
     const remainingMs = totalDeadline - Date.now();
     if (remainingMs <= 0) {
       onProviderDiagnostic?.({ provider, outcome: 'timeout' });

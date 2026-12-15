@@ -439,6 +439,32 @@ const worker = {
       );
     }
     return new Response('Staging service unavailable during migration.', { status: 503, headers });
+  },
+  async scheduled(controller, env, ctx) {
+    if (env.VERCEL === '1' || env.DISABLE_BACKGROUND_SCANNER === 'true') {
+      return;
+    }
+    const cronExpr = typeof controller?.cron === 'string' && controller.cron ? controller.cron : '*/2 * * * *';
+    const scheduledTime = String(controller?.scheduledTime ?? Date.now());
+    const request = new Request('https://internal.smartexit/api/internal/scanner-cron', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-smartexit-cron': cronExpr,
+        'x-smartexit-cron-time': scheduledTime,
+        'x-smartexit-internal-cron': 'cloudflare-worker',
+      },
+      body: JSON.stringify({ cron: cronExpr, scheduledTime }),
+    });
+    ctx.waitUntil(
+      next.fetch(request, env, ctx).then(async (res) => {
+        if (!res.ok) {
+          console.error('[WorkerCron] Scheduled scanner returned non-OK status:', res.status);
+        }
+      }).catch((error) => {
+        console.error('[WorkerCron] Scheduled scanner failed:', error instanceof Error ? error.message : String(error));
+      }),
+    );
   }
 };
 export default worker;

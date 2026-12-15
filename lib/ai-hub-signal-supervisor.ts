@@ -392,6 +392,11 @@ async function requestPreparedSupervisorAdvisories(
     }
     return decisions;
   }
+  supervisorTelemetry.requested = true;
+  supervisorTelemetry.authorized = true;
+  if (supervisorTelemetry.fallbackStatus === 'GATE_DISABLED') {
+    supervisorTelemetry.fallbackStatus = 'OK';
+  }
 
   const inputs = new Map<string, {
     candidate: PreparedSupervisorCandidate;
