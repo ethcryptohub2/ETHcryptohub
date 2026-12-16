@@ -46,6 +46,7 @@ import {
   syncBinanceScannerUniverse,
 } from './scanner-coins';
 import { binanceWsKlineEngine } from './ws-kline-engine';
+import { readFreshBridgeCandles } from './binance-bridge-store';
 import { BinanceFuturesMarketsService, BinanceMarketDataError } from '../smartexit/apps/api/src/services/binance-futures-markets';
 import {
   BinanceMarketScannerService,
@@ -149,6 +150,10 @@ async function fetchScannerFailoverCandles(
   reportStage?.('cache-check');
   const now = Date.now();
   const maxAgeMs = recommendedMaxAgeSeconds(timeframe) * 1000;
+  const bridgeData = await readFreshBridgeCandles(symbol, timeframe, limit, now, maxAgeMs);
+  if (bridgeData && bridgeData.candles.length >= Math.min(210, limit)) {
+    return { candles: bridgeData.candles, provider: 'BINANCE_USDM_BRIDGE' };
+  }
   const wsCandles = binanceWsKlineEngine.getClosedCandles(symbol, timeframe, limit, now, maxAgeMs);
   if (wsCandles.length >= Math.min(210, limit)) {
     return { candles: wsCandles.slice(-limit), provider: 'BINANCE_USDM_WS' };

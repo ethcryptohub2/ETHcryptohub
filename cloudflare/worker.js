@@ -136,6 +136,7 @@ const CUSTOMER_ROUTES = new Map([
   ['/api/news', new Set(['GET', 'HEAD', 'PATCH'])],
   ['/api/scanner', new Set(['GET', 'HEAD'])],
   ['/api/scanner/scan', new Set(['POST'])],
+  ['/api/internal/binance-bridge', new Set(['GET', 'POST'])],
   ['/api/signals/dashboard', new Set(['GET', 'HEAD'])],
   ['/api/subscription/history', new Set(['GET', 'HEAD'])],
 ]);
@@ -258,6 +259,7 @@ const CUSTOMER_DASHBOARD_ROUTES = new Set([
   '/api/admin/trade-performance/cycles',
   '/api/admin/signal-quality/analytics',
   '/api/admin/signal-quality/settings',
+  '/api/internal/binance-bridge',
 ]);
 const CUSTOMER_ENVIRONMENT_ROUTES = new Set([
   '/api/environment',
