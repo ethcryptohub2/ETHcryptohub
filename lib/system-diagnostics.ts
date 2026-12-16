@@ -231,7 +231,13 @@ export function buildSystemDiagnostics(snapshot: DiagnosticsSnapshot): {
     'access_restricted',
   ].includes(binanceClass);
   const privilegeFail = snapshot.writerPrivileges.normalizeSignalSymbol === false
-    || snapshot.persistenceFailures.some((failure) => /normalize_signal_symbol|permission denied/i.test(failure.message));
+    || (
+      snapshot.writerPrivileges.normalizeSignalSymbol === null &&
+      snapshot.persistenceFailures.some((failure) => /normalize_signal_symbol|permission denied/i.test(failure.message))
+    );
+  const latestUnresolvedFailure = snapshot.persistenceFailures.find(
+    (failure) => !(snapshot.writerPrivileges.normalizeSignalSymbol === true && /normalize_signal_symbol|permission denied/i.test(failure.message)),
+  ) ?? null;
   const readerStatus: SectionStatus = readerClass === 'ok' ? 'PASS' : readerClass === 'connectivity' ? 'FAIL' : readerClass === 'permission' ? 'FAIL' : 'UNKNOWN';
   const writerStatus: SectionStatus = writerClass === 'ok'
     ? privilegeFail ? 'FAIL' : 'PASS'
@@ -338,14 +344,14 @@ export function buildSystemDiagnostics(snapshot: DiagnosticsSnapshot): {
       id: 'signals',
       title: 'Signal pipeline',
       status: privilegeFail ? 'FAIL' : snapshot.latestSignalAt ? 'PASS' : 'WARN',
-      checkedAt: snapshot.persistenceFailures[0]?.occurredAt ?? snapshot.latestSignalAt ?? snapshot.checkedAt,
+      checkedAt: latestUnresolvedFailure?.occurredAt ?? snapshot.latestSignalAt ?? snapshot.checkedAt,
       stale: (ageMs(snapshot.latestSignalAt, now) ?? Number.POSITIVE_INFINITY) > 24 * 60 * 60_000,
-      observedError: snapshot.persistenceFailures[0] ? sanitizeDiagnosticText(snapshot.persistenceFailures[0].message, 180) : null,
+      observedError: latestUnresolvedFailure ? sanitizeDiagnosticText(latestUnresolvedFailure.message, 180) : null,
       failureStage: privilegeFail ? 'market_signals_insert' : null,
       evidence: [
         'scanner cycle → market data → candidate snapshot → READY/WAIT → eligibility → persistence',
         `latest persisted signal ${snapshot.latestSignalAt ?? 'none'}`,
-        `latest rejection ${snapshot.persistenceFailures[0]?.message ?? 'none'}`,
+        `latest rejection ${latestUnresolvedFailure?.message ?? 'none'}`,
         'executionEligible is false for OKX, BYBIT_PUBLIC, and GATEIO_PUBLIC. Missing provider fails closed.',
         ...snapshot.symbolFailures.slice(0, 6).map((failure) => `${failure.symbol} provider ${failure.provider} ${failure.outcome}`),
       ],
