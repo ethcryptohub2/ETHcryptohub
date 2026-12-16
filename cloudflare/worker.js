@@ -230,6 +230,7 @@ const CUSTOMER_DASHBOARD_ROUTES = new Set([
   '/api/admin/signals/dashboard',
   '/api/admin/worker-health',
   '/api/admin/diagnostics',
+  '/api/admin/system-diagnostics',
   '/api/admin/configuration-wizard',
   '/api/admin/live-trading-access',
   '/api/admin/universe',

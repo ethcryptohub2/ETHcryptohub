@@ -54,15 +54,47 @@ async function safeDbQuery<T extends QueryResultRow = QueryResultRow>(sql: strin
 export async function getWorkerHealthStatus(): Promise<WorkerHealthResult> {
   const checkedAt = new Date().toISOString();
 
-  // 1. Try reading from database app_settings
+  // 1. Try reading demo_worker_lease and scanner_v2_state from database app_settings
   try {
-    const res = await safeDbQuery<{ value_json: WorkerLeaseInfo }>(
-      `SELECT value_json FROM public.app_settings WHERE key = $1`,
-      [SETTING_KEY],
+    const res = await safeDbQuery<{ key: string; value_json: Record<string, unknown> }>(
+      `SELECT key, value_json FROM public.app_settings WHERE key IN ($1, $2)`,
+      [SETTING_KEY, 'scanner_v2_state'],
     );
+    const byKey = new Map(res.rows.map((r) => [r.key, r.value_json]));
+    const scannerState = byKey.get('scanner_v2_state') as Record<string, unknown> | undefined;
+    const rawLease = byKey.get(SETTING_KEY) as WorkerLeaseInfo | undefined;
 
-    if (res.rows[0]?.value_json) {
-      const lease = res.rows[0].value_json;
+    const scannerCompletedAt = typeof scannerState?.completedAt === 'string'
+      ? scannerState.completedAt
+      : typeof scannerState?.lastSuccessfulScanAt === 'string'
+        ? scannerState.lastSuccessfulScanAt
+        : null;
+    const scannerCompletedMs = scannerCompletedAt ? Date.parse(scannerCompletedAt) : NaN;
+    const isScannerFresh = Number.isFinite(scannerCompletedMs) && Date.now() - scannerCompletedMs <= 10 * 60_000;
+    const scannerCycleOverlay: Partial<WorkerLeaseInfo> = scannerState
+      ? {
+          activeCycle: typeof scannerState.cycleId === 'string' ? scannerState.cycleId : undefined,
+          batchProgress:
+            typeof scannerState.cycleCursor === 'number' && typeof scannerState.totalEligible === 'number'
+              ? `${scannerState.cycleCursor}/${scannerState.totalEligible} (${String(scannerState.coveragePercent ?? 0)}%)`
+              : undefined,
+          scannedPairsCount:
+            typeof scannerState.successfulCount === 'number' || typeof scannerState.failedCount === 'number'
+              ? Number(scannerState.successfulCount ?? 0) + Number(scannerState.failedCount ?? 0)
+              : undefined,
+          lastSuccessfulScanAt:
+            typeof scannerState.lastSuccessfulScanAt === 'string' ? scannerState.lastSuccessfulScanAt : null,
+          lastScanDurationMs:
+            typeof scannerState.durationMs === 'number' ? scannerState.durationMs : undefined,
+          lastCandidateCount:
+            typeof scannerState.successfulCount === 'number' ? scannerState.successfulCount : undefined,
+          lastQualifiedCount:
+            typeof scannerState.qualifiedCount === 'number' ? scannerState.qualifiedCount : undefined,
+        }
+      : {};
+
+    if (rawLease) {
+      const lease: WorkerLeaseInfo = { ...rawLease, ...scannerCycleOverlay };
       const now = Date.now();
       const expiresAtMs = Date.parse(lease.expiresAt);
       const heartbeatAtMs = Date.parse(lease.heartbeatAt);
@@ -121,6 +153,28 @@ export async function getWorkerHealthStatus(): Promise<WorkerHealthResult> {
         };
       }
 
+      // When background scanner is active on Cloudflare Cron (and Demo order dispatch daemon is intentionally disabled),
+      // surface the fresh scanner_v2_state telemetry rather than a stale legacy daemon lease.
+      if (isScannerFresh && process.env.DISABLE_BACKGROUND_SCANNER !== 'true' && process.env.DEMO_ORDER_DISPATCH_ENABLED !== 'true') {
+        return {
+          status: 'ONLINE',
+          lease: {
+            ...lease,
+            hostname: 'cloudflare-cron-staging',
+            workerId: 'smartexit-cloudflare-staging (cron */2)',
+            pid: 0,
+            heartbeatAt: scannerCompletedAt!,
+            expiresAt: new Date(scannerCompletedMs + 5 * 60_000).toISOString(),
+            safeMode: true,
+            status: 'ACTIVE',
+          },
+          source: 'DATABASE',
+          checkedAt,
+          uptimeSeconds,
+          message: `Cloudflare Staging background scanner active (cycle ${scannerCycleOverlay.activeCycle ?? 'latest'}; Demo order dispatch disabled by policy).`,
+        };
+      }
+
       return {
         status: 'DORMANT',
         lease: { ...lease, status: 'DORMANT' },
@@ -128,6 +182,29 @@ export async function getWorkerHealthStatus(): Promise<WorkerHealthResult> {
         checkedAt,
         uptimeSeconds: 0,
         message: `Worker lease/heartbeat expired ${secondsSinceHeartbeat}s ago. Daemon is not running.`,
+      };
+    }
+
+    if (isScannerFresh && process.env.DISABLE_BACKGROUND_SCANNER !== 'true') {
+      return {
+        status: 'ONLINE',
+        lease: {
+          workerId: 'smartexit-cloudflare-staging (cron */2)',
+          hostname: 'cloudflare-cron-staging',
+          pid: 0,
+          version: 'Hybrid Parallel V2',
+          environment: 'DEMO',
+          acquiredAt: scannerCompletedAt!,
+          heartbeatAt: scannerCompletedAt!,
+          expiresAt: new Date(scannerCompletedMs + 5 * 60_000).toISOString(),
+          tickCount: 1,
+          safeMode: true,
+          status: 'ACTIVE',
+          ...scannerCycleOverlay,
+        },
+        source: 'DATABASE',
+        checkedAt,
+        message: `Cloudflare Staging background scanner active (cycle ${scannerCycleOverlay.activeCycle ?? 'latest'}).`,
       };
     }
   } catch {

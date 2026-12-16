@@ -70,7 +70,7 @@ export function executionSideEffectsForPersistedSignals(
 export function selectScannerCycleSymbols(
   orderedSymbols: readonly string[],
   previousCursor: number,
-  options: { failoverActive: boolean; maxSymbolsThisCycle: number },
+  options: { failoverActive: boolean; maxSymbolsThisCycle: number; allowFullBatch?: boolean },
 ): { cycleSymbols: string[]; nextCursor: number } {
   const length = orderedSymbols.length;
   const startCursor = length > 0 && Number.isFinite(previousCursor) && previousCursor >= 0
@@ -86,7 +86,8 @@ export function selectScannerCycleSymbols(
     };
   }
   const remaining = orderedSymbols.slice(startCursor);
-  const take = Math.min(options.maxSymbolsThisCycle, 6, remaining.length);
+  const cap = options.allowFullBatch ? options.maxSymbolsThisCycle : Math.min(options.maxSymbolsThisCycle, 6);
+  const take = Math.min(cap, remaining.length);
   const cycleSymbols = remaining.slice(0, take);
   const nextCursor = length > 0 && startCursor + cycleSymbols.length < length
     ? startCursor + cycleSymbols.length
@@ -148,6 +149,10 @@ async function fetchScannerFailoverCandles(
   reportStage?.('cache-check');
   const now = Date.now();
   const maxAgeMs = recommendedMaxAgeSeconds(timeframe) * 1000;
+  const wsCandles = binanceWsKlineEngine.getClosedCandles(symbol, timeframe, limit, now, maxAgeMs);
+  if (wsCandles.length >= Math.min(210, limit)) {
+    return { candles: wsCandles.slice(-limit), provider: 'BINANCE_USDM_WS' };
+  }
   const circuitState = binanceRateLimiter.getStatus(now).state;
   const cachedProviders = circuitState === 'OPEN'
     ? ['BYBIT_PUBLIC', 'OKX_PUBLIC', 'GATEIO_PUBLIC', 'COINAPI']
@@ -600,7 +605,7 @@ async function executeCoordinatedV2Cycle(options: {
 
     const isWorkersRuntime =
       typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
-    if (!failoverActive && !isWorkersRuntime && binanceRateLimiter.getStatus().state !== 'OPEN') {
+    if (!isWorkersRuntime) {
       binanceWsKlineEngine.start(enabledSymbols, timeframe);
     }
 
@@ -681,7 +686,7 @@ async function executeCoordinatedV2Cycle(options: {
         ]
       : activeUniverseSymbols;
     const maxSymbolsThisCycle = failoverActive
-      ? (isWorkersRuntime ? 10 : (!hasAlternativeShadowProvider ? 16 : orderedSymbols.length))
+      ? (isWorkersRuntime ? 6 : (!hasAlternativeShadowProvider ? 16 : orderedSymbols.length))
       : orderedSymbols.length;
     let failoverUsedCount = 0;
 
@@ -703,6 +708,7 @@ async function executeCoordinatedV2Cycle(options: {
     const rotation = selectScannerCycleSymbols(orderedSymbols, prevCursor, {
       failoverActive,
       maxSymbolsThisCycle,
+      allowFullBatch: !isWorkersRuntime,
     });
     const cycleSymbols = rotation.cycleSymbols;
     const nextCycleCursor = rotation.nextCursor;

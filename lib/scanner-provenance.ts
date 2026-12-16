@@ -4,11 +4,11 @@ export function resolveSignalPersistenceTarget(dataProvider?: string): {
   priceSource: string;
 } {
   const provider = dataProvider?.trim().toUpperCase() ?? '';
-  if (provider === 'BINANCE') {
+  if (provider === 'BINANCE' || provider === 'BINANCE_USDM_WS') {
     return {
       executable: true,
       exchange: 'BINANCE',
-      priceSource: 'BINANCE_USDM_TICKER_LAST_PRICE',
+      priceSource: provider === 'BINANCE_USDM_WS' ? 'BINANCE_USDM_WS' : 'BINANCE_USDM_TICKER_LAST_PRICE',
     };
   }
   const exchange = provider.startsWith('BYBIT')

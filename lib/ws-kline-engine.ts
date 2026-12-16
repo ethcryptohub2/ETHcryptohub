@@ -1,5 +1,4 @@
-import { binanceRateLimiter } from './binance-rate-limit';
-import { sharedCandleCache, type CachedCandle, type CandleTimeframe } from './candle-cache';
+import { sharedCandleCache, timeframeToMs, type CachedCandle, type CandleTimeframe } from './candle-cache';
 
 export type WsEngineState =
   | 'CONNECTED'
@@ -10,10 +9,13 @@ export type WsEngineState =
   | 'COOLDOWN';
 
 export interface WsEngineHealth {
+  source: 'BINANCE_USDM_WS';
   state: WsEngineState;
   activeConnections: number;
   subscribedStreams: number;
+  subscribedSymbols: string[];
   lastMessageAt: number | null;
+  lastClosedCandleAt: number | null;
   closedCandlesReceived: number;
   reconnectCount: number;
   error: string | null;
@@ -23,6 +25,8 @@ const MAX_STREAMS_PER_CONNECTION = 180; // Safely below Binance Futures 200-stre
 const STALE_THRESHOLD_MS = 30_000;
 const BASE_RECONNECT_MS = 3_000;
 const MAX_RECONNECT_MS = 60_000;
+const MAX_WS_CANDLES_PER_SYMBOL = 250;
+const CANONICAL_USDT_SYMBOL_RE = /^[A-Z0-9\p{Script=Han}]{1,32}USDT$/u;
 
 export function partitionStreams(symbols: readonly string[], timeframe: CandleTimeframe): string[][] {
   const streams = symbols.map((s) => `${s.toLowerCase()}@kline_${timeframe}`);
@@ -31,6 +35,17 @@ export function partitionStreams(symbols: readonly string[], timeframe: CandleTi
     chunks.push(streams.slice(i, i + MAX_STREAMS_PER_CONNECTION));
   }
   return chunks;
+}
+
+export function normalizeWsUsdtSymbols(symbols: readonly string[]): string[] {
+  const unique = new Set<string>();
+  for (const raw of symbols) {
+    const sym = raw.trim().toUpperCase();
+    if (CANONICAL_USDT_SYMBOL_RE.test(sym)) {
+      unique.add(sym);
+    }
+  }
+  return [...unique];
 }
 
 export function parseBinanceKlineEvent(payload: unknown): {
@@ -63,14 +78,20 @@ export function parseBinanceKlineEvent(payload: unknown): {
 
   const openTime = Number(k.t);
   const closeTime = Number(k.T);
+  const open = Number(k.o);
   const high = Number(k.h);
   const low = Number(k.l);
   const close = Number(k.c);
   const volume = Number(k.v);
   if (
-    ![openTime, closeTime, high, low, close, volume].every(Number.isFinite) ||
+    ![openTime, closeTime, open, high, low, close, volume].every(Number.isFinite) ||
+    openTime <= 0 ||
+    closeTime <= openTime ||
+    open <= 0 ||
+    low <= 0 ||
     high < low ||
-    close <= 0
+    close <= 0 ||
+    volume < 0
   ) {
     return null;
   }
@@ -87,13 +108,19 @@ export class BinanceWsKlineEngine {
   private sockets: WebSocket[] = [];
   private state: WsEngineState = 'DISCONNECTED';
   private lastMessageAt: number | null = null;
+  private lastClosedCandleAt: number | null = null;
   private closedCandlesReceived = 0;
   private reconnectCount = 0;
   private subscribedStreams = 0;
+  private subscribedSymbols: string[] = [];
+  private subscribedSymbolSet = new Set<string>();
+  private activeTimeframe: CandleTimeframe = '15m';
   private error: string | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private running = false;
+  private lastClosedOpenTimeBySymbol = new Map<string, number>();
+  private wsRollingCandles = new Map<string, CachedCandle[]>();
   private onClosedCandle?: (symbol: string, timeframe: CandleTimeframe, candle: CachedCandle) => void;
 
   getHealth(now = Date.now()): WsEngineHealth {
@@ -104,14 +131,46 @@ export class BinanceWsKlineEngine {
         ? 'STALE'
         : this.state;
     return {
+      source: 'BINANCE_USDM_WS',
       state,
       activeConnections: this.sockets.filter((s) => s.readyState === WebSocket.OPEN).length,
       subscribedStreams: this.subscribedStreams,
+      subscribedSymbols: [...this.subscribedSymbols],
       lastMessageAt: this.lastMessageAt,
+      lastClosedCandleAt: this.lastClosedCandleAt,
       closedCandlesReceived: this.closedCandlesReceived,
       reconnectCount: this.reconnectCount,
       error: this.error,
     };
+  }
+
+  getClosedCandles(
+    symbol: string,
+    timeframe: CandleTimeframe,
+    limit = 210,
+    now = Date.now(),
+    maxAgeMs = timeframeToMs(timeframe) * 2,
+  ): CachedCandle[] {
+    const key = `${symbol.trim().toUpperCase()}:${timeframe}`;
+    const wsSeries = this.wsRollingCandles.get(key) ?? [];
+    if (wsSeries.length >= limit) {
+      const latest = wsSeries.at(-1);
+      if (latest && latest.closeTime < now && now - latest.closeTime <= maxAgeMs) {
+        return wsSeries.slice(-limit);
+      }
+    }
+    const assessed = sharedCandleCache.assess('BINANCE', symbol.trim().toUpperCase(), timeframe, now, false, limit);
+    if (
+      (assessed.status === 'FRESH_LIVE' || assessed.status === 'VALID_CACHED') &&
+      assessed.candles.length >= limit &&
+      !assessed.hasGaps
+    ) {
+      const latest = assessed.candles.at(-1);
+      if (latest && latest.closeTime < now && now - latest.closeTime <= maxAgeMs) {
+        return assessed.candles.slice(-limit);
+      }
+    }
+    return [];
   }
 
   start(
@@ -119,23 +178,35 @@ export class BinanceWsKlineEngine {
     timeframe: CandleTimeframe,
     onClosedCandle?: (symbol: string, timeframe: CandleTimeframe, candle: CachedCandle) => void,
   ): void {
-    this.stop();
-    const cb = binanceRateLimiter.getStatus();
-    if (cb.state === 'OPEN') {
-      this.state = 'COOLDOWN';
-      this.error = cb.reason ?? 'Binance API cooldown active; WebSocket paused.';
+    const normalizedSymbols = normalizeWsUsdtSymbols(symbols);
+    if (
+      this.running &&
+      this.activeTimeframe === timeframe &&
+      normalizedSymbols.length === this.subscribedSymbols.length &&
+      normalizedSymbols.every((s, idx) => s === this.subscribedSymbols[idx]) &&
+      (this.state === 'CONNECTED' || this.state === 'CONNECTING') &&
+      this.sockets.length > 0 &&
+      this.sockets.every((s) => s.readyState === WebSocket.OPEN || s.readyState === WebSocket.CONNECTING)
+    ) {
+      if (onClosedCandle) this.onClosedCandle = onClosedCandle;
       return;
     }
 
-    if (typeof WebSocket === 'undefined' || symbols.length === 0) {
+    this.stop();
+
+    if (typeof WebSocket === 'undefined' || normalizedSymbols.length === 0) {
       this.state = 'DISCONNECTED';
+      this.error = normalizedSymbols.length === 0 ? 'No eligible Binance USDT perpetual symbols.' : 'WebSocket unavailable in runtime.';
       return;
     }
 
     this.running = true;
+    this.activeTimeframe = timeframe;
+    this.subscribedSymbols = normalizedSymbols;
+    this.subscribedSymbolSet = new Set(normalizedSymbols);
     this.onClosedCandle = onClosedCandle;
-    const partitions = partitionStreams(symbols, timeframe);
-    this.subscribedStreams = symbols.length;
+    const partitions = partitionStreams(normalizedSymbols, timeframe);
+    this.subscribedStreams = normalizedSymbols.length;
     this.state = 'CONNECTING';
     this.error = null;
 
@@ -144,6 +215,13 @@ export class BinanceWsKlineEngine {
       try {
         const ws = new WebSocket(url);
         this.sockets.push(ws);
+
+        ws.onopen = () => {
+          if (!this.running) return;
+          this.state = 'CONNECTED';
+          this.reconnectCount = 0;
+          this.error = null;
+        };
 
         ws.onmessage = (msg) => {
           const now = Date.now();
@@ -156,11 +234,25 @@ export class BinanceWsKlineEngine {
           try {
             const parsed = JSON.parse(typeof msg.data === 'string' ? msg.data : String(msg.data));
             const kline = parseBinanceKlineEvent(parsed);
-            if (kline && kline.isClosed) {
-              this.closedCandlesReceived += 1;
-              sharedCandleCache.upsertClosedCandle('BINANCE', kline.symbol, kline.timeframe, kline.candle, now);
-              this.onClosedCandle?.(kline.symbol, kline.timeframe, kline.candle);
+            if (!kline || !kline.isClosed) return;
+            if (kline.timeframe !== this.activeTimeframe) return;
+            if (!CANONICAL_USDT_SYMBOL_RE.test(kline.symbol)) return;
+
+            const dedupeKey = `${kline.symbol}:${kline.timeframe}`;
+            const lastOpen = this.lastClosedOpenTimeBySymbol.get(dedupeKey);
+            if (lastOpen !== undefined && kline.candle.openTime <= lastOpen) {
+              return; // Reject duplicate or out-of-order closed candle
             }
+            this.lastClosedOpenTimeBySymbol.set(dedupeKey, kline.candle.openTime);
+
+            const existingSeries = this.wsRollingCandles.get(dedupeKey) ?? [];
+            const nextSeries = [...existingSeries, kline.candle].slice(-MAX_WS_CANDLES_PER_SYMBOL);
+            this.wsRollingCandles.set(dedupeKey, nextSeries);
+
+            this.closedCandlesReceived += 1;
+            this.lastClosedCandleAt = now;
+            sharedCandleCache.upsertClosedCandle('BINANCE', kline.symbol, kline.timeframe, kline.candle, now);
+            this.onClosedCandle?.(kline.symbol, kline.timeframe, kline.candle);
           } catch {
             // Ignore malformed frame
           }
@@ -172,15 +264,8 @@ export class BinanceWsKlineEngine {
 
         ws.onclose = () => {
           if (!this.running) return;
-          const currentCircuit = binanceRateLimiter.getStatus();
-          if (currentCircuit.state === 'OPEN') {
-            this.stop();
-            this.state = 'COOLDOWN';
-            this.error = currentCircuit.reason ?? 'Binance API cooldown active; WebSocket paused.';
-            return;
-          }
           this.state = 'RECONNECTING';
-          this.scheduleReconnect(symbols, timeframe);
+          this.scheduleReconnect(normalizedSymbols, timeframe);
         };
       } catch (err) {
         this.error = err instanceof Error ? err.message : 'WebSocket initialization failed.';
@@ -189,13 +274,7 @@ export class BinanceWsKlineEngine {
     }
 
     this.heartbeatTimer = setInterval(() => {
-      const cbNow = binanceRateLimiter.getStatus();
-      if (cbNow.state === 'OPEN') {
-        this.stop();
-        this.state = 'COOLDOWN';
-        this.error = cbNow.reason;
-        return;
-      }
+      if (!this.running) return;
       if (this.lastMessageAt !== null && Date.now() - this.lastMessageAt > STALE_THRESHOLD_MS) {
         this.state = 'STALE';
       }
@@ -204,12 +283,6 @@ export class BinanceWsKlineEngine {
 
   private scheduleReconnect(symbols: readonly string[], timeframe: CandleTimeframe): void {
     if (!this.running || this.reconnectTimer) return;
-    const cb = binanceRateLimiter.getStatus();
-    if (cb.state === 'OPEN') {
-      this.state = 'COOLDOWN';
-      this.error = cb.reason;
-      return;
-    }
     this.reconnectCount += 1;
     const delay = Math.min(MAX_RECONNECT_MS, BASE_RECONNECT_MS * 2 ** Math.min(4, this.reconnectCount - 1));
     this.reconnectTimer = setTimeout(() => {
@@ -231,6 +304,7 @@ export class BinanceWsKlineEngine {
       this.heartbeatTimer = null;
     }
     for (const ws of this.sockets) {
+      ws.onopen = null;
       ws.onclose = null;
       ws.onerror = null;
       try {
@@ -241,6 +315,8 @@ export class BinanceWsKlineEngine {
     }
     this.sockets = [];
     this.subscribedStreams = 0;
+    this.subscribedSymbols = [];
+    this.subscribedSymbolSet.clear();
     this.state = 'DISCONNECTED';
   }
 }

@@ -26,7 +26,7 @@ test('Scanner scheduler propagates runtime failoverActive and guards WebSockets 
   assert.match(schedulerSrc, /loadMarketResearchProvider\(\)\.catch/);
 
   assert.match(schedulerSrc, /navigator\.userAgent === 'Cloudflare-Workers'/);
-  assert.match(schedulerSrc, /!failoverActive && !isWorkersRuntime && binanceRateLimiter\.getStatus\(\)\.state !== 'OPEN'/);
+  assert.match(schedulerSrc, /if \(!isWorkersRuntime\) \{\s*\r?\n\s*binanceWsKlineEngine\.start\(/);
   assert.match(schedulerSrc, /allowFailoverMode:\s*failoverActive/);
   assert.match(schedulerSrc, /const orderedSymbols = failoverActive/);
   assert.match(schedulerSrc, /setBatchStage\(failoverActive \? 'failover-prefetch' : 'technical-analysis'\)/);
